@@ -1,0 +1,479 @@
+#include "controllers/playback_controller.h"
+
+#include <cutpro/render/graph/render_graph_compiler.h>
+
+#include <QMetaObject>
+#include <QPointer>
+
+#include <algorithm>
+#include <cmath>
+#include <utility>
+
+namespace cutpro::app {
+
+PlaybackController::PlaybackController(ProjectController& projectController,
+                                       MediaBinModel& mediaBinModel,
+                                       QObject* parent)
+    : QObject(parent),
+      projectController_(projectController),
+      mediaBinModel_(mediaBinModel),
+      gpuTextureBudgetBytes_(
+          projectController.memoryBudgetManager().currentBudgets().gpuTexturePoolMaxBytes),
+      sourceResolver_(mediaBinModel.proxyDiskCache()),
+      frameCache_(projectController.memoryBudgetManager().currentBudgets().frameCacheMaxBytes) {
+    audio::AudioPrefetchOptions prefetchOpts;
+    prefetchOpts.targetCushionFrames = 16000;
+    prefetchOpts.mixChunkFrames = 1024;
+
+    audioPrefetchWorker_ = std::make_unique<audio::AudioPrefetchWorker>(
+        projectController_.snapshotPublisher(),
+        clock_,
+        audioRingBuffer_,
+        prefetchOpts,
+        [this](const core::MediaAsset& asset) {
+            const auto resolved = sourceResolver_.resolve(
+                asset,
+                media::ResolveMode::Preview,
+                proxiesEnabled_.load(std::memory_order_acquire));
+            return resolved.path;
+        });
+
+    audioDevice_ = std::make_unique<audio::AudioOutputDevice>(clock_, audioRingBuffer_);
+
+    playbackTickTimer_.setInterval(16); // ~60 Hz UI transport & video frame sync poll
+    connect(&playbackTickTimer_, &QTimer::timeout, this, &PlaybackController::onPlaybackTick);
+
+    connect(this,
+            &PlaybackController::playbackStateChanged,
+            &mediaBinModel_,
+            &MediaBinModel::setPlaybackActive);
+
+    connect(&projectController_, &ProjectController::snapshotPublished, this, [this](quint64) {
+        updateSequenceMetadataFromSnapshot();
+        if (audioPrefetchWorker_) {
+            audioPrefetchWorker_->notifyWake();
+        }
+        requestFrameRefresh();
+    });
+
+    connect(&projectController_, &ProjectController::projectReset, this, [this]() {
+        pause();
+        frameCache_.clear();
+        decoderPool_.clear();
+        seekTime(core::RationalTime::fromSamples(0, 48000));
+    });
+
+    updateSequenceMetadataFromSnapshot();
+    videoWorker_ = std::jthread([this](std::stop_token st) { videoDecodeWorkerLoop(std::move(st)); });
+    requestFrameRefresh();
+}
+
+PlaybackController::~PlaybackController() {
+    shutdown();
+}
+
+void PlaybackController::shutdown() {
+    if (shutDown_) {
+        return;
+    }
+    shutDown_ = true;
+
+    playbackTickTimer_.stop();
+    clock_.pause();
+
+    // Stop WASAPI callback FIRST before tearing down prefetch worker or ring buffer
+    if (audioDevice_) {
+        audioDevice_->stop();
+        audioDevice_->close();
+        audioDevice_.reset();
+    }
+
+    audioPrefetchWorker_.reset();
+
+    if (videoWorker_.joinable()) {
+        videoWorker_.request_stop();
+        scrubCoalescer_.cancelAll();
+        videoWorker_.join();
+    }
+
+    decoderPool_.clear();
+}
+
+double PlaybackController::playheadSeconds() const noexcept {
+    return std::max(0.0, clock_.currentTime().toSecondsDouble());
+}
+
+QString PlaybackController::timecodeText() const {
+    core::Rational fps = core::kRate30;
+    if (const auto snap = projectController_.snapshotPublisher().acquire()) {
+        fps = snap->frameRate();
+    }
+    return formatTimecodeSmpte(clock_.currentTime(), fps);
+}
+
+render::PreviewScale PlaybackController::effectivePreviewScale() const noexcept {
+    const auto selected = previewScale_.load(std::memory_order_acquire);
+    if (!clock_.isPlaying() && sharpenOnPause_.load(std::memory_order_acquire)) {
+        return render::PreviewScale::Full;
+    }
+    return selected;
+}
+
+void PlaybackController::setPreviewScaleIndex(int index) {
+    const int clamped = std::clamp(index, 0, 2);
+    const auto next = static_cast<render::PreviewScale>(clamped);
+    if (previewScale_.load(std::memory_order_acquire) == next) {
+        return;
+    }
+    previewScale_.store(next, std::memory_order_release);
+    Q_EMIT previewScaleChanged();
+    requestFrameRefresh();
+}
+
+void PlaybackController::setSharpenOnPause(bool enabled) {
+    if (sharpenOnPause_.load(std::memory_order_acquire) == enabled) {
+        return;
+    }
+    sharpenOnPause_.store(enabled, std::memory_order_release);
+    Q_EMIT previewScaleChanged();
+    if (!clock_.isPlaying()) {
+        requestFrameRefresh();
+    }
+}
+
+void PlaybackController::setProxiesEnabled(bool enabled) {
+    if (proxiesEnabled_.load(std::memory_order_acquire) == enabled) {
+        return;
+    }
+    proxiesEnabled_.store(enabled, std::memory_order_release);
+    if (audioPrefetchWorker_) {
+        audioPrefetchWorker_->notifyWake();
+    }
+    Q_EMIT proxiesEnabledChanged();
+    requestFrameRefresh();
+}
+
+void PlaybackController::setMasterVolume(double volume01) {
+    const double clamped = std::clamp(volume01, 0.0, 1.5);
+    if (std::abs(masterVolume_ - clamped) < 1e-6) {
+        return;
+    }
+    masterVolume_ = clamped;
+    if (audioDevice_) {
+        audioDevice_->setMasterGainLinear(static_cast<float>(masterVolume_));
+    }
+    Q_EMIT audioControlsChanged();
+}
+
+void PlaybackController::setMasterMuted(bool muted) {
+    if (masterMuted_ == muted) {
+        return;
+    }
+    masterMuted_ = muted;
+    if (audioDevice_) {
+        audioDevice_->setMasterMuted(masterMuted_);
+    }
+    Q_EMIT audioControlsChanged();
+}
+
+std::shared_ptr<const render::RenderFrameDescriptor>
+PlaybackController::latestFrameDescriptor() const {
+    std::lock_guard<std::mutex> lock(latestFrameMutex_);
+    return latestFrameDesc_;
+}
+
+void PlaybackController::ensureAudioOutputStarted() {
+    if (!audioDevice_) {
+        usingWallClockFallback_ = true;
+        return;
+    }
+    if (!audioDevice_->isOpen() && !audioOpenAttempted_) {
+        audioOpenAttempted_ = true;
+        const auto openRes = audioDevice_->openDefaultDevice();
+        if (openRes) {
+            audioDevice_->setMasterGainLinear(static_cast<float>(masterVolume_));
+            audioDevice_->setMasterMuted(masterMuted_);
+        }
+    }
+    if (audioDevice_->isOpen() && !audioDevice_->isStarted()) {
+        const auto startRes = audioDevice_->start();
+        usingWallClockFallback_ = !startRes.hasValue();
+    } else {
+        usingWallClockFallback_ = !audioDevice_->isStarted();
+    }
+}
+
+void PlaybackController::play() {
+    if (shutDown_ || clock_.isPlaying()) {
+        return;
+    }
+
+    if (const auto snap = projectController_.snapshotPublisher().acquire()) {
+        const core::RationalTime dur = snap->totalDuration();
+        if (dur.value() > 0 && clock_.currentTime() >= dur) {
+            clock_.seekSamples(0);
+        }
+    }
+
+    ensureAudioOutputStarted();
+    lastWallTick_ = std::chrono::steady_clock::now();
+    fractionalSampleCarry_ = 0.0;
+    lastObservedHwFrames_ = audioDevice_ ? audioDevice_->renderedCallbackFrames() : 0ULL;
+
+    clock_.play();
+    if (audioPrefetchWorker_) {
+        audioPrefetchWorker_->notifyWake();
+    }
+
+    playbackTickTimer_.start();
+    Q_EMIT playbackStateChanged(true);
+    Q_EMIT playheadChanged();
+    requestFrameRefresh();
+}
+
+void PlaybackController::pause() {
+    if (!clock_.isPlaying()) {
+        return;
+    }
+
+    clock_.pause();
+    playbackTickTimer_.stop();
+    Q_EMIT playbackStateChanged(false);
+    Q_EMIT playheadChanged();
+
+    // Re-render current paused frame (automatically sharpens to Full resolution if enabled)
+    requestFrameRefresh();
+}
+
+void PlaybackController::togglePlayPause() {
+    if (clock_.isPlaying()) {
+        pause();
+    } else {
+        play();
+    }
+}
+
+void PlaybackController::seekSeconds(double seconds) {
+    const double clampedSec = std::max(0.0, seconds);
+    const auto sampleIdx = static_cast<std::int64_t>(
+        std::llround(clampedSec * static_cast<double>(clock_.sampleRate())));
+    seekTime(core::RationalTime::fromSamples(
+        sampleIdx, static_cast<std::int64_t>(clock_.sampleRate())));
+}
+
+void PlaybackController::seekTime(const core::RationalTime& targetTime) {
+    if (shutDown_) {
+        return;
+    }
+
+    core::RationalTime clamped =
+        (targetTime.value() < 0) ? core::RationalTime{0, targetTime.rate()} : targetTime;
+
+    if (const auto snap = projectController_.snapshotPublisher().acquire()) {
+        const core::RationalTime dur = snap->totalDuration();
+        if (dur.value() > 0 && clamped > dur) {
+            clamped = dur;
+        }
+    }
+
+    clock_.seek(clamped);
+    lastWallTick_ = std::chrono::steady_clock::now();
+    fractionalSampleCarry_ = 0.0;
+    if (audioPrefetchWorker_) {
+        audioPrefetchWorker_->notifyWake();
+    }
+
+    Q_EMIT playheadChanged();
+    requestFrameRefresh();
+}
+
+void PlaybackController::seekToStart() {
+    seekTime(core::RationalTime::fromSamples(
+        0, static_cast<std::int64_t>(clock_.sampleRate())));
+}
+
+void PlaybackController::seekToEnd() {
+    if (const auto snap = projectController_.snapshotPublisher().acquire()) {
+        seekTime(snap->totalDuration());
+    } else {
+        seekToStart();
+    }
+}
+
+void PlaybackController::stepFrames(int deltaFrames) {
+    if (deltaFrames == 0) {
+        return;
+    }
+    if (clock_.isPlaying()) {
+        pause();
+    }
+
+    core::Rational fps = core::kRate30;
+    if (const auto snap = projectController_.snapshotPublisher().acquire()) {
+        fps = snap->frameRate();
+    }
+
+    const std::int64_t curFrame = clock_.currentTime().toFrameIndex(fps, core::RoundingMode::Nearest);
+    const std::int64_t nextFrame = std::max<std::int64_t>(0, curFrame + deltaFrames);
+    seekTime(core::RationalTime::fromFrames(nextFrame, fps));
+}
+
+void PlaybackController::requestFrameRefresh() {
+    if (shutDown_) {
+        return;
+    }
+    scrubCoalescer_.submit(projectController_.activeSequenceId(), clock_.currentTime());
+}
+
+void PlaybackController::onPlaybackTick() {
+    if (!clock_.isPlaying()) {
+        playbackTickTimer_.stop();
+        return;
+    }
+
+    const auto nowTp = std::chrono::steady_clock::now();
+    const double dtSec = std::chrono::duration<double>(nowTp - lastWallTick_).count();
+    lastWallTick_ = nowTp;
+
+    bool needSoftwareAdvance = usingWallClockFallback_;
+    if (!needSoftwareAdvance && audioDevice_) {
+        const std::uint64_t curHw = audioDevice_->renderedCallbackFrames();
+        if (curHw == lastObservedHwFrames_ && dtSec >= 0.05) {
+            // Audio endpoint has not pulled frames (e.g. disconnected / headless endpoint)
+            needSoftwareAdvance = true;
+        }
+        lastObservedHwFrames_ = curHw;
+    }
+
+    if (needSoftwareAdvance && dtSec > 0.0) {
+        const double exactFrames =
+            dtSec * static_cast<double>(clock_.sampleRate()) + fractionalSampleCarry_;
+        const auto wholeFrames = static_cast<std::int64_t>( std::floor(exactFrames) );
+        fractionalSampleCarry_ = exactFrames - static_cast<double>(wholeFrames);
+        if (wholeFrames > 0) {
+            clock_.advanceSamplesIfGeneration(wholeFrames, clock_.seekGeneration());
+        }
+    }
+
+    if (const auto snap = projectController_.snapshotPublisher().acquire()) {
+        const core::RationalTime dur = snap->totalDuration();
+        if (dur.value() > 0 && clock_.currentTime() >= dur) {
+            clock_.seek(dur);
+            pause();
+            return;
+        }
+    }
+
+    Q_EMIT playheadChanged();
+    requestFrameRefresh();
+}
+
+void PlaybackController::updateSequenceMetadataFromSnapshot() {
+    const auto snap = projectController_.snapshotPublisher().acquire();
+    if (!snap || snap->height() == 0) {
+        return;
+    }
+    const double nextAspect =
+        static_cast<double>(snap->width()) / static_cast<double>(snap->height());
+    if (std::abs(sequenceAspectRatio_ - nextAspect) > 1e-5) {
+        sequenceAspectRatio_ = nextAspect;
+        Q_EMIT sequenceAspectChanged();
+    }
+}
+
+void PlaybackController::videoDecodeWorkerLoop(std::stop_token stopToken) {
+    QPointer<PlaybackController> self(this);
+
+    while (!stopToken.stop_requested()) {
+        auto optReq = scrubCoalescer_.waitForLatest(stopToken);
+        if (!optReq.has_value() || stopToken.stop_requested()) {
+            break;
+        }
+
+        const core::ScrubRequest& req = *optReq;
+        const auto snapshot = projectController_.snapshotPublisher().acquire();
+        if (!snapshot) {
+            continue;
+        }
+
+        const render::PreviewScale scale = effectivePreviewScale();
+        const bool useProxies = proxiesEnabled_.load(std::memory_order_acquire);
+        bool cancelledMidFrame = false;
+
+        const auto desc = std::make_shared<render::RenderFrameDescriptor>(
+            render::RenderGraphCompiler::compile(
+                *snapshot,
+                req.targetTime,
+                scale,
+                [&](const core::MediaAsset& asset,
+                    const core::RationalTime& sourcePts) -> std::shared_ptr<const media::VideoFrame> {
+                    if (req.stopToken.stop_requested() || stopToken.stop_requested()) {
+                        cancelledMidFrame = true;
+                        return nullptr;
+                    }
+
+                    const auto resolved = sourceResolver_.resolve(
+                        asset, media::ResolveMode::Preview, useProxies);
+
+                    if (auto cached = frameCache_.getFrameAt(
+                            asset.id, sourcePts, resolved.streamVariantTag)) {
+                        return cached;
+                    }
+
+                    media::VideoDecoderOptions decodeOpts;
+                    decodeOpts.hwMode = media::HwAccelMode::Auto;
+                    auto decodedRes = decoderPool_.decodeFrame(
+                        resolved.path, sourcePts, decodeOpts, req.stopToken);
+                    if (!decodedRes) {
+                        if (req.stopToken.stop_requested() || stopToken.stop_requested()) {
+                            cancelledMidFrame = true;
+                        }
+                        return nullptr;
+                    }
+
+                    auto frame = std::move(decodedRes).value();
+                    frameCache_.putFrame(asset.id, frame, resolved.streamVariantTag);
+                    return frame;
+                },
+                core::ColorRGBA{0.03f, 0.033f, 0.042f, 1.0f}));
+
+        if (cancelledMidFrame || stopToken.stop_requested()) {
+            continue;
+        }
+
+        {
+            std::lock_guard<std::mutex> lock(latestFrameMutex_);
+            latestFrameDesc_ = desc;
+        }
+
+        QMetaObject::invokeMethod(
+            this,
+            [self]() {
+                if (self) {
+                    Q_EMIT self->frameReady();
+                }
+            },
+            Qt::QueuedConnection);
+    }
+}
+
+QString PlaybackController::formatTimecodeSmpte(const core::RationalTime& time,
+                                                const core::Rational& fps) {
+    const int nominalFps = std::max(1, static_cast<int>(std::llround(fps.toDouble())));
+    const std::int64_t totalFrames =
+        std::max<std::int64_t>(0, time.toFrameIndex(fps, core::RoundingMode::Floor));
+
+    const int ff = static_cast<int>(totalFrames % nominalFps);
+    const std::int64_t totalSeconds = totalFrames / nominalFps;
+    const int ss = static_cast<int>(totalSeconds % 60);
+    const int mm = static_cast<int>((totalSeconds / 60) % 60);
+    const int hh = static_cast<int>(totalSeconds / 3600);
+
+    return QStringLiteral("%1:%2:%3:%4")
+        .arg(hh, 2, 10, QLatin1Char('0'))
+        .arg(mm, 2, 10, QLatin1Char('0'))
+        .arg(ss, 2, 10, QLatin1Char('0'))
+        .arg(ff, 2, 10, QLatin1Char('0'));
+}
+
+} // namespace cutpro::app

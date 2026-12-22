@@ -1,0 +1,23 @@
+{
+  "name": "cutpro",
+  "version-string": "0.1.0",
+  "description": "CutPro lightweight desktop video editor (LGPL/permissive dependencies only)",
+  "dependencies": [
+    {
+      "name": "ffmpeg",
+      "default-features": false,
+      "features": [
+        "amf",
+        "avcodec",
+        "avformat",
+        "qsv",
+        "swresample",
+        "swscale",
+        "zlib"
+      ]
+    },
+    "gtest",
+    "miniaudio",
+    "nlohmann-json"
+  ]
+}

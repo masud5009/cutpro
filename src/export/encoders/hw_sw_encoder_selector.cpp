@@ -1,0 +1,325 @@
+#include <cutpro/export/encoders/hw_sw_encoder_selector.h>
+
+#include <algorithm>
+#include <cstring>
+#include <mutex>
+
+extern "C" {
+#include <libavcodec/avcodec.h>
+#include <libavformat/avformat.h>
+#include <libavutil/channel_layout.h>
+#include <libavutil/pixfmt.h>
+#include <libavutil/samplefmt.h>
+}
+
+namespace cutpro::export_engine {
+
+void ExportCodecCtxDeleter::operator()(AVCodecContext* ctx) const noexcept {
+    if (ctx != nullptr) {
+        avcodec_free_context(&ctx);
+    }
+}
+
+namespace {
+
+struct MappedAvColor {
+    AVColorPrimaries primaries = AVCOL_PRI_BT709;
+    AVColorTransferCharacteristic trc = AVCOL_TRC_BT709;
+    AVColorSpace space = AVCOL_SPC_BT709;
+    AVColorRange range = AVCOL_RANGE_MPEG;
+};
+
+[[nodiscard]] MappedAvColor toAvColor(const core::ColorSpace& cs) noexcept {
+    MappedAvColor out;
+
+    switch (cs.primaries) {
+        case core::ColorPrimaries::BT601:
+            out.primaries = AVCOL_PRI_SMPTE170M;
+            break;
+        case core::ColorPrimaries::BT2020:
+            out.primaries = AVCOL_PRI_BT2020;
+            break;
+        case core::ColorPrimaries::BT709:
+        default:
+            out.primaries = AVCOL_PRI_BT709;
+            break;
+    }
+
+    switch (cs.transfer) {
+        case core::TransferCharacteristics::SRGB:
+            out.trc = AVCOL_TRC_IEC61966_2_1;
+            break;
+        case core::TransferCharacteristics::PQ:
+            out.trc = AVCOL_TRC_SMPTE2084;
+            break;
+        case core::TransferCharacteristics::HLG:
+            out.trc = AVCOL_TRC_ARIB_STD_B67;
+            break;
+        case core::TransferCharacteristics::Linear:
+            out.trc = AVCOL_TRC_LINEAR;
+            break;
+        case core::TransferCharacteristics::BT709:
+        default:
+            out.trc = AVCOL_TRC_BT709;
+            break;
+    }
+
+    switch (cs.matrix) {
+        case core::MatrixCoefficients::BT601:
+            out.space = AVCOL_SPC_SMPTE170M;
+            break;
+        case core::MatrixCoefficients::BT2020NCL:
+            out.space = AVCOL_SPC_BT2020_NCL;
+            break;
+        case core::MatrixCoefficients::IdentityRGB:
+            out.space = AVCOL_SPC_RGB;
+            break;
+        case core::MatrixCoefficients::BT709:
+        default:
+            out.space = AVCOL_SPC_BT709;
+            break;
+    }
+
+    out.range = (cs.range == core::ColorRange::Full) ? AVCOL_RANGE_JPEG : AVCOL_RANGE_MPEG;
+    return out;
+}
+
+[[nodiscard]] bool videoEncoderSupportsPixFmt(const AVCodec* codec,
+                                              AVPixelFormat targetFmt) noexcept {
+    const void* rawFmts = nullptr;
+    int numFmts = 0;
+    if (avcodec_get_supported_config(
+            nullptr, codec, AV_CODEC_CONFIG_PIX_FORMAT, 0, &rawFmts, &numFmts) < 0 ||
+        rawFmts == nullptr || numFmts <= 0) {
+        return true;
+    }
+    const auto* fmts = static_cast<const AVPixelFormat*>(rawFmts);
+    for (int i = 0; i < numFmts; ++i) {
+        if (fmts[i] == targetFmt) {
+            return true;
+        }
+    }
+    return false;
+}
+
+} // namespace
+
+std::vector<const char*> HwSwEncoderSelector::candidateVideoEncoderNames(
+    VideoCodecPreference codecPref,
+    HwEncoderPreference hwPref) {
+    if (codecPref == VideoCodecPreference::None) {
+        return {};
+    }
+
+    const bool isHevc = (codecPref == VideoCodecPreference::Hevc);
+    switch (hwPref) {
+        case HwEncoderPreference::ForceQSV:
+            return {isHevc ? "hevc_qsv" : "h264_qsv"};
+        case HwEncoderPreference::ForceAMF:
+            return {isHevc ? "hevc_amf" : "h264_amf"};
+        case HwEncoderPreference::ForceMF:
+            return {isHevc ? "hevc_mf" : "h264_mf"};
+        case HwEncoderPreference::Auto:
+        default:
+            if (isHevc) {
+                return {"hevc_qsv", "hevc_amf", "hevc_mf"};
+            }
+            return {"h264_qsv", "h264_amf", "h264_mf"};
+    }
+}
+
+void HwSwEncoderSelector::applyColorSpaceToParameters(const core::ColorSpace& colorSpace,
+                                                      AVCodecParameters* codecpar) noexcept {
+    if (codecpar == nullptr) {
+        return;
+    }
+    const MappedAvColor mapped = toAvColor(colorSpace);
+    codecpar->color_primaries = mapped.primaries;
+    codecpar->color_trc = mapped.trc;
+    codecpar->color_space = mapped.space;
+    codecpar->color_range = mapped.range;
+}
+
+core::Result<SelectedVideoEncoder> HwSwEncoderSelector::openVideoEncoder(
+    const ExportSettings& settings,
+    int outputFormatFlags) {
+    if (!settings.hasVideo()) {
+        return core::Err(core::ErrorCode::InvalidArgument, "Video encoding is not enabled");
+    }
+
+    const int evenW = static_cast<int>(std::max<std::uint32_t>(2U, settings.width & ~1U));
+    const int evenH = static_cast<int>(std::max<std::uint32_t>(2U, settings.height & ~1U));
+    if (settings.frameRate.num <= 0 || settings.frameRate.den <= 0) {
+        return core::Err(core::ErrorCode::InvalidArgument, "Invalid export frameRate");
+    }
+
+    static std::mutex sStickyMutex;
+    static std::string sLastAutoH264;
+    static std::string sLastAutoHevc;
+
+    std::vector<const char*> candidates =
+        candidateVideoEncoderNames(settings.videoCodec, settings.hwPreference);
+    if (settings.hwPreference == HwEncoderPreference::Auto) {
+        std::scoped_lock lock(sStickyMutex);
+        const std::string& sticky =
+            (settings.videoCodec == VideoCodecPreference::Hevc) ? sLastAutoHevc : sLastAutoH264;
+        if (!sticky.empty()) {
+            const auto it = std::find_if(candidates.begin(), candidates.end(), [&](const char* n) {
+                return sticky == n;
+            });
+            if (it != candidates.end() && it != candidates.begin()) {
+                const char* hit = *it;
+                candidates.erase(it);
+                candidates.insert(candidates.begin(), hit);
+            }
+        }
+    }
+
+    const MappedAvColor avCol = toAvColor(settings.colorSpace);
+    const AVRational encFps{static_cast<int>(settings.frameRate.num),
+                            static_cast<int>(settings.frameRate.den)};
+    const AVRational encTb{static_cast<int>(settings.frameRate.den),
+                           static_cast<int>(settings.frameRate.num)};
+
+    const AVPixelFormat pixCandidates[] = {AV_PIX_FMT_NV12, AV_PIX_FMT_YUV420P};
+    for (const char* encName : candidates) {
+        const AVCodec* codec = avcodec_find_encoder_by_name(encName);
+        if (codec == nullptr) {
+            continue;
+        }
+        for (const AVPixelFormat pixFmt : pixCandidates) {
+            if (!videoEncoderSupportsPixFmt(codec, pixFmt)) {
+                continue;
+            }
+            for (int attempt = 0; attempt < 2; ++attempt) {
+                ExportCodecContextPtr ctx(avcodec_alloc_context3(codec));
+                if (!ctx) {
+                    continue;
+                }
+                ctx->width = evenW;
+                ctx->height = evenH;
+                ctx->time_base = encTb;
+                ctx->framerate = encFps;
+                ctx->bit_rate = static_cast<std::int64_t>(settings.videoBitrateBps);
+                ctx->gop_size = static_cast<int>(std::max<std::uint32_t>(1U, settings.gopSize));
+                if (attempt == 0) {
+                    ctx->max_b_frames = 0;
+                }
+                ctx->pix_fmt = pixFmt;
+                ctx->color_primaries = avCol.primaries;
+                ctx->color_trc = avCol.trc;
+                ctx->colorspace = avCol.space;
+                ctx->color_range = avCol.range;
+
+                if ((outputFormatFlags & AVFMT_GLOBALHEADER) != 0) {
+                    ctx->flags |= AV_CODEC_FLAG_GLOBAL_HEADER;
+                }
+
+                if (avcodec_open2(ctx.get(), codec, nullptr) == 0) {
+                    if (settings.hwPreference == HwEncoderPreference::Auto) {
+                        std::scoped_lock lock(sStickyMutex);
+                        if (settings.videoCodec == VideoCodecPreference::Hevc) {
+                            sLastAutoHevc = codec->name;
+                        } else {
+                            sLastAutoH264 = codec->name;
+                        }
+                    }
+                    SelectedVideoEncoder out;
+                    out.context = std::move(ctx);
+                    out.codec = codec;
+                    out.encoderName = codec->name;
+                    out.pixelFormat = static_cast<int>(pixFmt);
+                    return out;
+                }
+            }
+        }
+    }
+
+    return core::Err(core::ErrorCode::NotFound,
+                     "No compatible LGPL/OS video encoder could be initialized");
+}
+
+core::Result<SelectedAudioEncoder> HwSwEncoderSelector::openAudioEncoder(
+    const ExportSettings& settings,
+    int outputFormatFlags) {
+    if (!settings.hasAudio()) {
+        return core::Err(core::ErrorCode::InvalidArgument, "Audio encoding is not enabled");
+    }
+
+    const int outRate = static_cast<int>(std::max<std::uint32_t>(8000U, settings.sampleRate));
+
+    if (settings.container == ExportContainer::Wav ||
+        settings.audioCodec == AudioCodecPreference::PcmS16Le) {
+        const AVCodec* pcmCodec = avcodec_find_encoder(AV_CODEC_ID_PCM_S16LE);
+        if (pcmCodec == nullptr) {
+            return core::Err(core::ErrorCode::NotFound, "pcm_s16le encoder unavailable");
+        }
+        ExportCodecContextPtr ctx(avcodec_alloc_context3(pcmCodec));
+        if (!ctx) {
+            return core::Err(core::ErrorCode::InvalidState, "Failed to allocate PCM codec context");
+        }
+        av_channel_layout_default(&ctx->ch_layout, 2);
+        ctx->sample_rate = outRate;
+        ctx->sample_fmt = AV_SAMPLE_FMT_S16;
+        ctx->time_base = AVRational{1, outRate};
+        if (avcodec_open2(ctx.get(), pcmCodec, nullptr) < 0) {
+            return core::Err(core::ErrorCode::InvalidState, "Failed to open pcm_s16le encoder");
+        }
+
+        SelectedAudioEncoder out;
+        out.context = std::move(ctx);
+        out.codec = pcmCodec;
+        out.encoderName = pcmCodec->name;
+        out.sampleFormat = static_cast<int>(AV_SAMPLE_FMT_S16);
+        out.frameSize = 1024;
+        return out;
+    }
+
+    const char* aacCandidates[] = {"aac", "aac_mf"};
+    for (const char* name : aacCandidates) {
+        const AVCodec* cand = avcodec_find_encoder_by_name(name);
+        if (cand == nullptr) {
+            continue;
+        }
+
+        const void* rawFmts = nullptr;
+        int numFmts = 0;
+        AVSampleFormat chosenFmt = AV_SAMPLE_FMT_FLTP;
+        if (avcodec_get_supported_config(
+                nullptr, cand, AV_CODEC_CONFIG_SAMPLE_FORMAT, 0, &rawFmts, &numFmts) >= 0 &&
+            rawFmts != nullptr && numFmts > 0) {
+            chosenFmt = static_cast<const AVSampleFormat*>(rawFmts)[0];
+        } else if (std::strcmp(name, "aac_mf") == 0) {
+            chosenFmt = AV_SAMPLE_FMT_S16;
+        }
+
+        ExportCodecContextPtr ctx(avcodec_alloc_context3(cand));
+        if (!ctx) {
+            continue;
+        }
+        av_channel_layout_default(&ctx->ch_layout, 2);
+        ctx->sample_rate = outRate;
+        ctx->sample_fmt = chosenFmt;
+        ctx->bit_rate = static_cast<std::int64_t>(settings.audioBitrateBps);
+        ctx->time_base = AVRational{1, outRate};
+        if ((outputFormatFlags & AVFMT_GLOBALHEADER) != 0) {
+            ctx->flags |= AV_CODEC_FLAG_GLOBAL_HEADER;
+        }
+
+        if (avcodec_open2(ctx.get(), cand, nullptr) == 0) {
+            const int resolvedFrameSize = (ctx->frame_size > 0) ? ctx->frame_size : 1024;
+            SelectedAudioEncoder out;
+            out.context = std::move(ctx);
+            out.codec = cand;
+            out.encoderName = cand->name;
+            out.sampleFormat = static_cast<int>(chosenFmt);
+            out.frameSize = resolvedFrameSize;
+            return out;
+        }
+    }
+
+    return core::Err(core::ErrorCode::NotFound,
+                     "No compatible LGPL/OS AAC audio encoder available");
+}
+
+} // namespace cutpro::export_engine

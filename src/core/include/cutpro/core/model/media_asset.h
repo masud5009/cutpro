@@ -1,0 +1,77 @@
+#pragma once
+
+#include <cutpro/core/math/color_space.h>
+#include <cutpro/core/model/ids.h>
+#include <cutpro/core/time/rational_time.h>
+
+#include <cstdint>
+#include <filesystem>
+#include <optional>
+#include <string>
+
+namespace cutpro::core {
+
+enum class MediaKind : std::uint8_t {
+    Video = 0,
+    Audio = 1,
+    VideoAudio = 2,
+    Image = 3,
+    Lut = 4,
+    Sticker = 5,
+    Font = 6,
+};
+
+enum class ProxyStatus : std::uint8_t {
+    None = 0,
+    Queued = 1,
+    Generating = 2,
+    Ready = 3,
+    Failed = 4,
+};
+
+struct VideoStreamInfo {
+    std::uint32_t width = 0;
+    std::uint32_t height = 0;
+    Rational nominalFps{30, 1};
+    bool isVfr = false;
+    std::string pixelFormat;
+    std::string codecName;
+    ColorSpace colorSpace = ColorSpace::bt709Limited();
+    int rotationDegrees = 0;
+
+    [[nodiscard]] friend bool operator==(const VideoStreamInfo&,
+                                         const VideoStreamInfo&) noexcept = default;
+};
+
+struct AudioStreamInfo {
+    std::uint32_t sampleRate = 48000;
+    std::uint32_t channels = 2;
+    std::string codecName;
+
+    [[nodiscard]] friend bool operator==(const AudioStreamInfo&,
+                                         const AudioStreamInfo&) noexcept = default;
+};
+
+struct ProxyInfo {
+    std::filesystem::path proxyPath;
+    ProxyStatus status = ProxyStatus::None;
+    std::uint32_t width = 0;
+    std::uint32_t height = 0;
+
+    [[nodiscard]] friend bool operator==(const ProxyInfo&, const ProxyInfo&) noexcept = default;
+};
+
+struct MediaAsset {
+    AssetId id;
+    std::string name;
+    std::filesystem::path filePath;
+    MediaKind kind = MediaKind::VideoAudio;
+    RationalTime duration{0, Rational{1, 1}};
+    std::optional<VideoStreamInfo> video;
+    std::optional<AudioStreamInfo> audio;
+    ProxyInfo proxy;
+
+    [[nodiscard]] friend bool operator==(const MediaAsset&, const MediaAsset&) noexcept = default;
+};
+
+} // namespace cutpro::core

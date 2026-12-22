@@ -1,0 +1,33 @@
+# Build & output directories
+/build/
+/out/
+/install/
+/vcpkg_installed/
+
+# Local CMake & IDE files
+CMakeUserPresets.json
+CMakeSettings.json
+/.vs/
+/.vscode/
+/.idea/
+*.user
+*.suo
+*.aps
+*.sln
+*.vcxproj*
+
+# Compiled & debug artifacts
+*.obj
+*.o
+*.pdb
+*.ilk
+*.exp
+*.idb
+*.ipch
+*.pch
+*.dmp
+
+# Test & tool logs
+/Testing/
+CTestTestfile.cmake
+aqtinstall.log
