@@ -1,9 +1,11 @@
+#include <cutpro/core/model/clip.h>
 #include <cutpro/media/cache/frame_cache.h>
 #include <cutpro/media/cache/thumbnail_cache.h>
 #include <cutpro/media/cache/waveform_peak_builder.h>
 #include <cutpro/media/decode/decoder_pool.h>
 #include <cutpro/media/decode/video_decoder.h>
 #include <cutpro/media/probe/media_prober.h>
+#include <cutpro/media/proxy/proxy_disk_cache.h>
 
 #include "synthetic_media_builder.h"
 
@@ -443,6 +445,121 @@ TEST_F(MediaPipelineTestFixture, ThumbnailExtractionAndWaveformPeakFileRoundTrip
     const auto reloaded = WaveformPeakBuilder::loadPeakFile(pkfPath);
     ASSERT_TRUE(reloaded.hasValue()) << reloaded.error().message;
     EXPECT_EQ(reloaded.value(), peaks);
+}
+
+TEST_F(MediaPipelineTestFixture, ReverseGopWindowDecodeAndFreezeFrameHoldAccuracy) {
+    // 1. Build a 20-frame clip where frame `i` (`0..19`) has unique luma `Y = 30 + i * 9`
+    test::SyntheticVideoConfig cfg;
+    cfg.width = 160;
+    cfg.height = 120;
+    cfg.timeBase = AVRational{1, 30};
+    cfg.nominalFps = AVRational{30, 1};
+
+    std::vector<test::SyntheticFrameSpec> specs;
+    for (int i = 0; i < 20; ++i) {
+        specs.push_back(test::SyntheticFrameSpec{
+            i, 1, static_cast<std::uint8_t>(30 + i * 9), 128, 128});
+    }
+    const auto mkvPath = tempDir_ / "indexed_20f.mkv";
+    ASSERT_TRUE(test::writeSyntheticFfv1Mkv(mkvPath, cfg, specs));
+
+    // Also build a 24-frame inter-frame H.264 MP4 (`gop_size = 12`) to verify real multi-frame GOP batching!
+    const auto h264Path = tempDir_ / "gop12_24f.mp4";
+    ASSERT_TRUE(test::writeSyntheticH264Mp4(h264Path, 320, 240, 24));
+
+    // Verify `ProxyProfile::reverseScrub540p()` short-GOP profile metadata
+    const auto revProf = ProxyProfile::reverseScrub540p();
+    EXPECT_EQ(revProf.gopSize, 4u);
+    EXPECT_EQ(revProf.maxBFrames, 0u);
+
+    // 2. Step backwards `19 -> 18 -> ... -> 0` on `indexed_20f.mkv` using bounded `FrameCache`
+    //    (`maxBytes = 2 MB`, holds > 60 `160x120` NV12 frames) and verify exact reverse luma sequence!
+    FrameCache cache(2ULL * 1024ULL * 1024ULL);
+    DecoderPool pool(4);
+    VideoDecoderOptions decOpts;
+    decOpts.hwMode = HwAccelMode::Auto;
+
+    core::Clip revClip;
+    revClip.id = core::ClipId{"c_rev"};
+    revClip.source = core::MediaClipSource{core::AssetId{"asset_idx"}};
+    revClip.timelineStart = core::RationalTime{0, core::kRate30};
+    revClip.duration = core::RationalTime{20, core::kRate30};
+    revClip.sourceIn = core::RationalTime{0, core::kRate30};
+    revClip.timeRemap.mode = core::TimeRemapMode::Constant;
+    revClip.timeRemap.rate = 1.0;
+    revClip.timeRemap.reverse = true;
+
+    for (int tlFrame = 0; tlFrame < 20; ++tlFrame) {
+        // At timeline frame `tlFrame`, `mapToSourceTime` for `reverse = true` yields `(20 - tlFrame)`
+        // (clamp max sample query inside `[0..19]` frame window: `tlFrame + 0.5` frame center -> `19 - tlFrame`!)
+        const core::RationalTime sampleCenter{tlFrame * 2 + 1, core::Rational{60, 1}};
+        const core::RationalTime srcPts = revClip.mapToSourceTime(sampleCenter);
+        const int expectedSrcIndex = 19 - tlFrame;
+
+        const auto fRes = pool.decodeCachedFrame(cache,
+                                                 core::AssetId{"asset_idx"},
+                                                 mkvPath,
+                                                 "original",
+                                                 srcPts,
+                                                 /*reversePlaybackHint=*/true,
+                                                 decOpts,
+                                                 {},
+                                                 core::RationalTime{10, core::kRate30},
+                                                 12);
+        ASSERT_TRUE(fRes.hasValue()) << fRes.error().message;
+        const int expectedY = 30 + expectedSrcIndex * 9;
+        EXPECT_NEAR(static_cast<int>(fRes.value()->planeY[0]), expectedY, 2)
+            << "tlFrame=" << tlFrame << " expectedSrcIndex=" << expectedSrcIndex;
+        EXPECT_LE(cache.usedBytes(), cache.maxBytes());
+    }
+    // 20 reverse frames with a 10-frame GOP window only missed twice (`tlFrame=0` and `tlFrame=10`) -> 18/20 cache hits!
+    EXPECT_GE(cache.hitCount(), 17u);
+
+    // Verify 24-frame H.264 `gop_size = 12` reverse walk hits `FrameCache` across inter-frame GOPs too
+    FrameCache h264Cache(8ULL * 1024ULL * 1024ULL);
+    for (int f = 23; f >= 0; --f) {
+        const auto res = pool.decodeCachedFrame(h264Cache,
+                                                core::AssetId{"asset_h264"},
+                                                h264Path,
+                                                "original",
+                                                core::RationalTime{f, core::kRate30},
+                                                /*reversePlaybackHint=*/true,
+                                                decOpts);
+        ASSERT_TRUE(res.hasValue()) << res.error().message;
+        EXPECT_LE(h264Cache.usedBytes(), h264Cache.maxBytes());
+    }
+    EXPECT_GE(h264Cache.hitCount(), 22u);
+
+    // 3. Freeze-frame hold: `TimeRemapMode::FreezeFrame` at frame 7 (`Y = 30 + 63 = 93`) returns
+    //    identical frame across the entire 3.0s (`90`-frame) hold!
+    core::Clip freezeClip;
+    freezeClip.id = core::ClipId{"c_freeze"};
+    freezeClip.duration = core::RationalTime{90, core::kRate30};
+    freezeClip.sourceIn = core::RationalTime{7, core::kRate30};
+    freezeClip.timeRemap.mode = core::TimeRemapMode::FreezeFrame;
+    freezeClip.timeRemap.freezeFrame = true;
+    freezeClip.timeRemap.rate = 0.0;
+    freezeClip.timeRemap.frozenSourceTime = core::RationalTime{7, core::kRate30};
+
+    const VideoFrame* firstFrozenPtr = nullptr;
+    for (int holdF : {0, 15, 45, 75, 89}) {
+        const core::RationalTime srcPts =
+            freezeClip.mapToSourceTime(core::RationalTime{holdF, core::kRate30});
+        const auto fRes = pool.decodeCachedFrame(cache,
+                                                 core::AssetId{"asset_idx"},
+                                                 mkvPath,
+                                                 "original",
+                                                 srcPts,
+                                                 /*reversePlaybackHint=*/false,
+                                                 decOpts);
+        ASSERT_TRUE(fRes.hasValue());
+        if (firstFrozenPtr == nullptr) {
+            firstFrozenPtr = fRes.value().get();
+        } else {
+            EXPECT_EQ(fRes.value().get(), firstFrozenPtr);
+        }
+        EXPECT_NEAR(static_cast<int>(fRes.value()->planeY[0]), 30 + 7 * 9, 2);
+    }
 }
 
 } // namespace

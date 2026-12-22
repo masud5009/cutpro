@@ -1,5 +1,6 @@
 #include "controllers/playback_controller.h"
 
+#include <cutpro/core/model/clip.h>
 #include <cutpro/render/graph/render_graph_compiler.h>
 
 #include <QMetaObject>
@@ -58,8 +59,15 @@ PlaybackController::PlaybackController(ProjectController& projectController,
 
     connect(&projectController_, &ProjectController::projectReset, this, [this]() {
         pause();
+        clearTrimMonitorState();
         frameCache_.clear();
         decoderPool_.clear();
+        {
+            std::lock_guard<std::mutex> lock(matteCacheMutex_);
+            if (alphaMatteCache_) {
+                alphaMatteCache_->clearMemory();
+            }
+        }
         seekTime(core::RationalTime::fromSamples(0, 48000));
     });
 
@@ -180,6 +188,151 @@ std::shared_ptr<const render::RenderFrameDescriptor>
 PlaybackController::latestFrameDescriptor() const {
     std::lock_guard<std::mutex> lock(latestFrameMutex_);
     return latestFrameDesc_;
+}
+
+std::shared_ptr<const render::DualRenderFrameDescriptor>
+PlaybackController::latestDualFrameDescriptor() const {
+    std::lock_guard<std::mutex> lock(latestFrameMutex_);
+    return latestDualFrameDesc_;
+}
+
+void PlaybackController::setTrimMonitorState(const core::TrimMonitorState& state) {
+    if (clock_.isPlaying()) {
+        pause();
+    }
+    {
+        std::lock_guard<std::mutex> lock(trimMonitorMutex_);
+        trimMonitorState_ = state.active ? std::optional<core::TrimMonitorState>{state}
+                                         : std::nullopt;
+    }
+    Q_EMIT trimMonitorChanged();
+    requestFrameRefresh();
+}
+
+void PlaybackController::clearTrimMonitorState() {
+    bool hadActive = false;
+    {
+        std::lock_guard<std::mutex> lock(trimMonitorMutex_);
+        hadActive = trimMonitorState_.has_value();
+        trimMonitorState_.reset();
+    }
+    {
+        std::lock_guard<std::mutex> lock(latestFrameMutex_);
+        latestDualFrameDesc_.reset();
+    }
+    if (hadActive) {
+        Q_EMIT trimMonitorChanged();
+        requestFrameRefresh();
+    }
+}
+
+std::optional<core::TrimMonitorState> PlaybackController::currentTrimMonitorState() const {
+    std::lock_guard<std::mutex> lock(trimMonitorMutex_);
+    return trimMonitorState_;
+}
+
+bool PlaybackController::isTrimMonitorActive() const {
+    std::lock_guard<std::mutex> lock(trimMonitorMutex_);
+    return trimMonitorState_.has_value() && trimMonitorState_->active;
+}
+
+QString PlaybackController::trimToolBadge() const {
+    std::lock_guard<std::mutex> lock(trimMonitorMutex_);
+    return trimMonitorState_.has_value()
+               ? QString::fromStdString(trimMonitorState_->toolBadge)
+               : QString();
+}
+
+QString PlaybackController::trimLeftLabel() const {
+    std::lock_guard<std::mutex> lock(trimMonitorMutex_);
+    return trimMonitorState_.has_value()
+               ? QString::fromStdString(trimMonitorState_->leftPane.label)
+               : QStringLiteral("OUT");
+}
+
+QString PlaybackController::trimRightLabel() const {
+    std::lock_guard<std::mutex> lock(trimMonitorMutex_);
+    return trimMonitorState_.has_value()
+               ? QString::fromStdString(trimMonitorState_->rightPane.label)
+               : QStringLiteral("IN");
+}
+
+QString PlaybackController::trimLeftClipName() const {
+    std::lock_guard<std::mutex> lock(trimMonitorMutex_);
+    return trimMonitorState_.has_value()
+               ? QString::fromStdString(trimMonitorState_->leftPane.clipName)
+               : QString();
+}
+
+QString PlaybackController::trimRightClipName() const {
+    std::lock_guard<std::mutex> lock(trimMonitorMutex_);
+    return trimMonitorState_.has_value()
+               ? QString::fromStdString(trimMonitorState_->rightPane.clipName)
+               : QString();
+}
+
+QString PlaybackController::trimDeltaText() const {
+    std::lock_guard<std::mutex> lock(trimMonitorMutex_);
+    if (!trimMonitorState_.has_value()) {
+        return QStringLiteral("0f");
+    }
+    const std::int64_t df = trimMonitorState_->deltaFrames;
+    const QString sign = (df > 0) ? QStringLiteral("+") : (df < 0 ? QStringLiteral("-") : QString());
+    const core::Rational fps = trimMonitorState_->deltaTime.rate();
+    const core::RationalTime absTime{std::abs(df), fps};
+    return QStringLiteral("%1%2f  (%1%3)")
+        .arg(sign)
+        .arg(std::abs(df))
+        .arg(formatTimecodeSmpte(absTime, fps));
+}
+
+QString PlaybackController::trimLeftHandleText() const {
+    std::lock_guard<std::mutex> lock(trimMonitorMutex_);
+    if (!trimMonitorState_.has_value() || !trimMonitorState_->leftPane.hasFiniteHandle) {
+        return QString();
+    }
+    const auto& p = trimMonitorState_->leftPane;
+    const core::Rational fps = trimMonitorState_->deltaTime.rate();
+    const std::int64_t hf = std::max<std::int64_t>(
+        0, p.handleRemaining.toFrameIndex(fps, core::RoundingMode::Floor));
+    return p.atMediaLimit ? QStringLiteral("LIMIT 0f")
+                          : QStringLiteral("+%1f handle").arg(hf);
+}
+
+QString PlaybackController::trimRightHandleText() const {
+    std::lock_guard<std::mutex> lock(trimMonitorMutex_);
+    if (!trimMonitorState_.has_value() || !trimMonitorState_->rightPane.hasFiniteHandle) {
+        return QString();
+    }
+    const auto& p = trimMonitorState_->rightPane;
+    const core::Rational fps = trimMonitorState_->deltaTime.rate();
+    const std::int64_t hf = std::max<std::int64_t>(
+        0, p.handleRemaining.toFrameIndex(fps, core::RoundingMode::Floor));
+    return p.atMediaLimit ? QStringLiteral("LIMIT 0f")
+                          : QStringLiteral("+%1f handle").arg(hf);
+}
+
+bool PlaybackController::trimLeftAtLimit() const {
+    std::lock_guard<std::mutex> lock(trimMonitorMutex_);
+    return trimMonitorState_.has_value() && trimMonitorState_->leftPane.atMediaLimit;
+}
+
+bool PlaybackController::trimRightAtLimit() const {
+    std::lock_guard<std::mutex> lock(trimMonitorMutex_);
+    return trimMonitorState_.has_value() && trimMonitorState_->rightPane.atMediaLimit;
+}
+
+bool PlaybackController::trimSyncLockClamped() const {
+    std::lock_guard<std::mutex> lock(trimMonitorMutex_);
+    return trimMonitorState_.has_value() && trimMonitorState_->hitSyncLockCollision;
+}
+
+void PlaybackController::setAlphaMatteCache(std::shared_ptr<ai::AlphaMatteCache> cache) {
+    {
+        std::lock_guard<std::mutex> lock(matteCacheMutex_);
+        alphaMatteCache_ = std::move(cache);
+    }
+    requestFrameRefresh();
 }
 
 void PlaybackController::ensureAudioOutputStarted() {
@@ -398,52 +551,133 @@ void PlaybackController::videoDecodeWorkerLoop(std::stop_token stopToken) {
 
         const render::PreviewScale scale = effectivePreviewScale();
         const bool useProxies = proxiesEnabled_.load(std::memory_order_acquire);
+        std::shared_ptr<ai::AlphaMatteCache> matteCache;
+        {
+            std::lock_guard<std::mutex> lock(matteCacheMutex_);
+            matteCache = alphaMatteCache_;
+        }
+        std::optional<core::TrimMonitorState> activeTrim;
+        {
+            std::lock_guard<std::mutex> lock(trimMonitorMutex_);
+            activeTrim = trimMonitorState_;
+        }
         bool cancelledMidFrame = false;
 
-        const auto desc = std::make_shared<render::RenderFrameDescriptor>(
-            render::RenderGraphCompiler::compile(
-                *snapshot,
-                req.targetTime,
-                scale,
-                [&](const core::MediaAsset& asset,
-                    const core::RationalTime& sourcePts) -> std::shared_ptr<const media::VideoFrame> {
-                    if (req.stopToken.stop_requested() || stopToken.stop_requested()) {
-                        cancelledMidFrame = true;
-                        return nullptr;
-                    }
+        auto decodePreviewFrame =
+            [&](const core::MediaAsset& asset,
+                const core::RationalTime& sourcePts,
+                bool reversePlaybackHint) -> std::shared_ptr<const media::VideoFrame> {
+            if (req.stopToken.stop_requested() || stopToken.stop_requested()) {
+                cancelledMidFrame = true;
+                return nullptr;
+            }
 
-                    const auto resolved = sourceResolver_.resolve(
-                        asset, media::ResolveMode::Preview, useProxies);
+            const auto resolved = sourceResolver_.resolve(
+                asset, media::ResolveMode::Preview, useProxies);
 
-                    if (auto cached = frameCache_.getFrameAt(
-                            asset.id, sourcePts, resolved.streamVariantTag)) {
-                        return cached;
-                    }
+            media::VideoDecoderOptions decodeOpts;
+            decodeOpts.hwMode = media::HwAccelMode::Auto;
+            auto decodedRes = decoderPool_.decodeCachedFrame(frameCache_,
+                                                             asset.id,
+                                                             resolved.path,
+                                                             resolved.streamVariantTag,
+                                                             sourcePts,
+                                                             reversePlaybackHint,
+                                                             decodeOpts,
+                                                             req.stopToken);
+            if (!decodedRes) {
+                if (req.stopToken.stop_requested() || stopToken.stop_requested()) {
+                    cancelledMidFrame = true;
+                }
+                return nullptr;
+            }
+            return decodedRes.value();
+        };
 
-                    media::VideoDecoderOptions decodeOpts;
-                    decodeOpts.hwMode = media::HwAccelMode::Auto;
-                    auto decodedRes = decoderPool_.decodeFrame(
-                        resolved.path, sourcePts, decodeOpts, req.stopToken);
-                    if (!decodedRes) {
-                        if (req.stopToken.stop_requested() || stopToken.stop_requested()) {
-                            cancelledMidFrame = true;
-                        }
-                        return nullptr;
-                    }
+        auto lookupPreviewMatte =
+            [&](const core::Clip& clip,
+                const core::MediaAsset& asset,
+                const core::RationalTime& sourcePts) -> std::shared_ptr<const render::R8MattePlane> {
+            if (!matteCache || !core::isMatteCacheValidForClip(clip, asset)) {
+                return nullptr;
+            }
+            const auto mf = matteCache->lookupFrame(
+                clip.backgroundRemoval.matteCacheKey,
+                clip.backgroundRemoval.matteCachePath,
+                sourcePts);
+            if (!mf || mf->byteSize() == 0) {
+                return nullptr;
+            }
+            auto plane = std::make_shared<render::R8MattePlane>();
+            plane->width = mf->width;
+            plane->height = mf->height;
+            plane->strideBytes = mf->strideBytes;
+            plane->externalData = mf->r8Pixels.data();
+            plane->externalByteSize = mf->byteSize();
+            plane->ownerKeepAlive = mf;
+            return plane;
+        };
 
-                    auto frame = std::move(decodedRes).value();
-                    frameCache_.putFrame(asset.id, frame, resolved.streamVariantTag);
-                    return frame;
-                },
-                core::ColorRGBA{0.03f, 0.033f, 0.042f, 1.0f}));
+        if (activeTrim.has_value() && activeTrim->active) {
+            // Dual-Up (`OUT | IN`) Trim Monitor decode pass (uses Half scale for ultra-responsive scrubbing)
+            const render::PreviewScale dualPaneScale =
+                (snapshot->height() > 720) ? render::PreviewScale::Half : scale;
+            const auto [paneW, paneH] = render::computePreviewTargetSize(
+                snapshot->width(), snapshot->height(), dualPaneScale);
 
-        if (cancelledMidFrame || stopToken.stop_requested()) {
-            continue;
-        }
+            auto dual = std::make_shared<render::DualRenderFrameDescriptor>();
+            dual->targetWidth = std::max<std::uint32_t>(4U, paneW * 2U + 4U);
+            dual->targetHeight = std::max<std::uint32_t>(2U, paneH);
+            dual->clearColor = core::ColorRGBA{0.024f, 0.028f, 0.038f, 1.0f};
 
-        {
-            std::lock_guard<std::mutex> lock(latestFrameMutex_);
-            latestFrameDesc_ = desc;
+            if (activeTrim->leftPane.hasFrame) {
+                dual->leftFrame = std::make_shared<render::RenderFrameDescriptor>(
+                    render::RenderGraphCompiler::compileWithHints(
+                        *snapshot,
+                        activeTrim->leftPane.timelineTime,
+                        dualPaneScale,
+                        decodePreviewFrame,
+                        core::ColorRGBA{0.03f, 0.033f, 0.042f, 1.0f},
+                        lookupPreviewMatte));
+            }
+            if (!cancelledMidFrame && activeTrim->rightPane.hasFrame) {
+                dual->rightFrame = std::make_shared<render::RenderFrameDescriptor>(
+                    render::RenderGraphCompiler::compileWithHints(
+                        *snapshot,
+                        activeTrim->rightPane.timelineTime,
+                        dualPaneScale,
+                        decodePreviewFrame,
+                        core::ColorRGBA{0.03f, 0.033f, 0.042f, 1.0f},
+                        lookupPreviewMatte));
+            }
+
+            if (cancelledMidFrame || stopToken.stop_requested()) {
+                continue;
+            }
+
+            {
+                std::lock_guard<std::mutex> lock(latestFrameMutex_);
+                latestDualFrameDesc_ = std::move(dual);
+            }
+        } else {
+            const auto desc = std::make_shared<render::RenderFrameDescriptor>(
+                render::RenderGraphCompiler::compileWithHints(
+                    *snapshot,
+                    req.targetTime,
+                    scale,
+                    decodePreviewFrame,
+                    core::ColorRGBA{0.03f, 0.033f, 0.042f, 1.0f},
+                    lookupPreviewMatte));
+
+            if (cancelledMidFrame || stopToken.stop_requested()) {
+                continue;
+            }
+
+            {
+                std::lock_guard<std::mutex> lock(latestFrameMutex_);
+                latestFrameDesc_ = desc;
+                latestDualFrameDesc_.reset();
+            }
         }
 
         QMetaObject::invokeMethod(

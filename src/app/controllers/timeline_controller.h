@@ -4,26 +4,42 @@
 #include "viewmodels/media_bin_model.h"
 #include "viewmodels/timeline_track_model.h"
 
+#include <cutpro/core/timeline/trim_tools.h>
+
 #include <QObject>
 #include <QString>
+#include <QUrl>
+#include <QVariantList>
 
 #include <atomic>
 #include <functional>
 
 namespace cutpro::app {
 
-// Coordinates interactive timeline editing, selection, zoom/viewport virtualization,
-// `SnapIndex` edge/playhead snapping, and Undo/Redo `ICommand` dispatch.
+// Coordinates interactive timeline editing, clip & transition selection, zoom/viewport
+// virtualization, `SnapIndex` snapping, Text/Sticker insertion, Transition placement,
+// and Undo/Redo dispatch.
 class TimelineController : public QObject {
     Q_OBJECT
 
     Q_PROPERTY(TimelineTrackModel* trackModel READ trackModel CONSTANT)
     Q_PROPERTY(QString selectedClipId READ selectedClipId WRITE selectClip NOTIFY selectionChanged)
+    Q_PROPERTY(QString selectedTransitionId READ selectedTransitionId WRITE selectTransition NOTIFY selectionChanged)
     Q_PROPERTY(double pixelsPerSecond READ pixelsPerSecond WRITE setPixelsPerSecond NOTIFY zoomChanged)
     Q_PROPERTY(bool snappingEnabled READ snappingEnabled WRITE setSnappingEnabled NOTIFY snappingChanged)
     Q_PROPERTY(double activeSnapGuideSeconds READ activeSnapGuideSeconds NOTIFY snapGuideChanged)
     Q_PROPERTY(double totalDurationSeconds READ totalDurationSeconds NOTIFY timelineMetricsChanged)
     Q_PROPERTY(double sequenceFps READ sequenceFps NOTIFY timelineMetricsChanged)
+    Q_PROPERTY(QVariantList builtInStickers READ builtInStickers CONSTANT)
+    Q_PROPERTY(QVariantList builtInTransitions READ builtInTransitions CONSTANT)
+    Q_PROPERTY(QVariantList builtInFilterPresets READ builtInFilterPresets CONSTANT)
+    Q_PROPERTY(bool canFreezeAtPlayhead READ canFreezeAtPlayhead NOTIFY freezeAvailabilityChanged)
+
+    // Phase 4 Step 4.1: Premiere-style Trim Tools (`V`/`B`/`N`/`Y`/`U`) & J/L-Cut Linked Selection
+    Q_PROPERTY(int activeToolMode READ activeToolMode WRITE setActiveToolMode NOTIFY toolModeChanged)
+    Q_PROPERTY(QString activeToolName READ activeToolName NOTIFY toolModeChanged)
+    Q_PROPERTY(bool linkedSelectionEnabled READ linkedSelectionEnabled WRITE setLinkedSelectionEnabled NOTIFY linkedSelectionChanged)
+    Q_PROPERTY(bool isTrimGestureActive READ isTrimGestureActive NOTIFY trimGestureChanged)
 
 public:
     TimelineController(ProjectController& projectController,
@@ -33,6 +49,9 @@ public:
 
     [[nodiscard]] TimelineTrackModel* trackModel() noexcept { return &trackModel_; }
     [[nodiscard]] const QString& selectedClipId() const noexcept { return selectedClipId_; }
+    [[nodiscard]] const QString& selectedTransitionId() const noexcept {
+        return selectedTransitionId_;
+    }
 
     [[nodiscard]] double pixelsPerSecond() const noexcept { return pixelsPerSecond_; }
     void setPixelsPerSecond(double pps);
@@ -43,8 +62,27 @@ public:
     [[nodiscard]] double activeSnapGuideSeconds() const noexcept { return activeSnapGuideSec_; }
     [[nodiscard]] double totalDurationSeconds() const;
     [[nodiscard]] double sequenceFps() const;
+    [[nodiscard]] QVariantList builtInStickers() const;
+    [[nodiscard]] QVariantList builtInTransitions() const;
+    [[nodiscard]] QVariantList builtInFilterPresets() const;
+    [[nodiscard]] bool canFreezeAtPlayhead() const;
+
+    [[nodiscard]] int activeToolMode() const noexcept {
+        return static_cast<int>(activeToolMode_);
+    }
+    Q_INVOKABLE void setActiveToolMode(int mode);
+    [[nodiscard]] QString activeToolName() const;
+
+    [[nodiscard]] bool linkedSelectionEnabled() const noexcept { return linkedSelectionEnabled_; }
+    Q_INVOKABLE void setLinkedSelectionEnabled(bool enabled);
+
+    [[nodiscard]] bool isTrimGestureActive() const noexcept { return activeGesture_.active; }
+
+    void setTrimMonitorSink(
+        std::function<void(const std::optional<core::TrimMonitorState>&)> sink);
 
     Q_INVOKABLE void selectClip(const QString& clipId);
+    Q_INVOKABLE void selectTransition(const QString& transitionId);
     Q_INVOKABLE void clearSelection();
 
     Q_INVOKABLE void zoomIn();
@@ -61,12 +99,64 @@ public:
     Q_INVOKABLE bool addAssetToTimeline(const QString& assetId,
                                         const QString& preferredTrackId = QString(),
                                         double atSeconds = -1.0);
+    Q_INVOKABLE bool addTextClip(const QString& initialText = QStringLiteral("Title Text"),
+                                 double atSeconds = -1.0,
+                                 double durationSeconds = 3.0);
+    Q_INVOKABLE bool addStickerClip(const QString& stickerIdOrPath,
+                                    double atSeconds = -1.0,
+                                    double durationSeconds = 3.0);
+    Q_INVOKABLE bool addStickerFromUrl(const QUrl& fileUrl,
+                                       double atSeconds = -1.0,
+                                       double durationSeconds = 3.0);
+
+    // Transition placement & removal
+    Q_INVOKABLE bool applyTransitionToSelection(const QString& transitionId,
+                                                double durationSeconds = -1.0);
+    Q_INVOKABLE bool applyTransitionOnTrack(const QString& trackId,
+                                            const QString& fromClipId,
+                                            const QString& toClipId,
+                                            const QString& transitionId,
+                                            double durationSeconds = -1.0);
+    Q_INVOKABLE bool removeSelectedTransition();
+
+    // Speed, Reverse & 1-Click Freeze Frame actions
+    Q_INVOKABLE bool setClipSpeed(const QString& clipId, double rate, bool coalesce = false);
+    Q_INVOKABLE bool setClipReverse(const QString& clipId, bool reversed);
+    Q_INVOKABLE bool insertFreezeFrameAtPlayhead(double holdSeconds = 3.0);
+
     Q_INVOKABLE bool moveClip(const QString& clipId,
                               const QString& targetTrackId,
-                              double newStartSeconds);
+                              double newStartSeconds,
+                              bool altModifier = false);
     Q_INVOKABLE bool splitAtTime(double timelineSeconds);
     Q_INVOKABLE bool splitAtPlayhead();
-    Q_INVOKABLE bool trimClip(const QString& clipId, bool trimInEdge, double deltaSeconds);
+    Q_INVOKABLE bool trimClip(const QString& clipId,
+                              bool trimInEdge,
+                              double deltaSeconds,
+                              bool altModifier = false);
+    Q_INVOKABLE bool rippleTrimClip(const QString& clipId,
+                                    bool trimInEdge,
+                                    double deltaSeconds,
+                                    bool altModifier = false);
+    Q_INVOKABLE bool rollTrimCut(const QString& leftClipId,
+                                 const QString& rightClipId,
+                                 double deltaSeconds,
+                                 bool altModifier = false);
+    Q_INVOKABLE bool slipClip(const QString& clipId,
+                              double deltaSeconds,
+                              bool altModifier = false);
+    Q_INVOKABLE bool slideClip(const QString& clipId,
+                               double deltaSeconds,
+                               bool altModifier = false);
+
+    // Interactive coalesced Trim Gesture session driving the Dual-Up (`OUT | IN`) Trim Monitor
+    Q_INVOKABLE bool beginTrimGesture(const QString& clipId,
+                                      bool isInEdge,
+                                      int toolOverride = -1,
+                                      bool altModifier = false);
+    Q_INVOKABLE bool updateTrimGesture(double totalDeltaSeconds);
+    Q_INVOKABLE void endTrimGesture();
+
     Q_INVOKABLE bool deleteSelectedClip(bool ripple);
 
     // Track header toggles
@@ -82,10 +172,15 @@ Q_SIGNALS:
     void snappingChanged();
     void snapGuideChanged();
     void timelineMetricsChanged();
+    void freezeAvailabilityChanged();
+    void toolModeChanged();
+    void linkedSelectionChanged();
+    void trimGestureChanged();
 
 private:
     void revalidateSelection();
     [[nodiscard]] core::RationalTime secondsToSequenceFrames(double seconds) const;
+    bool placeOverlayClipAbovePrimary(core::Clip clip, const std::string& commandTitle);
 
     ProjectController& projectController_;
     MediaBinModel& mediaBinModel_;
@@ -93,14 +188,41 @@ private:
     std::function<core::RationalTime()> playheadProvider_;
 
     QString selectedClipId_;
+    QString selectedTransitionId_;
     double pixelsPerSecond_ = 85.0;
     double lastScrollPx_ = 0.0;
     double lastViewportWidthPx_ = 1200.0;
     bool snappingEnabled_ = true;
     double activeSnapGuideSec_ = -1.0;
 
+    struct ActiveGestureState {
+        bool active = false;
+        core::TrimToolMode mode = core::TrimToolMode::Select;
+        core::TrimEdge edge = core::TrimEdge::Out;
+        core::ClipId primaryClipId;
+        core::ClipId secondaryClipId;
+        bool ignoreLink = false;
+        core::RationalTime initialAnchorTime{0, core::kRate30};
+        core::RationalTime appliedCumulativeDelta{0, core::kRate30};
+        core::TrimBounds latestBounds{};
+        std::string mergeKey;
+    };
+
+    [[nodiscard]] bool shouldIgnoreLink(bool altModifier) const noexcept {
+        return linkedSelectionEnabled_ ? altModifier : !altModifier;
+    }
+    void publishTrimMonitorFromGesture();
+
+    core::TrimToolMode activeToolMode_ = core::TrimToolMode::Select;
+    bool linkedSelectionEnabled_ = true;
+    ActiveGestureState activeGesture_{};
+    std::function<void(const std::optional<core::TrimMonitorState>&)> trimMonitorSink_;
+
     std::atomic<std::uint64_t> nextClipSeq_{1};
     std::atomic<std::uint64_t> nextLinkSeq_{1};
+    std::atomic<std::uint64_t> nextTrackSeq_{3};
+    std::atomic<std::uint64_t> nextTransitionSeq_{1};
+    std::atomic<std::uint64_t> nextTrimGestureSeq_{1};
 };
 
 } // namespace cutpro::app

@@ -18,6 +18,10 @@
     },
     "gtest",
     "miniaudio",
-    "nlohmann-json"
+    "nlohmann-json",
+    {
+      "name": "whisper-cpp",
+      "default-features": false
+    }
   ]
 }

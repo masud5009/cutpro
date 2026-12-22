@@ -11,20 +11,19 @@ layout(std140, binding = 0) uniform LayerUniforms {
     vec4 posAndScale;      // x=posX, y=posY, z=effScaleX, w=effScaleY
     vec4 anchorAndRot;     // x=anchorX, y=anchorY, z=cosTheta, w=sinTheta
     vec4 cropRect;         // x=left, y=top, z=right, w=bottom
-    vec4 colorParams;      // x=layerMode, y=isP010, z=matrixId, w=isFullRange
-    vec4 opacityAndOrient; // x=opacity, y=sourceRotQuadrant(0..3), z=gradeSeam, w=maskSeam
+    vec4 colorParams;      // mode-specific params
+    vec4 opacityAndOrient; // x=opacity, y=sourceRotQuadrant(0..3), z=flipSampleY(0/1), w=unused
     vec4 solidColor;
+    vec4 extraParams0;
+    vec4 extraParams1;
 } ubo;
 
 vec2 mapOrientedUvToSourceUv(vec2 uv, int rotQuad) {
     if (rotQuad == 1) {
-        // 90 deg clockwise display orientation: new (u, v) samples raw (v, 1 - u)
         return vec2(uv.y, 1.0 - uv.x);
     } else if (rotQuad == 2) {
-        // 180 deg display orientation
         return vec2(1.0 - uv.x, 1.0 - uv.y);
     } else if (rotQuad == 3) {
-        // 270 deg clockwise display orientation: new (u, v) samples raw (1 - v, u)
         return vec2(1.0 - uv.y, uv.x);
     }
     return uv;
@@ -55,5 +54,9 @@ void main() {
 
     vOrientedUV = aUnitPos;
     int rotQuad = int(ubo.opacityAndOrient.y + 0.5);
-    vSampleUV = mapOrientedUvToSourceUv(aUnitPos, rotQuad);
+    vec2 sampled = mapOrientedUvToSourceUv(aUnitPos, rotQuad);
+    if (ubo.opacityAndOrient.z > 0.5) {
+        sampled.y = 1.0 - sampled.y;
+    }
+    vSampleUV = sampled;
 }

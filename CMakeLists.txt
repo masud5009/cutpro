@@ -38,9 +38,13 @@ cutpro_verify_layering(cutpro_core   FORBID_QT_AND_FFMPEG FORBID_UI_QT)
 cutpro_verify_layering(cutpro_media  FORBID_QT FORBID_UI_QT)
 cutpro_verify_layering(cutpro_render FORBID_UI_QT)
 cutpro_verify_layering(cutpro_audio  FORBID_QT FORBID_UI_QT)
-cutpro_verify_layering(cutpro_ai     FORBID_UI_QT)
+cutpro_verify_layering(cutpro_ai     FORBID_QT FORBID_UI_QT)
 cutpro_verify_layering(cutpro_export FORBID_UI_QT)
 
 if(CUTPRO_BUILD_TESTS)
     add_subdirectory(tests)
 endif()
+
+install(DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/assets"
+    DESTINATION .
+)

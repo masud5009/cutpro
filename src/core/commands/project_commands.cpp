@@ -224,4 +224,52 @@ std::string ModifyTrackStateCommand::description() const {
     return description_;
 }
 
+AddTrackCommand::AddTrackCommand(SequenceId sequenceId,
+                                 Track newTrack,
+                                 std::optional<std::size_t> insertIndex)
+    : sequenceId_(std::move(sequenceId)),
+      track_(std::move(newTrack)),
+      requestedIndex_(insertIndex) {}
+
+Result<void> AddTrackCommand::execute(Project& project) {
+    if (track_.id.empty()) {
+        return Err(ErrorCode::InvalidArgument, "Cannot add Track with empty TrackId");
+    }
+    const auto seqIt = project.sequences.find(sequenceId_);
+    if (seqIt == project.sequences.end()) {
+        return Err(ErrorCode::NotFound, "Sequence not found for AddTrackCommand");
+    }
+    Sequence& seq = seqIt->second;
+    if (findMutableTrackInSequence(seq, track_.id) != nullptr) {
+        return Err(ErrorCode::AlreadyExists,
+                   "Track '" + track_.id.value() + "' already exists in sequence");
+    }
+
+    const std::size_t idx = requestedIndex_.has_value()
+                                ? std::min(*requestedIndex_, seq.tracks.size())
+                                : seq.tracks.size();
+    seq.tracks.insert(seq.tracks.begin() + static_cast<std::ptrdiff_t>(idx), track_);
+    actualInsertedIndex_ = idx;
+    return Result<void>::ok();
+}
+
+Result<void> AddTrackCommand::undo(Project& project) {
+    const auto seqIt = project.sequences.find(sequenceId_);
+    if (seqIt == project.sequences.end()) {
+        return Err(ErrorCode::NotFound, "Sequence missing during AddTrackCommand undo");
+    }
+    Sequence& seq = seqIt->second;
+    for (auto it = seq.tracks.begin(); it != seq.tracks.end(); ++it) {
+        if (it->id == track_.id) {
+            seq.tracks.erase(it);
+            return Result<void>::ok();
+        }
+    }
+    return Err(ErrorCode::NotFound, "Track missing during AddTrackCommand undo");
+}
+
+std::string AddTrackCommand::description() const {
+    return "Add Track: " + track_.name;
+}
+
 } // namespace cutpro::core

@@ -1,0 +1,1776 @@
+{
+  "format": "cutpro-template",
+  "manifest": {
+    "aspectLabel": "16:9",
+    "author": "CutPro Studio",
+    "category": "Promo",
+    "description": "Fast 1.5s beat-cut montage with Teal & Orange grade, Slide/Blur transitions, and Typewriter title.",
+    "isTemplate": true,
+    "placeholders": [
+      {
+        "aspectRatioHint": {
+          "den": 9,
+          "num": 16
+        },
+        "boundClipId": "c_beat_1",
+        "expectedMediaType": "video",
+        "filled": false,
+        "hint": "Product reveal",
+        "id": "slot_beat_1",
+        "label": "Beat Cut 1",
+        "linkedClipIds": [],
+        "targetDuration": {
+          "rate": {
+            "den": 1,
+            "num": 30
+          },
+          "value": 45
+        }
+      },
+      {
+        "aspectRatioHint": {
+          "den": 9,
+          "num": 16
+        },
+        "boundClipId": "c_beat_2",
+        "expectedMediaType": "video",
+        "filled": false,
+        "hint": "Detail close-up",
+        "id": "slot_beat_2",
+        "label": "Beat Cut 2",
+        "linkedClipIds": [],
+        "targetDuration": {
+          "rate": {
+            "den": 1,
+            "num": 30
+          },
+          "value": 45
+        }
+      },
+      {
+        "aspectRatioHint": {
+          "den": 9,
+          "num": 16
+        },
+        "boundClipId": "c_beat_3",
+        "expectedMediaType": "video",
+        "filled": false,
+        "hint": "Hero finish",
+        "id": "slot_beat_3",
+        "label": "Beat Cut 3",
+        "linkedClipIds": [],
+        "targetDuration": {
+          "rate": {
+            "den": 1,
+            "num": 30
+          },
+          "value": 45
+        }
+      }
+    ],
+    "previewHint": "",
+    "tags": [
+      "promo",
+      "commercial",
+      "fast",
+      "16:9"
+    ],
+    "templateId": "promo_beat_cut_16x9",
+    "templateName": "Promo Beat Cut 16:9",
+    "totalDuration": {
+      "rate": {
+        "den": 1,
+        "num": 30
+      },
+      "value": 135
+    }
+  },
+  "project": {
+    "activeSequenceId": "seq_main",
+    "assets": [
+      {
+        "audio": {
+          "channels": 2,
+          "codecName": "placeholder",
+          "sampleRate": 48000
+        },
+        "duration": {
+          "rate": {
+            "den": 1,
+            "num": 30
+          },
+          "value": 150
+        },
+        "filePath": "",
+        "id": "placeholder_slot_beat_1",
+        "kind": "video_audio",
+        "name": "[Placeholder] Beat Cut 1",
+        "proxy": {
+          "height": 0,
+          "proxyPath": "",
+          "status": "none",
+          "width": 0
+        },
+        "video": {
+          "codecName": "placeholder",
+          "colorSpace": {
+            "matrix": "bt709",
+            "primaries": "bt709",
+            "range": "limited",
+            "transfer": "bt709"
+          },
+          "height": 1080,
+          "isVfr": false,
+          "nominalFps": {
+            "den": 1,
+            "num": 30
+          },
+          "pixelFormat": "nv12",
+          "rotationDegrees": 0,
+          "width": 1920
+        }
+      },
+      {
+        "audio": {
+          "channels": 2,
+          "codecName": "placeholder",
+          "sampleRate": 48000
+        },
+        "duration": {
+          "rate": {
+            "den": 1,
+            "num": 30
+          },
+          "value": 150
+        },
+        "filePath": "",
+        "id": "placeholder_slot_beat_2",
+        "kind": "video_audio",
+        "name": "[Placeholder] Beat Cut 2",
+        "proxy": {
+          "height": 0,
+          "proxyPath": "",
+          "status": "none",
+          "width": 0
+        },
+        "video": {
+          "codecName": "placeholder",
+          "colorSpace": {
+            "matrix": "bt709",
+            "primaries": "bt709",
+            "range": "limited",
+            "transfer": "bt709"
+          },
+          "height": 1080,
+          "isVfr": false,
+          "nominalFps": {
+            "den": 1,
+            "num": 30
+          },
+          "pixelFormat": "nv12",
+          "rotationDegrees": 0,
+          "width": 1920
+        }
+      },
+      {
+        "audio": {
+          "channels": 2,
+          "codecName": "placeholder",
+          "sampleRate": 48000
+        },
+        "duration": {
+          "rate": {
+            "den": 1,
+            "num": 30
+          },
+          "value": 150
+        },
+        "filePath": "",
+        "id": "placeholder_slot_beat_3",
+        "kind": "video_audio",
+        "name": "[Placeholder] Beat Cut 3",
+        "proxy": {
+          "height": 0,
+          "proxyPath": "",
+          "status": "none",
+          "width": 0
+        },
+        "video": {
+          "codecName": "placeholder",
+          "colorSpace": {
+            "matrix": "bt709",
+            "primaries": "bt709",
+            "range": "limited",
+            "transfer": "bt709"
+          },
+          "height": 1080,
+          "isVfr": false,
+          "nominalFps": {
+            "den": 1,
+            "num": 30
+          },
+          "pixelFormat": "nv12",
+          "rotationDegrees": 0,
+          "width": 1920
+        }
+      }
+    ],
+    "name": "Promo Beat Cut 16:9",
+    "schemaVersion": 1,
+    "sequences": [
+      {
+        "colorSpace": {
+          "matrix": "bt709",
+          "primaries": "bt709",
+          "range": "limited",
+          "transfer": "bt709"
+        },
+        "frameRate": {
+          "den": 1,
+          "num": 30
+        },
+        "height": 1080,
+        "id": "seq_main",
+        "masterBus": {
+          "compressor": {
+            "attackMs": 10.0,
+            "enabled": false,
+            "kneeDb": 3.0,
+            "makeupGainDb": 0.0,
+            "ratio": 4.0,
+            "releaseMs": 100.0,
+            "thresholdDb": -18.0
+          },
+          "denoise": {
+            "mode": "off",
+            "strength": 0.5
+          },
+          "eqBands": [],
+          "gainDb": {
+            "keyframes": [],
+            "staticValue": 0.0
+          },
+          "limiter": {
+            "ceilingDb": -1.0,
+            "enabled": false,
+            "releaseMs": 50.0
+          },
+          "pan": {
+            "keyframes": [],
+            "staticValue": 0.0
+          }
+        },
+        "name": "Promo 16:9",
+        "sampleRate": 48000,
+        "tracks": [
+          {
+            "blendMode": "normal",
+            "captionCues": [],
+            "channelStrip": {
+              "compressor": {
+                "attackMs": 10.0,
+                "enabled": false,
+                "kneeDb": 3.0,
+                "makeupGainDb": 0.0,
+                "ratio": 4.0,
+                "releaseMs": 100.0,
+                "thresholdDb": -18.0
+              },
+              "denoise": {
+                "mode": "off",
+                "strength": 0.5
+              },
+              "eqBands": [],
+              "gainDb": {
+                "keyframes": [],
+                "staticValue": 0.0
+              },
+              "limiter": {
+                "ceilingDb": -1.0,
+                "enabled": false,
+                "releaseMs": 50.0
+              },
+              "pan": {
+                "keyframes": [],
+                "staticValue": 0.0
+              }
+            },
+            "clips": [
+              {
+                "audioSettings": {
+                  "denoise": {
+                    "mode": "off",
+                    "strength": 0.5
+                  },
+                  "fadeInDuration": {
+                    "rate": {
+                      "den": 1,
+                      "num": 1
+                    },
+                    "value": 0
+                  },
+                  "fadeOutDuration": {
+                    "rate": {
+                      "den": 1,
+                      "num": 1
+                    },
+                    "value": 0
+                  },
+                  "gainDb": {
+                    "keyframes": [],
+                    "staticValue": 0.0
+                  },
+                  "muted": false,
+                  "pan": {
+                    "keyframes": [],
+                    "staticValue": 0.0
+                  }
+                },
+                "blendMode": "normal",
+                "colorGrade": {
+                  "basic": {
+                    "blacks": 0.0,
+                    "contrast": 1.0,
+                    "exposure": 0.0,
+                    "highlights": 0.0,
+                    "saturation": 1.0,
+                    "shadows": 0.0,
+                    "temperature": 0.0,
+                    "tint": 0.0,
+                    "vibrance": 0.0,
+                    "whites": 0.0
+                  },
+                  "curves": {
+                    "blue": [
+                      {
+                        "x": 0.0,
+                        "y": 0.0
+                      },
+                      {
+                        "x": 1.0,
+                        "y": 1.0
+                      }
+                    ],
+                    "green": [
+                      {
+                        "x": 0.0,
+                        "y": 0.0
+                      },
+                      {
+                        "x": 1.0,
+                        "y": 1.0
+                      }
+                    ],
+                    "hueVsHue": [
+                      {
+                        "x": 0.0,
+                        "y": 0.5
+                      },
+                      {
+                        "x": 1.0,
+                        "y": 0.5
+                      }
+                    ],
+                    "hueVsLuma": [
+                      {
+                        "x": 0.0,
+                        "y": 0.5
+                      },
+                      {
+                        "x": 1.0,
+                        "y": 0.5
+                      }
+                    ],
+                    "hueVsSat": [
+                      {
+                        "x": 0.0,
+                        "y": 0.5
+                      },
+                      {
+                        "x": 1.0,
+                        "y": 0.5
+                      }
+                    ],
+                    "lumaVsSat": [
+                      {
+                        "x": 0.0,
+                        "y": 0.5
+                      },
+                      {
+                        "x": 1.0,
+                        "y": 0.5
+                      }
+                    ],
+                    "masterRgb": [
+                      {
+                        "x": 0.0,
+                        "y": 0.0
+                      },
+                      {
+                        "x": 1.0,
+                        "y": 1.0
+                      }
+                    ],
+                    "red": [
+                      {
+                        "x": 0.0,
+                        "y": 0.0
+                      },
+                      {
+                        "x": 1.0,
+                        "y": 1.0
+                      }
+                    ]
+                  },
+                  "enabled": true,
+                  "lut": {
+                    "enabled": false,
+                    "intensity": {
+                      "keyframes": [],
+                      "staticValue": 1.0
+                    },
+                    "lutPath": ""
+                  },
+                  "wheels": {
+                    "gain": {
+                      "w": 0.0,
+                      "x": 0.0,
+                      "y": 0.0,
+                      "z": 0.0
+                    },
+                    "gamma": {
+                      "w": 0.0,
+                      "x": 0.0,
+                      "y": 0.0,
+                      "z": 0.0
+                    },
+                    "lift": {
+                      "w": 0.0,
+                      "x": 0.0,
+                      "y": 0.0,
+                      "z": 0.0
+                    },
+                    "lumaMix": 1.0,
+                    "offset": {
+                      "w": 0.0,
+                      "x": 0.0,
+                      "y": 0.0,
+                      "z": 0.0
+                    }
+                  }
+                },
+                "duration": {
+                  "rate": {
+                    "den": 1,
+                    "num": 30
+                  },
+                  "value": 45
+                },
+                "effects": [
+                  {
+                    "definitionId": "cutpro.filter",
+                    "displayName": "Filter: Teal & Orange",
+                    "enabled": true,
+                    "id": "fx_filter_c_beat_1",
+                    "masks": [],
+                    "parameters": {
+                      "intensity": {
+                        "type": "anim_float",
+                        "value": {
+                          "keyframes": [],
+                          "staticValue": 0.8999999761581421
+                        }
+                      },
+                      "presetId": {
+                        "type": "string",
+                        "value": "teal_orange"
+                      }
+                    }
+                  }
+                ],
+                "enabled": true,
+                "id": "c_beat_1",
+                "linkGroupId": null,
+                "masks": [],
+                "name": "Beat Cut 1",
+                "opacity": {
+                  "keyframes": [],
+                  "staticValue": 1.0
+                },
+                "source": {
+                  "assetId": "placeholder_slot_beat_1",
+                  "type": "media"
+                },
+                "sourceIn": {
+                  "rate": {
+                    "den": 1,
+                    "num": 30
+                  },
+                  "value": 0
+                },
+                "timeRemap": {
+                  "constantSourceSpan": null,
+                  "frameBlend": "nearest",
+                  "freezeFrame": false,
+                  "frozenSourceTime": null,
+                  "mode": "constant",
+                  "preservePitch": true,
+                  "rate": 1.0,
+                  "referenceDuration": null,
+                  "reverse": false,
+                  "speedRampOffsetSeconds": {
+                    "keyframes": [],
+                    "staticValue": 0.0
+                  }
+                },
+                "timelineStart": {
+                  "rate": {
+                    "den": 1,
+                    "num": 30
+                  },
+                  "value": 0
+                },
+                "transform": {
+                  "anchor": {
+                    "keyframes": [],
+                    "staticValue": {
+                      "x": 0.5,
+                      "y": 0.5
+                    }
+                  },
+                  "crop": {
+                    "bottom": {
+                      "keyframes": [],
+                      "staticValue": 0.0
+                    },
+                    "left": {
+                      "keyframes": [],
+                      "staticValue": 0.0
+                    },
+                    "right": {
+                      "keyframes": [],
+                      "staticValue": 0.0
+                    },
+                    "top": {
+                      "keyframes": [],
+                      "staticValue": 0.0
+                    }
+                  },
+                  "flipHorizontal": false,
+                  "flipVertical": false,
+                  "position": {
+                    "keyframes": [],
+                    "staticValue": {
+                      "x": 0.0,
+                      "y": 0.0
+                    }
+                  },
+                  "rotationDegrees": {
+                    "keyframes": [],
+                    "staticValue": 0.0
+                  },
+                  "scale": {
+                    "keyframes": [],
+                    "staticValue": {
+                      "x": 1.0,
+                      "y": 1.0
+                    }
+                  }
+                }
+              },
+              {
+                "audioSettings": {
+                  "denoise": {
+                    "mode": "off",
+                    "strength": 0.5
+                  },
+                  "fadeInDuration": {
+                    "rate": {
+                      "den": 1,
+                      "num": 1
+                    },
+                    "value": 0
+                  },
+                  "fadeOutDuration": {
+                    "rate": {
+                      "den": 1,
+                      "num": 1
+                    },
+                    "value": 0
+                  },
+                  "gainDb": {
+                    "keyframes": [],
+                    "staticValue": 0.0
+                  },
+                  "muted": false,
+                  "pan": {
+                    "keyframes": [],
+                    "staticValue": 0.0
+                  }
+                },
+                "blendMode": "normal",
+                "colorGrade": {
+                  "basic": {
+                    "blacks": 0.0,
+                    "contrast": 1.0,
+                    "exposure": 0.0,
+                    "highlights": 0.0,
+                    "saturation": 1.0,
+                    "shadows": 0.0,
+                    "temperature": 0.0,
+                    "tint": 0.0,
+                    "vibrance": 0.0,
+                    "whites": 0.0
+                  },
+                  "curves": {
+                    "blue": [
+                      {
+                        "x": 0.0,
+                        "y": 0.0
+                      },
+                      {
+                        "x": 1.0,
+                        "y": 1.0
+                      }
+                    ],
+                    "green": [
+                      {
+                        "x": 0.0,
+                        "y": 0.0
+                      },
+                      {
+                        "x": 1.0,
+                        "y": 1.0
+                      }
+                    ],
+                    "hueVsHue": [
+                      {
+                        "x": 0.0,
+                        "y": 0.5
+                      },
+                      {
+                        "x": 1.0,
+                        "y": 0.5
+                      }
+                    ],
+                    "hueVsLuma": [
+                      {
+                        "x": 0.0,
+                        "y": 0.5
+                      },
+                      {
+                        "x": 1.0,
+                        "y": 0.5
+                      }
+                    ],
+                    "hueVsSat": [
+                      {
+                        "x": 0.0,
+                        "y": 0.5
+                      },
+                      {
+                        "x": 1.0,
+                        "y": 0.5
+                      }
+                    ],
+                    "lumaVsSat": [
+                      {
+                        "x": 0.0,
+                        "y": 0.5
+                      },
+                      {
+                        "x": 1.0,
+                        "y": 0.5
+                      }
+                    ],
+                    "masterRgb": [
+                      {
+                        "x": 0.0,
+                        "y": 0.0
+                      },
+                      {
+                        "x": 1.0,
+                        "y": 1.0
+                      }
+                    ],
+                    "red": [
+                      {
+                        "x": 0.0,
+                        "y": 0.0
+                      },
+                      {
+                        "x": 1.0,
+                        "y": 1.0
+                      }
+                    ]
+                  },
+                  "enabled": true,
+                  "lut": {
+                    "enabled": false,
+                    "intensity": {
+                      "keyframes": [],
+                      "staticValue": 1.0
+                    },
+                    "lutPath": ""
+                  },
+                  "wheels": {
+                    "gain": {
+                      "w": 0.0,
+                      "x": 0.0,
+                      "y": 0.0,
+                      "z": 0.0
+                    },
+                    "gamma": {
+                      "w": 0.0,
+                      "x": 0.0,
+                      "y": 0.0,
+                      "z": 0.0
+                    },
+                    "lift": {
+                      "w": 0.0,
+                      "x": 0.0,
+                      "y": 0.0,
+                      "z": 0.0
+                    },
+                    "lumaMix": 1.0,
+                    "offset": {
+                      "w": 0.0,
+                      "x": 0.0,
+                      "y": 0.0,
+                      "z": 0.0
+                    }
+                  }
+                },
+                "duration": {
+                  "rate": {
+                    "den": 1,
+                    "num": 30
+                  },
+                  "value": 45
+                },
+                "effects": [
+                  {
+                    "definitionId": "cutpro.filter",
+                    "displayName": "Filter: Teal & Orange",
+                    "enabled": true,
+                    "id": "fx_filter_c_beat_1",
+                    "masks": [],
+                    "parameters": {
+                      "intensity": {
+                        "type": "anim_float",
+                        "value": {
+                          "keyframes": [],
+                          "staticValue": 0.8999999761581421
+                        }
+                      },
+                      "presetId": {
+                        "type": "string",
+                        "value": "teal_orange"
+                      }
+                    }
+                  }
+                ],
+                "enabled": true,
+                "id": "c_beat_2",
+                "linkGroupId": null,
+                "masks": [],
+                "name": "Beat Cut 2",
+                "opacity": {
+                  "keyframes": [],
+                  "staticValue": 1.0
+                },
+                "source": {
+                  "assetId": "placeholder_slot_beat_2",
+                  "type": "media"
+                },
+                "sourceIn": {
+                  "rate": {
+                    "den": 1,
+                    "num": 30
+                  },
+                  "value": 0
+                },
+                "timeRemap": {
+                  "constantSourceSpan": null,
+                  "frameBlend": "nearest",
+                  "freezeFrame": false,
+                  "frozenSourceTime": null,
+                  "mode": "constant",
+                  "preservePitch": true,
+                  "rate": 1.0,
+                  "referenceDuration": null,
+                  "reverse": false,
+                  "speedRampOffsetSeconds": {
+                    "keyframes": [],
+                    "staticValue": 0.0
+                  }
+                },
+                "timelineStart": {
+                  "rate": {
+                    "den": 1,
+                    "num": 30
+                  },
+                  "value": 45
+                },
+                "transform": {
+                  "anchor": {
+                    "keyframes": [],
+                    "staticValue": {
+                      "x": 0.5,
+                      "y": 0.5
+                    }
+                  },
+                  "crop": {
+                    "bottom": {
+                      "keyframes": [],
+                      "staticValue": 0.0
+                    },
+                    "left": {
+                      "keyframes": [],
+                      "staticValue": 0.0
+                    },
+                    "right": {
+                      "keyframes": [],
+                      "staticValue": 0.0
+                    },
+                    "top": {
+                      "keyframes": [],
+                      "staticValue": 0.0
+                    }
+                  },
+                  "flipHorizontal": false,
+                  "flipVertical": false,
+                  "position": {
+                    "keyframes": [],
+                    "staticValue": {
+                      "x": 0.0,
+                      "y": 0.0
+                    }
+                  },
+                  "rotationDegrees": {
+                    "keyframes": [],
+                    "staticValue": 0.0
+                  },
+                  "scale": {
+                    "keyframes": [],
+                    "staticValue": {
+                      "x": 1.0,
+                      "y": 1.0
+                    }
+                  }
+                }
+              },
+              {
+                "audioSettings": {
+                  "denoise": {
+                    "mode": "off",
+                    "strength": 0.5
+                  },
+                  "fadeInDuration": {
+                    "rate": {
+                      "den": 1,
+                      "num": 1
+                    },
+                    "value": 0
+                  },
+                  "fadeOutDuration": {
+                    "rate": {
+                      "den": 1,
+                      "num": 1
+                    },
+                    "value": 0
+                  },
+                  "gainDb": {
+                    "keyframes": [],
+                    "staticValue": 0.0
+                  },
+                  "muted": false,
+                  "pan": {
+                    "keyframes": [],
+                    "staticValue": 0.0
+                  }
+                },
+                "blendMode": "normal",
+                "colorGrade": {
+                  "basic": {
+                    "blacks": 0.0,
+                    "contrast": 1.0,
+                    "exposure": 0.0,
+                    "highlights": 0.0,
+                    "saturation": 1.0,
+                    "shadows": 0.0,
+                    "temperature": 0.0,
+                    "tint": 0.0,
+                    "vibrance": 0.0,
+                    "whites": 0.0
+                  },
+                  "curves": {
+                    "blue": [
+                      {
+                        "x": 0.0,
+                        "y": 0.0
+                      },
+                      {
+                        "x": 1.0,
+                        "y": 1.0
+                      }
+                    ],
+                    "green": [
+                      {
+                        "x": 0.0,
+                        "y": 0.0
+                      },
+                      {
+                        "x": 1.0,
+                        "y": 1.0
+                      }
+                    ],
+                    "hueVsHue": [
+                      {
+                        "x": 0.0,
+                        "y": 0.5
+                      },
+                      {
+                        "x": 1.0,
+                        "y": 0.5
+                      }
+                    ],
+                    "hueVsLuma": [
+                      {
+                        "x": 0.0,
+                        "y": 0.5
+                      },
+                      {
+                        "x": 1.0,
+                        "y": 0.5
+                      }
+                    ],
+                    "hueVsSat": [
+                      {
+                        "x": 0.0,
+                        "y": 0.5
+                      },
+                      {
+                        "x": 1.0,
+                        "y": 0.5
+                      }
+                    ],
+                    "lumaVsSat": [
+                      {
+                        "x": 0.0,
+                        "y": 0.5
+                      },
+                      {
+                        "x": 1.0,
+                        "y": 0.5
+                      }
+                    ],
+                    "masterRgb": [
+                      {
+                        "x": 0.0,
+                        "y": 0.0
+                      },
+                      {
+                        "x": 1.0,
+                        "y": 1.0
+                      }
+                    ],
+                    "red": [
+                      {
+                        "x": 0.0,
+                        "y": 0.0
+                      },
+                      {
+                        "x": 1.0,
+                        "y": 1.0
+                      }
+                    ]
+                  },
+                  "enabled": true,
+                  "lut": {
+                    "enabled": false,
+                    "intensity": {
+                      "keyframes": [],
+                      "staticValue": 1.0
+                    },
+                    "lutPath": ""
+                  },
+                  "wheels": {
+                    "gain": {
+                      "w": 0.0,
+                      "x": 0.0,
+                      "y": 0.0,
+                      "z": 0.0
+                    },
+                    "gamma": {
+                      "w": 0.0,
+                      "x": 0.0,
+                      "y": 0.0,
+                      "z": 0.0
+                    },
+                    "lift": {
+                      "w": 0.0,
+                      "x": 0.0,
+                      "y": 0.0,
+                      "z": 0.0
+                    },
+                    "lumaMix": 1.0,
+                    "offset": {
+                      "w": 0.0,
+                      "x": 0.0,
+                      "y": 0.0,
+                      "z": 0.0
+                    }
+                  }
+                },
+                "duration": {
+                  "rate": {
+                    "den": 1,
+                    "num": 30
+                  },
+                  "value": 45
+                },
+                "effects": [
+                  {
+                    "definitionId": "cutpro.filter",
+                    "displayName": "Filter: Teal & Orange",
+                    "enabled": true,
+                    "id": "fx_filter_c_beat_1",
+                    "masks": [],
+                    "parameters": {
+                      "intensity": {
+                        "type": "anim_float",
+                        "value": {
+                          "keyframes": [],
+                          "staticValue": 0.8999999761581421
+                        }
+                      },
+                      "presetId": {
+                        "type": "string",
+                        "value": "teal_orange"
+                      }
+                    }
+                  }
+                ],
+                "enabled": true,
+                "id": "c_beat_3",
+                "linkGroupId": null,
+                "masks": [],
+                "name": "Beat Cut 3",
+                "opacity": {
+                  "keyframes": [],
+                  "staticValue": 1.0
+                },
+                "source": {
+                  "assetId": "placeholder_slot_beat_3",
+                  "type": "media"
+                },
+                "sourceIn": {
+                  "rate": {
+                    "den": 1,
+                    "num": 30
+                  },
+                  "value": 0
+                },
+                "timeRemap": {
+                  "constantSourceSpan": null,
+                  "frameBlend": "nearest",
+                  "freezeFrame": false,
+                  "frozenSourceTime": null,
+                  "mode": "constant",
+                  "preservePitch": true,
+                  "rate": 1.0,
+                  "referenceDuration": null,
+                  "reverse": false,
+                  "speedRampOffsetSeconds": {
+                    "keyframes": [],
+                    "staticValue": 0.0
+                  }
+                },
+                "timelineStart": {
+                  "rate": {
+                    "den": 1,
+                    "num": 30
+                  },
+                  "value": 90
+                },
+                "transform": {
+                  "anchor": {
+                    "keyframes": [],
+                    "staticValue": {
+                      "x": 0.5,
+                      "y": 0.5
+                    }
+                  },
+                  "crop": {
+                    "bottom": {
+                      "keyframes": [],
+                      "staticValue": 0.0
+                    },
+                    "left": {
+                      "keyframes": [],
+                      "staticValue": 0.0
+                    },
+                    "right": {
+                      "keyframes": [],
+                      "staticValue": 0.0
+                    },
+                    "top": {
+                      "keyframes": [],
+                      "staticValue": 0.0
+                    }
+                  },
+                  "flipHorizontal": false,
+                  "flipVertical": false,
+                  "position": {
+                    "keyframes": [],
+                    "staticValue": {
+                      "x": 0.0,
+                      "y": 0.0
+                    }
+                  },
+                  "rotationDegrees": {
+                    "keyframes": [],
+                    "staticValue": 0.0
+                  },
+                  "scale": {
+                    "keyframes": [],
+                    "staticValue": {
+                      "x": 1.0,
+                      "y": 1.0
+                    }
+                  }
+                }
+              }
+            ],
+            "id": "v1",
+            "locked": false,
+            "magnetic": false,
+            "muted": false,
+            "name": "V1  •  Beat Cuts",
+            "opacity": {
+              "keyframes": [],
+              "staticValue": 1.0
+            },
+            "solo": false,
+            "syncLock": true,
+            "transitions": [
+              {
+                "alignment": "center",
+                "duration": {
+                  "rate": {
+                    "den": 1,
+                    "num": 30
+                  },
+                  "value": 10
+                },
+                "fromClipId": "c_beat_1",
+                "id": "tr_beat_1",
+                "parameters": {
+                  "blurRadius": {
+                    "type": "anim_float",
+                    "value": {
+                      "keyframes": [],
+                      "staticValue": 0.0
+                    }
+                  },
+                  "softness": {
+                    "type": "anim_float",
+                    "value": {
+                      "keyframes": [],
+                      "staticValue": 0.0
+                    }
+                  },
+                  "zoomFactor": {
+                    "type": "anim_float",
+                    "value": {
+                      "keyframes": [],
+                      "staticValue": 1.0
+                    }
+                  }
+                },
+                "shaderId": "cutpro.transition.slide_left",
+                "toClipId": "c_beat_2"
+              },
+              {
+                "alignment": "center",
+                "duration": {
+                  "rate": {
+                    "den": 1,
+                    "num": 30
+                  },
+                  "value": 10
+                },
+                "fromClipId": "c_beat_2",
+                "id": "tr_beat_2",
+                "parameters": {
+                  "blurRadius": {
+                    "type": "anim_float",
+                    "value": {
+                      "keyframes": [],
+                      "staticValue": 0.03500000014901161
+                    }
+                  },
+                  "softness": {
+                    "type": "anim_float",
+                    "value": {
+                      "keyframes": [],
+                      "staticValue": 0.0
+                    }
+                  },
+                  "zoomFactor": {
+                    "type": "anim_float",
+                    "value": {
+                      "keyframes": [],
+                      "staticValue": 1.0
+                    }
+                  }
+                },
+                "shaderId": "cutpro.transition.blur_dissolve",
+                "toClipId": "c_beat_3"
+              }
+            ],
+            "type": "video",
+            "visible": true
+          },
+          {
+            "blendMode": "normal",
+            "captionCues": [],
+            "channelStrip": {
+              "compressor": {
+                "attackMs": 10.0,
+                "enabled": false,
+                "kneeDb": 3.0,
+                "makeupGainDb": 0.0,
+                "ratio": 4.0,
+                "releaseMs": 100.0,
+                "thresholdDb": -18.0
+              },
+              "denoise": {
+                "mode": "off",
+                "strength": 0.5
+              },
+              "eqBands": [],
+              "gainDb": {
+                "keyframes": [],
+                "staticValue": 0.0
+              },
+              "limiter": {
+                "ceilingDb": -1.0,
+                "enabled": false,
+                "releaseMs": 50.0
+              },
+              "pan": {
+                "keyframes": [],
+                "staticValue": 0.0
+              }
+            },
+            "clips": [
+              {
+                "audioSettings": {
+                  "denoise": {
+                    "mode": "off",
+                    "strength": 0.5
+                  },
+                  "fadeInDuration": {
+                    "rate": {
+                      "den": 1,
+                      "num": 1
+                    },
+                    "value": 0
+                  },
+                  "fadeOutDuration": {
+                    "rate": {
+                      "den": 1,
+                      "num": 1
+                    },
+                    "value": 0
+                  },
+                  "gainDb": {
+                    "keyframes": [],
+                    "staticValue": 0.0
+                  },
+                  "muted": false,
+                  "pan": {
+                    "keyframes": [],
+                    "staticValue": 0.0
+                  }
+                },
+                "blendMode": "normal",
+                "colorGrade": {
+                  "basic": {
+                    "blacks": 0.0,
+                    "contrast": 1.0,
+                    "exposure": 0.0,
+                    "highlights": 0.0,
+                    "saturation": 1.0,
+                    "shadows": 0.0,
+                    "temperature": 0.0,
+                    "tint": 0.0,
+                    "vibrance": 0.0,
+                    "whites": 0.0
+                  },
+                  "curves": {
+                    "blue": [
+                      {
+                        "x": 0.0,
+                        "y": 0.0
+                      },
+                      {
+                        "x": 1.0,
+                        "y": 1.0
+                      }
+                    ],
+                    "green": [
+                      {
+                        "x": 0.0,
+                        "y": 0.0
+                      },
+                      {
+                        "x": 1.0,
+                        "y": 1.0
+                      }
+                    ],
+                    "hueVsHue": [
+                      {
+                        "x": 0.0,
+                        "y": 0.5
+                      },
+                      {
+                        "x": 1.0,
+                        "y": 0.5
+                      }
+                    ],
+                    "hueVsLuma": [
+                      {
+                        "x": 0.0,
+                        "y": 0.5
+                      },
+                      {
+                        "x": 1.0,
+                        "y": 0.5
+                      }
+                    ],
+                    "hueVsSat": [
+                      {
+                        "x": 0.0,
+                        "y": 0.5
+                      },
+                      {
+                        "x": 1.0,
+                        "y": 0.5
+                      }
+                    ],
+                    "lumaVsSat": [
+                      {
+                        "x": 0.0,
+                        "y": 0.5
+                      },
+                      {
+                        "x": 1.0,
+                        "y": 0.5
+                      }
+                    ],
+                    "masterRgb": [
+                      {
+                        "x": 0.0,
+                        "y": 0.0
+                      },
+                      {
+                        "x": 1.0,
+                        "y": 1.0
+                      }
+                    ],
+                    "red": [
+                      {
+                        "x": 0.0,
+                        "y": 0.0
+                      },
+                      {
+                        "x": 1.0,
+                        "y": 1.0
+                      }
+                    ]
+                  },
+                  "enabled": true,
+                  "lut": {
+                    "enabled": false,
+                    "intensity": {
+                      "keyframes": [],
+                      "staticValue": 1.0
+                    },
+                    "lutPath": ""
+                  },
+                  "wheels": {
+                    "gain": {
+                      "w": 0.0,
+                      "x": 0.0,
+                      "y": 0.0,
+                      "z": 0.0
+                    },
+                    "gamma": {
+                      "w": 0.0,
+                      "x": 0.0,
+                      "y": 0.0,
+                      "z": 0.0
+                    },
+                    "lift": {
+                      "w": 0.0,
+                      "x": 0.0,
+                      "y": 0.0,
+                      "z": 0.0
+                    },
+                    "lumaMix": 1.0,
+                    "offset": {
+                      "w": 0.0,
+                      "x": 0.0,
+                      "y": 0.0,
+                      "z": 0.0
+                    }
+                  }
+                },
+                "duration": {
+                  "rate": {
+                    "den": 1,
+                    "num": 30
+                  },
+                  "value": 120
+                },
+                "effects": [],
+                "enabled": true,
+                "id": "c_promo_title",
+                "linkGroupId": null,
+                "masks": [],
+                "name": "Promo Headline",
+                "opacity": {
+                  "keyframes": [],
+                  "staticValue": 1.0
+                },
+                "source": {
+                  "captionData": null,
+                  "inAnimation": {
+                    "duration": {
+                      "rate": {
+                        "den": 1,
+                        "num": 30
+                      },
+                      "value": 20
+                    },
+                    "type": "typewriter"
+                  },
+                  "loopAnimation": {
+                    "cycleDuration": {
+                      "rate": {
+                        "den": 1,
+                        "num": 30
+                      },
+                      "value": 45
+                    },
+                    "type": "none"
+                  },
+                  "outAnimation": {
+                    "duration": {
+                      "rate": {
+                        "den": 1,
+                        "num": 30
+                      },
+                      "value": 10
+                    },
+                    "type": "fade"
+                  },
+                  "style": {
+                    "alignment": "center",
+                    "animationPresetId": "",
+                    "backgroundBox": {
+                      "color": {
+                        "a": 0.8999999761581421,
+                        "b": 0.10000000149011612,
+                        "g": 0.25,
+                        "r": 0.8500000238418579
+                      },
+                      "cornerRadius": 8.0,
+                      "enabled": true,
+                      "paddingX": 24.0,
+                      "paddingY": 12.0
+                    },
+                    "backgroundColor": {
+                      "a": 0.0,
+                      "b": 0.0,
+                      "g": 0.0,
+                      "r": 0.0
+                    },
+                    "bold": true,
+                    "fillColor": {
+                      "a": 1.0,
+                      "b": 1.0,
+                      "g": 1.0,
+                      "r": 1.0
+                    },
+                    "fontFamily": "Segoe UI",
+                    "fontSize": 76.0,
+                    "highlightColor": {
+                      "a": 1.0,
+                      "b": 0.10000000149011612,
+                      "g": 0.8500000238418579,
+                      "r": 1.0
+                    },
+                    "italic": false,
+                    "letterSpacing": 0.0,
+                    "lineHeight": 1.2000000476837158,
+                    "shadow": {
+                      "blurRadius": 6.0,
+                      "color": {
+                        "a": 0.6499999761581421,
+                        "b": 0.0,
+                        "g": 0.0,
+                        "r": 0.0
+                      },
+                      "enabled": false,
+                      "offsetX": 3.0,
+                      "offsetY": 3.0
+                    },
+                    "strokeColor": {
+                      "a": 1.0,
+                      "b": 0.0,
+                      "g": 0.0,
+                      "r": 0.0
+                    },
+                    "strokeEnabled": true,
+                    "strokeWidth": 2.5
+                  },
+                  "text": "LIMITED LAUNCH",
+                  "type": "text"
+                },
+                "sourceIn": {
+                  "rate": {
+                    "den": 1,
+                    "num": 30
+                  },
+                  "value": 0
+                },
+                "timeRemap": {
+                  "constantSourceSpan": null,
+                  "frameBlend": "nearest",
+                  "freezeFrame": false,
+                  "frozenSourceTime": null,
+                  "mode": "constant",
+                  "preservePitch": true,
+                  "rate": 1.0,
+                  "referenceDuration": null,
+                  "reverse": false,
+                  "speedRampOffsetSeconds": {
+                    "keyframes": [],
+                    "staticValue": 0.0
+                  }
+                },
+                "timelineStart": {
+                  "rate": {
+                    "den": 1,
+                    "num": 30
+                  },
+                  "value": 5
+                },
+                "transform": {
+                  "anchor": {
+                    "keyframes": [],
+                    "staticValue": {
+                      "x": 0.5,
+                      "y": 0.5
+                    }
+                  },
+                  "crop": {
+                    "bottom": {
+                      "keyframes": [],
+                      "staticValue": 0.0
+                    },
+                    "left": {
+                      "keyframes": [],
+                      "staticValue": 0.0
+                    },
+                    "right": {
+                      "keyframes": [],
+                      "staticValue": 0.0
+                    },
+                    "top": {
+                      "keyframes": [],
+                      "staticValue": 0.0
+                    }
+                  },
+                  "flipHorizontal": false,
+                  "flipVertical": false,
+                  "position": {
+                    "keyframes": [],
+                    "staticValue": {
+                      "x": 0.0,
+                      "y": -0.30000001192092896
+                    }
+                  },
+                  "rotationDegrees": {
+                    "keyframes": [],
+                    "staticValue": 0.0
+                  },
+                  "scale": {
+                    "keyframes": [],
+                    "staticValue": {
+                      "x": 1.0,
+                      "y": 1.0
+                    }
+                  }
+                }
+              }
+            ],
+            "id": "v2",
+            "locked": false,
+            "magnetic": false,
+            "muted": false,
+            "name": "V2  •  Promo Title",
+            "opacity": {
+              "keyframes": [],
+              "staticValue": 1.0
+            },
+            "solo": false,
+            "syncLock": true,
+            "transitions": [],
+            "type": "video",
+            "visible": true
+          },
+          {
+            "blendMode": "normal",
+            "captionCues": [],
+            "channelStrip": {
+              "compressor": {
+                "attackMs": 10.0,
+                "enabled": false,
+                "kneeDb": 3.0,
+                "makeupGainDb": 0.0,
+                "ratio": 4.0,
+                "releaseMs": 100.0,
+                "thresholdDb": -18.0
+              },
+              "denoise": {
+                "mode": "off",
+                "strength": 0.5
+              },
+              "eqBands": [],
+              "gainDb": {
+                "keyframes": [],
+                "staticValue": 0.0
+              },
+              "limiter": {
+                "ceilingDb": -1.0,
+                "enabled": false,
+                "releaseMs": 50.0
+              },
+              "pan": {
+                "keyframes": [],
+                "staticValue": 0.0
+              }
+            },
+            "clips": [],
+            "id": "a1",
+            "locked": false,
+            "magnetic": false,
+            "muted": false,
+            "name": "A1  •  Music Track",
+            "opacity": {
+              "keyframes": [],
+              "staticValue": 1.0
+            },
+            "solo": false,
+            "syncLock": true,
+            "transitions": [],
+            "type": "audio",
+            "visible": true
+          }
+        ],
+        "width": 1920
+      }
+    ],
+    "templateManifest": {
+      "aspectLabel": "16:9",
+      "author": "CutPro Studio",
+      "category": "Promo",
+      "description": "Fast 1.5s beat-cut montage with Teal & Orange grade, Slide/Blur transitions, and Typewriter title.",
+      "isTemplate": true,
+      "placeholders": [
+        {
+          "aspectRatioHint": {
+            "den": 9,
+            "num": 16
+          },
+          "boundClipId": "c_beat_1",
+          "expectedMediaType": "video",
+          "filled": false,
+          "hint": "Product reveal",
+          "id": "slot_beat_1",
+          "label": "Beat Cut 1",
+          "linkedClipIds": [],
+          "targetDuration": {
+            "rate": {
+              "den": 1,
+              "num": 30
+            },
+            "value": 45
+          }
+        },
+        {
+          "aspectRatioHint": {
+            "den": 9,
+            "num": 16
+          },
+          "boundClipId": "c_beat_2",
+          "expectedMediaType": "video",
+          "filled": false,
+          "hint": "Detail close-up",
+          "id": "slot_beat_2",
+          "label": "Beat Cut 2",
+          "linkedClipIds": [],
+          "targetDuration": {
+            "rate": {
+              "den": 1,
+              "num": 30
+            },
+            "value": 45
+          }
+        },
+        {
+          "aspectRatioHint": {
+            "den": 9,
+            "num": 16
+          },
+          "boundClipId": "c_beat_3",
+          "expectedMediaType": "video",
+          "filled": false,
+          "hint": "Hero finish",
+          "id": "slot_beat_3",
+          "label": "Beat Cut 3",
+          "linkedClipIds": [],
+          "targetDuration": {
+            "rate": {
+              "den": 1,
+              "num": 30
+            },
+            "value": 45
+          }
+        }
+      ],
+      "previewHint": "",
+      "tags": [
+        "promo",
+        "commercial",
+        "fast",
+        "16:9"
+      ],
+      "templateId": "promo_beat_cut_16x9",
+      "templateName": "Promo Beat Cut 16:9",
+      "totalDuration": {
+        "rate": {
+          "den": 1,
+          "num": 30
+        },
+        "value": 135
+      }
+    }
+  },
+  "schemaVersion": 1
+}

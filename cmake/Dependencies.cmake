@@ -29,6 +29,24 @@ if(NOT TARGET cutpro::miniaudio)
     add_library(cutpro::miniaudio ALIAS cutpro_miniaudio_interface)
 endif()
 
+# 2c. whisper.cpp + GGML On-Device Speech-to-Text Engine (MIT, dynamic DLLs)
+find_package(whisper CONFIG REQUIRED)
+if(NOT TARGET cutpro::whisper)
+    add_library(cutpro_whisper_interface INTERFACE)
+    get_target_property(_whisper_inc_dirs whisper INTERFACE_INCLUDE_DIRECTORIES)
+    if(_whisper_inc_dirs)
+        target_include_directories(cutpro_whisper_interface SYSTEM INTERFACE ${_whisper_inc_dirs})
+    endif()
+    target_link_libraries(cutpro_whisper_interface INTERFACE whisper)
+    add_library(cutpro::whisper ALIAS cutpro_whisper_interface)
+endif()
+
+# 2d. zlib Compression (Zlib license, already built via vcpkg `ffmpeg[zlib]`)
+find_package(ZLIB REQUIRED)
+
+# 2e. ONNX Runtime + DirectML On-Device AI Inference Runtime (MIT, dynamic DLLs)
+include(OnnxRuntimeDirectML)
+
 # 3. External Qt 6.7+ (prefer Qt 6.8 LTS) — LGPLv3 modules ONLY
 # Note: Qt6::GuiPrivate (exposing <rhi/qrhi.h>) is exported automatically by the Gui component.
 find_package(Qt6 6.7 REQUIRED COMPONENTS

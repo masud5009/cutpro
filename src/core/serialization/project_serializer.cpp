@@ -220,6 +220,7 @@ using Json = nlohmann::json;
     switch (v) {
         case TimeRemapMode::Constant: return "constant";
         case TimeRemapMode::SpeedRampCurve: return "speed_ramp_curve";
+        case TimeRemapMode::FreezeFrame: return "freeze_frame";
     }
     return "constant";
 }
@@ -227,6 +228,7 @@ using Json = nlohmann::json;
 [[nodiscard]] Result<TimeRemapMode> parseTimeRemapMode(std::string_view s) {
     if (s == "constant") return TimeRemapMode::Constant;
     if (s == "speed_ramp_curve") return TimeRemapMode::SpeedRampCurve;
+    if (s == "freeze_frame") return TimeRemapMode::FreezeFrame;
     return Err(ErrorCode::ParseError, "Unknown TimeRemapMode: " + std::string(s));
 }
 
@@ -342,6 +344,66 @@ using Json = nlohmann::json;
     if (s == "caption") return TrackType::Caption;
     if (s == "audio") return TrackType::Audio;
     return Err(ErrorCode::ParseError, "Unknown TrackType: " + std::string(s));
+}
+
+[[nodiscard]] const char* toString(TextAlignment v) noexcept {
+    switch (v) {
+        case TextAlignment::Left: return "left";
+        case TextAlignment::Center: return "center";
+        case TextAlignment::Right: return "right";
+    }
+    return "center";
+}
+
+[[nodiscard]] Result<TextAlignment> parseTextAlignment(std::string_view s) {
+    if (s == "left") return TextAlignment::Left;
+    if (s == "center") return TextAlignment::Center;
+    if (s == "right") return TextAlignment::Right;
+    return Err(ErrorCode::ParseError, "Unknown TextAlignment: " + std::string(s));
+}
+
+[[nodiscard]] const char* toString(TextInOutAnimationType v) noexcept {
+    switch (v) {
+        case TextInOutAnimationType::None: return "none";
+        case TextInOutAnimationType::Fade: return "fade";
+        case TextInOutAnimationType::SlideLeft: return "slide_left";
+        case TextInOutAnimationType::SlideRight: return "slide_right";
+        case TextInOutAnimationType::SlideUp: return "slide_up";
+        case TextInOutAnimationType::SlideDown: return "slide_down";
+        case TextInOutAnimationType::PopZoom: return "pop_zoom";
+        case TextInOutAnimationType::Typewriter: return "typewriter";
+    }
+    return "none";
+}
+
+[[nodiscard]] Result<TextInOutAnimationType> parseTextInOutAnimationType(std::string_view s) {
+    if (s == "none") return TextInOutAnimationType::None;
+    if (s == "fade") return TextInOutAnimationType::Fade;
+    if (s == "slide_left") return TextInOutAnimationType::SlideLeft;
+    if (s == "slide_right") return TextInOutAnimationType::SlideRight;
+    if (s == "slide_up") return TextInOutAnimationType::SlideUp;
+    if (s == "slide_down") return TextInOutAnimationType::SlideDown;
+    if (s == "pop_zoom") return TextInOutAnimationType::PopZoom;
+    if (s == "typewriter") return TextInOutAnimationType::Typewriter;
+    return Err(ErrorCode::ParseError, "Unknown TextInOutAnimationType: " + std::string(s));
+}
+
+[[nodiscard]] const char* toString(TextLoopAnimationType v) noexcept {
+    switch (v) {
+        case TextLoopAnimationType::None: return "none";
+        case TextLoopAnimationType::Pulse: return "pulse";
+        case TextLoopAnimationType::Float: return "float";
+        case TextLoopAnimationType::GentleShake: return "gentle_shake";
+    }
+    return "none";
+}
+
+[[nodiscard]] Result<TextLoopAnimationType> parseTextLoopAnimationType(std::string_view s) {
+    if (s == "none") return TextLoopAnimationType::None;
+    if (s == "pulse") return TextLoopAnimationType::Pulse;
+    if (s == "float") return TextLoopAnimationType::Float;
+    if (s == "gentle_shake") return TextLoopAnimationType::GentleShake;
+    return Err(ErrorCode::ParseError, "Unknown TextLoopAnimationType: " + std::string(s));
 }
 
 // ---- Field lookup helpers ----
@@ -737,7 +799,7 @@ template <typename T>
 // ---- Transform2D, Mask, ColorGrade, Effects, Audio, Captions, Templates ----
 
 [[nodiscard]] Json toJson(const Transform2D& tr) {
-    return Json{
+    Json out{
         {"position", animatableToJson(tr.position)},
         {"scale", animatableToJson(tr.scale)},
         {"rotationDegrees", animatableToJson(tr.rotationDegrees)},
@@ -752,6 +814,21 @@ template <typename T>
              {"bottom", animatableToJson(tr.crop.bottom)},
          }},
     };
+    const AnimatableProperty<float> defaultZero{0.0f};
+    const AnimatableProperty<float> defaultOne{1.0f};
+    if (tr.positionX != defaultZero) {
+        out["positionX"] = animatableToJson(tr.positionX);
+    }
+    if (tr.positionY != defaultZero) {
+        out["positionY"] = animatableToJson(tr.positionY);
+    }
+    if (tr.scaleX != defaultOne) {
+        out["scaleX"] = animatableToJson(tr.scaleX);
+    }
+    if (tr.scaleY != defaultOne) {
+        out["scaleY"] = animatableToJson(tr.scaleY);
+    }
+    return out;
 }
 
 [[nodiscard]] Result<Transform2D> transformFromJson(const Json& j) {
@@ -797,6 +874,27 @@ template <typename T>
     if (!cRight) return Err(cRight.error().code, cRight.error().message);
     const auto cBottom = animatableFromJson<float>(**cBottomF);
     if (!cBottom) return Err(cBottom.error().code, cBottom.error().message);
+
+    if (const auto pxIt = j.find("positionX"); pxIt != j.end() && !pxIt->is_null()) {
+        const auto px = animatableFromJson<float>(*pxIt);
+        if (!px) return Err(px.error().code, px.error().message);
+        tr.positionX = px.value();
+    }
+    if (const auto pyIt = j.find("positionY"); pyIt != j.end() && !pyIt->is_null()) {
+        const auto py = animatableFromJson<float>(*pyIt);
+        if (!py) return Err(py.error().code, py.error().message);
+        tr.positionY = py.value();
+    }
+    if (const auto sxIt = j.find("scaleX"); sxIt != j.end() && !sxIt->is_null()) {
+        const auto sx = animatableFromJson<float>(*sxIt);
+        if (!sx) return Err(sx.error().code, sx.error().message);
+        tr.scaleX = sx.value();
+    }
+    if (const auto syIt = j.find("scaleY"); syIt != j.end() && !syIt->is_null()) {
+        const auto sy = animatableFromJson<float>(*syIt);
+        if (!sy) return Err(sy.error().code, sy.error().message);
+        tr.scaleY = sy.value();
+    }
 
     tr.position = pos.value();
     tr.scale = sc.value();
@@ -1252,6 +1350,31 @@ template <typename T>
         {"strokeWidth", s.strokeWidth},
         {"backgroundColor", toJson(s.backgroundColor)},
         {"animationPresetId", s.animationPresetId},
+        {"bold", s.bold},
+        {"italic", s.italic},
+        {"alignment", toString(s.alignment)},
+        {"letterSpacing", s.letterSpacing},
+        {"lineHeight", s.lineHeight},
+        {"strokeEnabled", s.strokeEnabled},
+        {"shadow",
+         Json{
+             {"enabled", s.shadow.enabled},
+             {"color", toJson(s.shadow.color)},
+             {"offsetX", s.shadow.offsetX},
+             {"offsetY", s.shadow.offsetY},
+             {"blurRadius", s.shadow.blurRadius},
+         }},
+        {"backgroundBox",
+         Json{
+             {"enabled", s.backgroundBox.enabled},
+             {"color", toJson(s.backgroundBox.color)},
+             {"paddingX", s.backgroundBox.paddingX},
+             {"paddingY", s.backgroundBox.paddingY},
+             {"cornerRadius", s.backgroundBox.cornerRadius},
+         }},
+        {"wordHighlightEnabled", s.wordHighlightEnabled},
+        {"wordHighlightPillEnabled", s.wordHighlightPillEnabled},
+        {"wordHighlightPillColor", toJson(s.wordHighlightPillColor)},
     };
 }
 
@@ -1291,6 +1414,106 @@ template <typename T>
     s.strokeWidth = static_cast<float>(sw.value());
     s.backgroundColor = bg.value();
     s.animationPresetId = anim.value();
+
+    if (const auto it = j.find("bold"); it != j.end() && !it->is_null()) {
+        if (!it->is_boolean()) return Err(ErrorCode::ParseError, "CaptionStyle.bold must be bool");
+        s.bold = it->get<bool>();
+    }
+    if (const auto it = j.find("italic"); it != j.end() && !it->is_null()) {
+        if (!it->is_boolean()) return Err(ErrorCode::ParseError, "CaptionStyle.italic must be bool");
+        s.italic = it->get<bool>();
+    }
+    if (const auto it = j.find("alignment"); it != j.end() && !it->is_null()) {
+        if (!it->is_string()) {
+            return Err(ErrorCode::ParseError, "CaptionStyle.alignment must be string");
+        }
+        const auto al = parseTextAlignment(it->get<std::string>());
+        if (!al) return Err(al.error().code, al.error().message);
+        s.alignment = al.value();
+    }
+    if (const auto it = j.find("letterSpacing"); it != j.end() && !it->is_null()) {
+        if (!it->is_number()) {
+            return Err(ErrorCode::ParseError, "CaptionStyle.letterSpacing must be number");
+        }
+        s.letterSpacing = it->get<float>();
+    }
+    if (const auto it = j.find("lineHeight"); it != j.end() && !it->is_null()) {
+        if (!it->is_number()) {
+            return Err(ErrorCode::ParseError, "CaptionStyle.lineHeight must be number");
+        }
+        s.lineHeight = it->get<float>();
+    }
+    if (const auto it = j.find("strokeEnabled"); it != j.end() && !it->is_null()) {
+        if (!it->is_boolean()) {
+            return Err(ErrorCode::ParseError, "CaptionStyle.strokeEnabled must be bool");
+        }
+        s.strokeEnabled = it->get<bool>();
+    }
+    if (const auto shIt = j.find("shadow"); shIt != j.end() && !shIt->is_null()) {
+        if (!shIt->is_object()) {
+            return Err(ErrorCode::ParseError, "CaptionStyle.shadow must be object");
+        }
+        if (const auto en = shIt->find("enabled"); en != shIt->end() && en->is_boolean()) {
+            s.shadow.enabled = en->get<bool>();
+        }
+        if (const auto colF = shIt->find("color"); colF != shIt->end()) {
+            const auto col = colorFromJson(*colF);
+            if (!col) return Err(col.error().code, col.error().message);
+            s.shadow.color = col.value();
+        }
+        if (const auto ox = shIt->find("offsetX"); ox != shIt->end() && ox->is_number()) {
+            s.shadow.offsetX = ox->get<float>();
+        }
+        if (const auto oy = shIt->find("offsetY"); oy != shIt->end() && oy->is_number()) {
+            s.shadow.offsetY = oy->get<float>();
+        }
+        if (const auto br = shIt->find("blurRadius"); br != shIt->end() && br->is_number()) {
+            s.shadow.blurRadius = br->get<float>();
+        }
+    }
+    if (const auto bxIt = j.find("backgroundBox"); bxIt != j.end() && !bxIt->is_null()) {
+        if (!bxIt->is_object()) {
+            return Err(ErrorCode::ParseError, "CaptionStyle.backgroundBox must be object");
+        }
+        if (const auto en = bxIt->find("enabled"); en != bxIt->end() && en->is_boolean()) {
+            s.backgroundBox.enabled = en->get<bool>();
+        }
+        if (const auto colF = bxIt->find("color"); colF != bxIt->end()) {
+            const auto col = colorFromJson(*colF);
+            if (!col) return Err(col.error().code, col.error().message);
+            s.backgroundBox.color = col.value();
+        }
+        if (const auto px = bxIt->find("paddingX"); px != bxIt->end() && px->is_number()) {
+            s.backgroundBox.paddingX = px->get<float>();
+        }
+        if (const auto py = bxIt->find("paddingY"); py != bxIt->end() && py->is_number()) {
+            s.backgroundBox.paddingY = py->get<float>();
+        }
+        if (const auto cr = bxIt->find("cornerRadius"); cr != bxIt->end() && cr->is_number()) {
+            s.backgroundBox.cornerRadius = cr->get<float>();
+        }
+    }
+    if (const auto whIt = j.find("wordHighlightEnabled");
+        whIt != j.end() && !whIt->is_null()) {
+        if (!whIt->is_boolean()) {
+            return Err(ErrorCode::ParseError, "CaptionStyle.wordHighlightEnabled must be bool");
+        }
+        s.wordHighlightEnabled = whIt->get<bool>();
+    }
+    if (const auto wpIt = j.find("wordHighlightPillEnabled");
+        wpIt != j.end() && !wpIt->is_null()) {
+        if (!wpIt->is_boolean()) {
+            return Err(ErrorCode::ParseError,
+                       "CaptionStyle.wordHighlightPillEnabled must be bool");
+        }
+        s.wordHighlightPillEnabled = wpIt->get<bool>();
+    }
+    if (const auto wcIt = j.find("wordHighlightPillColor");
+        wcIt != j.end() && !wcIt->is_null()) {
+        const auto col = colorFromJson(*wcIt);
+        if (!col) return Err(col.error().code, col.error().message);
+        s.wordHighlightPillColor = col.value();
+    }
     return s;
 }
 
@@ -1349,16 +1572,26 @@ template <typename T>
 }
 
 [[nodiscard]] Json toJson(const TimeRemap& tr) {
-    return Json{
+    Json out{
         {"mode", toString(tr.mode)},
         {"rate", tr.rate},
         {"reverse", tr.reverse},
         {"preservePitch", tr.preservePitch},
+        {"freezeFrame", tr.freezeFrame},
         {"frameBlend", toString(tr.frameBlend)},
+        {"frozenSourceTime",
+         tr.frozenSourceTime.has_value() ? toJson(*tr.frozenSourceTime) : Json(nullptr)},
+        {"constantSourceSpan",
+         tr.constantSourceSpan.has_value() ? toJson(*tr.constantSourceSpan) : Json(nullptr)},
         {"referenceDuration",
          tr.referenceDuration.has_value() ? toJson(*tr.referenceDuration) : Json(nullptr)},
         {"speedRampOffsetSeconds", animatableToJson(tr.speedRampOffsetSeconds)},
     };
+    const AnimatableProperty<double> defaultSpeedCurve{1.0};
+    if (tr.speedCurve != defaultSpeedCurve) {
+        out["speedCurve"] = animatableToJson(tr.speedCurve);
+    }
+    return out;
 }
 
 [[nodiscard]] Result<TimeRemap> timeRemapFromJson(const Json& j) {
@@ -1386,9 +1619,32 @@ template <typename T>
     tr.rate = rate.value();
     tr.reverse = rev.value();
     tr.preservePitch = pitch.value();
+    tr.freezeFrame = (tr.mode == TimeRemapMode::FreezeFrame);
     tr.frameBlend = fb.value();
     tr.speedRampOffsetSeconds = curve.value();
 
+    if (const auto scIt = j.find("speedCurve"); scIt != j.end() && !scIt->is_null()) {
+        const auto sc = animatableFromJson<double>(*scIt);
+        if (!sc) return Err(sc.error().code, sc.error().message);
+        tr.speedCurve = sc.value();
+    }
+
+    if (const auto ffIt = j.find("freezeFrame"); ffIt != j.end() && !ffIt->is_null()) {
+        if (!ffIt->is_boolean()) {
+            return Err(ErrorCode::ParseError, "Field 'freezeFrame' in TimeRemap must be boolean");
+        }
+        tr.freezeFrame = ffIt->get<bool>();
+    }
+    if (const auto fstIt = j.find("frozenSourceTime"); fstIt != j.end() && !fstIt->is_null()) {
+        const auto fst = rationalTimeFromJson(*fstIt);
+        if (!fst) return Err(fst.error().code, fst.error().message);
+        tr.frozenSourceTime = fst.value();
+    }
+    if (const auto cssIt = j.find("constantSourceSpan"); cssIt != j.end() && !cssIt->is_null()) {
+        const auto css = rationalTimeFromJson(*cssIt);
+        if (!css) return Err(css.error().code, css.error().message);
+        tr.constantSourceSpan = css.value();
+    }
     if (const auto rdIt = j.find("referenceDuration"); rdIt != j.end() && !rdIt->is_null()) {
         const auto rd = rationalTimeFromJson(*rdIt);
         if (!rd) return Err(rd.error().code, rd.error().message);
@@ -1413,12 +1669,30 @@ template <typename T>
                     {"text", s.text},
                     {"style", toJson(s.style)},
                     {"captionData", s.captionData.has_value() ? toJson(*s.captionData) : Json(nullptr)},
+                    {"inAnimation",
+                     Json{
+                         {"type", toString(s.inAnimation.type)},
+                         {"duration", toJson(s.inAnimation.duration)},
+                     }},
+                    {"outAnimation",
+                     Json{
+                         {"type", toString(s.outAnimation.type)},
+                         {"duration", toJson(s.outAnimation.duration)},
+                     }},
+                    {"loopAnimation",
+                     Json{
+                         {"type", toString(s.loopAnimation.type)},
+                         {"cycleDuration", toJson(s.loopAnimation.cycleDuration)},
+                     }},
                 };
             } else if constexpr (std::is_same_v<S, StickerClipSource>) {
                 return Json{
                     {"type", "sticker"},
                     {"stickerAssetId", s.stickerAssetId.value()},
                     {"loopAnimation", s.loopAnimation},
+                    {"stickerId", s.stickerId},
+                    {"filePath", pathToUtf8String(s.filePath)},
+                    {"playbackRate", s.playbackRate},
                 };
             } else {
                 return Json{{"type", "solid_color"}, {"color", toJson(s.color)}};
@@ -1459,14 +1733,78 @@ template <typename T>
             if (!cap) return Err(cap.error().code, cap.error().message);
             out.captionData = cap.value();
         }
+        if (const auto inIt = j.find("inAnimation"); inIt != j.end() && inIt->is_object()) {
+            const auto tpStr = requireString(*inIt, "type", "TextInOutAnimation");
+            if (!tpStr) return Err(tpStr.error().code, tpStr.error().message);
+            const auto tp = parseTextInOutAnimationType(tpStr.value());
+            if (!tp) return Err(tp.error().code, tp.error().message);
+            out.inAnimation.type = tp.value();
+            if (const auto dIt = inIt->find("duration"); dIt != inIt->end() && !dIt->is_null()) {
+                const auto d = rationalTimeFromJson(*dIt);
+                if (!d) return Err(d.error().code, d.error().message);
+                out.inAnimation.duration = d.value();
+            }
+        }
+        if (const auto outIt = j.find("outAnimation"); outIt != j.end() && outIt->is_object()) {
+            const auto tpStr = requireString(*outIt, "type", "TextInOutAnimation");
+            if (!tpStr) return Err(tpStr.error().code, tpStr.error().message);
+            const auto tp = parseTextInOutAnimationType(tpStr.value());
+            if (!tp) return Err(tp.error().code, tp.error().message);
+            out.outAnimation.type = tp.value();
+            if (const auto dIt = outIt->find("duration"); dIt != outIt->end() && !dIt->is_null()) {
+                const auto d = rationalTimeFromJson(*dIt);
+                if (!d) return Err(d.error().code, d.error().message);
+                out.outAnimation.duration = d.value();
+            }
+        }
+        if (const auto lpIt = j.find("loopAnimation"); lpIt != j.end() && lpIt->is_object()) {
+            const auto tpStr = requireString(*lpIt, "type", "TextLoopAnimation");
+            if (!tpStr) return Err(tpStr.error().code, tpStr.error().message);
+            const auto tp = parseTextLoopAnimationType(tpStr.value());
+            if (!tp) return Err(tp.error().code, tp.error().message);
+            out.loopAnimation.type = tp.value();
+            if (const auto dIt = lpIt->find("cycleDuration");
+                dIt != lpIt->end() && !dIt->is_null()) {
+                const auto d = rationalTimeFromJson(*dIt);
+                if (!d) return Err(d.error().code, d.error().message);
+                out.loopAnimation.cycleDuration = d.value();
+            }
+        }
         return ClipSource{std::move(out)};
     }
     if (t == "sticker") {
-        const auto id = requireString(j, "stickerAssetId", "StickerClipSource");
-        if (!id) return Err(id.error().code, id.error().message);
-        const auto loop = requireBool(j, "loopAnimation", "StickerClipSource");
-        if (!loop) return Err(loop.error().code, loop.error().message);
-        return ClipSource{StickerClipSource{AssetId(id.value()), loop.value()}};
+        StickerClipSource stOut;
+        if (const auto idIt = j.find("stickerAssetId"); idIt != j.end() && idIt->is_string()) {
+            stOut.stickerAssetId = AssetId(idIt->get<std::string>());
+        } else {
+            const auto reqId = requireString(j, "stickerAssetId", "StickerClipSource");
+            if (!reqId) return Err(reqId.error().code, reqId.error().message);
+        }
+        if (const auto loopIt = j.find("loopAnimation"); loopIt != j.end() && !loopIt->is_null()) {
+            if (!loopIt->is_boolean()) {
+                return Err(ErrorCode::ParseError, "StickerClipSource.loopAnimation must be bool");
+            }
+            stOut.loopAnimation = loopIt->get<bool>();
+        }
+        if (const auto sidIt = j.find("stickerId"); sidIt != j.end() && !sidIt->is_null()) {
+            if (!sidIt->is_string()) {
+                return Err(ErrorCode::ParseError, "StickerClipSource.stickerId must be string");
+            }
+            stOut.stickerId = sidIt->get<std::string>();
+        }
+        if (const auto fpIt = j.find("filePath"); fpIt != j.end() && !fpIt->is_null()) {
+            if (!fpIt->is_string()) {
+                return Err(ErrorCode::ParseError, "StickerClipSource.filePath must be string");
+            }
+            stOut.filePath = utf8StringToPath(fpIt->get<std::string>());
+        }
+        if (const auto prIt = j.find("playbackRate"); prIt != j.end() && !prIt->is_null()) {
+            if (!prIt->is_number()) {
+                return Err(ErrorCode::ParseError, "StickerClipSource.playbackRate must be number");
+            }
+            stOut.playbackRate = prIt->get<double>();
+        }
+        return ClipSource{std::move(stOut)};
     }
     if (t == "solid_color") {
         const auto colF = requireField(j, "color", "SolidColorSource");
@@ -1561,6 +1899,21 @@ template <typename T>
              {"fadeOutDuration", toJson(clip.audioSettings.fadeOutDuration)},
              {"denoise", toJson(clip.audioSettings.denoise)},
          }},
+        {"backgroundRemoval",
+         Json{
+             {"enabled", clip.backgroundRemoval.enabled},
+             {"modelId", clip.backgroundRemoval.modelId},
+             {"modelPath", pathToUtf8String(clip.backgroundRemoval.modelPath)},
+             {"matteCachePath", pathToUtf8String(clip.backgroundRemoval.matteCachePath)},
+             {"matteCacheKey", clip.backgroundRemoval.matteCacheKey},
+             {"matteSourceIn", toJson(clip.backgroundRemoval.matteSourceIn)},
+             {"matteSourceDuration", toJson(clip.backgroundRemoval.matteSourceDuration)},
+             {"sourceFileSizeSnapshot", clip.backgroundRemoval.sourceFileSizeSnapshot},
+             {"sourceLastWriteTicksSnapshot", clip.backgroundRemoval.sourceLastWriteTicksSnapshot},
+             {"feather", clip.backgroundRemoval.feather},
+             {"edgeExpand", clip.backgroundRemoval.edgeExpand},
+             {"invert", clip.backgroundRemoval.invert},
+         }},
     };
 }
 
@@ -1592,8 +1945,6 @@ template <typename T>
     if (!cgF) return Err(cgF.error().code, cgF.error().message);
     const auto masksF = requireField(j, "masks", "Clip");
     if (!masksF) return Err(masksF.error().code, masksF.error().message);
-    const auto fxF = requireField(j, "effects", "Clip");
-    if (!fxF) return Err(fxF.error().code, fxF.error().message);
     const auto audF = requireField(j, "audioSettings", "Clip");
     if (!audF) return Err(audF.error().code, audF.error().message);
 
@@ -1634,18 +1985,23 @@ template <typename T>
         clip.linkGroupId = LinkGroupId(lgIt->get<std::string>());
     }
 
-    if (!(*masksF)->is_array() || !(*fxF)->is_array()) {
-        return Err(ErrorCode::ParseError, "Clip masks and effects must be arrays");
+    if (!(*masksF)->is_array()) {
+        return Err(ErrorCode::ParseError, "Clip masks must be an array");
     }
     for (const Json& mj : **masksF) {
         const auto m = maskFromJson(mj);
         if (!m) return Err(m.error().code, m.error().message);
         clip.masks.push_back(m.value());
     }
-    for (const Json& ej : **fxF) {
-        const auto e = effectFromJson(ej);
-        if (!e) return Err(e.error().code, e.error().message);
-        clip.effects.push_back(e.value());
+    if (const auto fxIt = j.find("effects"); fxIt != j.end() && !fxIt->is_null()) {
+        if (!fxIt->is_array()) {
+            return Err(ErrorCode::ParseError, "Clip effects must be an array");
+        }
+        for (const Json& ej : *fxIt) {
+            const auto e = effectFromJson(ej);
+            if (!e) return Err(e.error().code, e.error().message);
+            clip.effects.push_back(e.value());
+        }
     }
 
     const Json& aj = **audF;
@@ -1681,6 +2037,81 @@ template <typename T>
         aFo.value(),
         aDen.value(),
     };
+
+    if (const auto bgIt = j.find("backgroundRemoval"); bgIt != j.end() && !bgIt->is_null()) {
+        if (!bgIt->is_object()) {
+            return Err(ErrorCode::ParseError, "Clip.backgroundRemoval must be an object");
+        }
+        BackgroundRemovalSettings bg;
+        if (const auto it = bgIt->find("enabled"); it != bgIt->end() && !it->is_null()) {
+            if (!it->is_boolean()) {
+                return Err(ErrorCode::ParseError, "BackgroundRemovalSettings.enabled must be bool");
+            }
+            bg.enabled = it->get<bool>();
+        }
+        if (const auto it = bgIt->find("modelId"); it != bgIt->end() && !it->is_null()) {
+            if (!it->is_string()) {
+                return Err(ErrorCode::ParseError,
+                           "BackgroundRemovalSettings.modelId must be string");
+            }
+            bg.modelId = it->get<std::string>();
+        }
+        if (const auto it = bgIt->find("modelPath"); it != bgIt->end() && !it->is_null()) {
+            if (!it->is_string()) {
+                return Err(ErrorCode::ParseError,
+                           "BackgroundRemovalSettings.modelPath must be string");
+            }
+            bg.modelPath = utf8StringToPath(it->get<std::string>());
+        }
+        if (const auto it = bgIt->find("matteCachePath"); it != bgIt->end() && !it->is_null()) {
+            if (!it->is_string()) {
+                return Err(ErrorCode::ParseError,
+                           "BackgroundRemovalSettings.matteCachePath must be string");
+            }
+            bg.matteCachePath = utf8StringToPath(it->get<std::string>());
+        }
+        if (const auto it = bgIt->find("matteCacheKey"); it != bgIt->end() && !it->is_null()) {
+            if (!it->is_string()) {
+                return Err(ErrorCode::ParseError,
+                           "BackgroundRemovalSettings.matteCacheKey must be string");
+            }
+            bg.matteCacheKey = it->get<std::string>();
+        }
+        if (const auto it = bgIt->find("matteSourceIn"); it != bgIt->end() && !it->is_null()) {
+            const auto rt = rationalTimeFromJson(*it);
+            if (!rt) return Err(rt.error().code, rt.error().message);
+            bg.matteSourceIn = rt.value();
+        }
+        if (const auto it = bgIt->find("matteSourceDuration");
+            it != bgIt->end() && !it->is_null()) {
+            const auto rt = rationalTimeFromJson(*it);
+            if (!rt) return Err(rt.error().code, rt.error().message);
+            bg.matteSourceDuration = rt.value();
+        }
+        if (const auto it = bgIt->find("sourceFileSizeSnapshot");
+            it != bgIt->end() && it->is_number_unsigned()) {
+            bg.sourceFileSizeSnapshot = it->get<std::uint64_t>();
+        } else if (const auto itS = bgIt->find("sourceFileSizeSnapshot");
+                   itS != bgIt->end() && itS->is_number_integer()) {
+            bg.sourceFileSizeSnapshot =
+                static_cast<std::uint64_t>(std::max<std::int64_t>(0, itS->get<std::int64_t>()));
+        }
+        if (const auto it = bgIt->find("sourceLastWriteTicksSnapshot");
+            it != bgIt->end() && it->is_number_integer()) {
+            bg.sourceLastWriteTicksSnapshot = it->get<std::int64_t>();
+        }
+        if (const auto it = bgIt->find("feather"); it != bgIt->end() && it->is_number()) {
+            bg.feather = std::clamp(it->get<float>(), 0.0f, 1.0f);
+        }
+        if (const auto it = bgIt->find("edgeExpand"); it != bgIt->end() && it->is_number()) {
+            bg.edgeExpand = std::clamp(it->get<float>(), -1.0f, 1.0f);
+        }
+        if (const auto it = bgIt->find("invert"); it != bgIt->end() && it->is_boolean()) {
+            bg.invert = it->get<bool>();
+        }
+        clip.backgroundRemoval = std::move(bg);
+    }
+
     return clip;
 }
 
@@ -1934,13 +2365,11 @@ template <typename T>
     if (!cs) return Err(cs.error().code, cs.error().message);
     const auto clipsF = requireField(j, "clips", "Track");
     if (!clipsF) return Err(clipsF.error().code, clipsF.error().message);
-    const auto transF = requireField(j, "transitions", "Track");
-    if (!transF) return Err(transF.error().code, transF.error().message);
     const auto capsF = requireField(j, "captionCues", "Track");
     if (!capsF) return Err(capsF.error().code, capsF.error().message);
 
-    if (!(*clipsF)->is_array() || !(*transF)->is_array() || !(*capsF)->is_array()) {
-        return Err(ErrorCode::ParseError, "Track clips/transitions/captionCues must be arrays");
+    if (!(*clipsF)->is_array() || !(*capsF)->is_array()) {
+        return Err(ErrorCode::ParseError, "Track clips/captionCues must be arrays");
     }
 
     track.id = TrackId(id.value());
@@ -1966,10 +2395,15 @@ template <typename T>
         if (!c) return Err(c.error().code, c.error().message);
         track.clips.push_back(c.value());
     }
-    for (const Json& tj : **transF) {
-        const auto t = transitionFromJson(tj);
-        if (!t) return Err(t.error().code, t.error().message);
-        track.transitions.push_back(t.value());
+    if (const auto transIt = j.find("transitions"); transIt != j.end() && !transIt->is_null()) {
+        if (!transIt->is_array()) {
+            return Err(ErrorCode::ParseError, "Track transitions must be an array");
+        }
+        for (const Json& tj : *transIt) {
+            const auto t = transitionFromJson(tj);
+            if (!t) return Err(t.error().code, t.error().message);
+            track.transitions.push_back(t.value());
+        }
     }
     for (const Json& gj : **capsF) {
         const auto g = captionSegmentFromJson(gj);
@@ -2045,22 +2479,58 @@ template <typename T>
     return seq;
 }
 
+[[nodiscard]] const char* toString(PlaceholderMediaType t) noexcept {
+    switch (t) {
+        case PlaceholderMediaType::Any: return "any";
+        case PlaceholderMediaType::Video: return "video";
+        case PlaceholderMediaType::Audio: return "audio";
+        case PlaceholderMediaType::Image: return "image";
+    }
+    return "video";
+}
+
+[[nodiscard]] Result<PlaceholderMediaType> parsePlaceholderMediaType(std::string_view s) {
+    if (s == "any") return PlaceholderMediaType::Any;
+    if (s == "video") return PlaceholderMediaType::Video;
+    if (s == "audio") return PlaceholderMediaType::Audio;
+    if (s == "image") return PlaceholderMediaType::Image;
+    return Err(ErrorCode::ParseError, "Unknown PlaceholderMediaType: " + std::string(s));
+}
+
 [[nodiscard]] Json toJson(const TemplateManifest& tm) {
     Json slots = Json::array();
     for (const PlaceholderSlot& s : tm.placeholders) {
+        Json linkedArr = Json::array();
+        for (const ClipId& lcid : s.linkedClipIds) {
+            linkedArr.push_back(lcid.value());
+        }
         slots.push_back(Json{
             {"id", s.id.value()},
             {"label", s.label},
             {"boundClipId", s.boundClipId.value()},
             {"targetDuration", toJson(s.targetDuration)},
             {"aspectRatioHint", toJson(s.aspectRatioHint)},
+            {"linkedClipIds", std::move(linkedArr)},
+            {"expectedMediaType", toString(s.expectedMediaType)},
+            {"hint", s.hint},
+            {"filled", s.filled},
         });
+    }
+    Json tagsArr = Json::array();
+    for (const std::string& tag : tm.tags) {
+        tagsArr.push_back(tag);
     }
     return Json{
         {"isTemplate", tm.isTemplate},
         {"templateName", tm.templateName},
         {"author", tm.author},
         {"description", tm.description},
+        {"templateId", tm.templateId},
+        {"category", tm.category},
+        {"aspectLabel", tm.aspectLabel},
+        {"tags", std::move(tagsArr)},
+        {"totalDuration", toJson(tm.totalDuration)},
+        {"previewHint", tm.previewHint},
         {"placeholders", std::move(slots)},
     };
 }
@@ -2087,6 +2557,35 @@ template <typename T>
     tm.author = auth.value();
     tm.description = desc.value();
 
+    if (const auto tidIt = j.find("templateId"); tidIt != j.end() && tidIt->is_string()) {
+        tm.templateId = tidIt->get<std::string>();
+    }
+    if (const auto catIt = j.find("category"); catIt != j.end() && catIt->is_string()) {
+        tm.category = catIt->get<std::string>();
+    }
+    if (const auto aspIt = j.find("aspectLabel"); aspIt != j.end() && aspIt->is_string()) {
+        tm.aspectLabel = aspIt->get<std::string>();
+    }
+    if (const auto tagsIt = j.find("tags"); tagsIt != j.end() && !tagsIt->is_null()) {
+        if (!tagsIt->is_array()) {
+            return Err(ErrorCode::ParseError, "TemplateManifest.tags must be an array");
+        }
+        for (const Json& tj : *tagsIt) {
+            if (!tj.is_string()) {
+                return Err(ErrorCode::ParseError, "TemplateManifest.tags items must be strings");
+            }
+            tm.tags.push_back(tj.get<std::string>());
+        }
+    }
+    if (const auto tdIt = j.find("totalDuration"); tdIt != j.end() && !tdIt->is_null()) {
+        const auto td = rationalTimeFromJson(*tdIt);
+        if (!td) return Err(td.error().code, td.error().message);
+        tm.totalDuration = td.value();
+    }
+    if (const auto phIt = j.find("previewHint"); phIt != j.end() && phIt->is_string()) {
+        tm.previewHint = phIt->get<std::string>();
+    }
+
     for (const Json& sj : **slotsF) {
         const auto id = requireString(sj, "id", "PlaceholderSlot");
         if (!id) return Err(id.error().code, id.error().message);
@@ -2104,13 +2603,42 @@ template <typename T>
         const auto ar = rationalFromJson(**arF);
         if (!ar) return Err(ar.error().code, ar.error().message);
 
-        tm.placeholders.push_back(PlaceholderSlot{
+        PlaceholderSlot slot{
             PlaceholderId(id.value()),
             lbl.value(),
             ClipId(cid.value()),
             td.value(),
             ar.value(),
-        });
+        };
+
+        if (const auto lkIt = sj.find("linkedClipIds"); lkIt != sj.end() && !lkIt->is_null()) {
+            if (!lkIt->is_array()) {
+                return Err(ErrorCode::ParseError, "PlaceholderSlot.linkedClipIds must be an array");
+            }
+            for (const Json& lj : *lkIt) {
+                if (!lj.is_string()) {
+                    return Err(ErrorCode::ParseError,
+                               "PlaceholderSlot.linkedClipIds items must be strings");
+                }
+                slot.linkedClipIds.emplace_back(lj.get<std::string>());
+            }
+        }
+        if (const auto mtIt = sj.find("expectedMediaType"); mtIt != sj.end() && mtIt->is_string()) {
+            const auto mt = parsePlaceholderMediaType(mtIt->get<std::string>());
+            if (!mt) return Err(mt.error().code, mt.error().message);
+            slot.expectedMediaType = mt.value();
+        }
+        if (const auto hIt = sj.find("hint"); hIt != sj.end() && hIt->is_string()) {
+            slot.hint = hIt->get<std::string>();
+        }
+        if (const auto flIt = sj.find("filled"); flIt != sj.end() && !flIt->is_null()) {
+            if (!flIt->is_boolean()) {
+                return Err(ErrorCode::ParseError, "PlaceholderSlot.filled must be boolean");
+            }
+            slot.filled = flIt->get<bool>();
+        }
+
+        tm.placeholders.push_back(std::move(slot));
     }
     return tm;
 }

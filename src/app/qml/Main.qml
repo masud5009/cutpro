@@ -31,9 +31,13 @@ Window {
         onAccepted: root.workspace.project.saveProjectAsUrl(selectedFile)
     }
 
-    // Standard NLE Keyboard Shortcuts
+    readonly property bool isTextInputFocused: (root.activeFocusItem instanceof TextEdit) ||
+                                               (root.activeFocusItem instanceof TextInput)
+
+    // Standard NLE Keyboard Shortcuts (single-key shortcuts yield cleanly when typing text)
     Shortcut {
         sequence: "Space"
+        enabled: !root.isTextInputFocused
         onActivated: root.workspace.playback.togglePlayPause()
     }
     Shortcut {
@@ -55,31 +59,73 @@ Window {
         }
     }
     Shortcut {
-        sequences: ["Ctrl+B", "S"]
+        sequence: "Ctrl+B"
         onActivated: root.workspace.timeline.splitAtPlayhead()
     }
     Shortcut {
+        sequence: "S"
+        enabled: !root.isTextInputFocused
+        onActivated: root.workspace.timeline.splitAtPlayhead()
+    }
+    // Premiere Pro Trim Tool Shortcuts (`V` Select | `B` Ripple | `N` Roll | `Y` Slip | `U` Slide)
+    Shortcut {
+        sequence: "V"
+        enabled: !root.isTextInputFocused
+        onActivated: root.workspace.timeline.setActiveToolMode(0)
+    }
+    Shortcut {
+        sequence: "B"
+        enabled: !root.isTextInputFocused
+        onActivated: root.workspace.timeline.setActiveToolMode(1)
+    }
+    Shortcut {
+        sequence: "N"
+        enabled: !root.isTextInputFocused
+        onActivated: root.workspace.timeline.setActiveToolMode(2)
+    }
+    Shortcut {
+        sequence: "Y"
+        enabled: !root.isTextInputFocused
+        onActivated: root.workspace.timeline.setActiveToolMode(3)
+    }
+    Shortcut {
+        sequence: "U"
+        enabled: !root.isTextInputFocused
+        onActivated: root.workspace.timeline.setActiveToolMode(4)
+    }
+    Shortcut {
+        sequence: "K"
+        enabled: !root.isTextInputFocused
+        onActivated: root.workspace.keyframeGraph.togglePanel()
+    }
+    Shortcut {
         sequence: "Delete"
+        enabled: !root.isTextInputFocused
         onActivated: root.workspace.timeline.deleteSelectedClip(false)
     }
     Shortcut {
         sequence: "Shift+Delete"
+        enabled: !root.isTextInputFocused
         onActivated: root.workspace.timeline.deleteSelectedClip(true)
     }
     Shortcut {
         sequence: "Left"
+        enabled: !root.isTextInputFocused
         onActivated: root.workspace.playback.stepFrames(-1)
     }
     Shortcut {
         sequence: "Right"
+        enabled: !root.isTextInputFocused
         onActivated: root.workspace.playback.stepFrames(1)
     }
     Shortcut {
         sequence: "Home"
+        enabled: !root.isTextInputFocused
         onActivated: root.workspace.playback.seekToStart()
     }
     Shortcut {
         sequence: "End"
+        enabled: !root.isTextInputFocused
         onActivated: root.workspace.playback.seekToEnd()
     }
 
@@ -92,6 +138,10 @@ Window {
             workspace: root.workspace
             onRequestOpenProject: openProjectDialog.open()
             onRequestSaveProjectAs: saveProjectAsDialog.open()
+            onRequestSaveAsTemplate: {
+                saveTemplateDialog.prepareForOpen()
+                saveTemplateDialog.open()
+            }
             onRequestOpenExportDialog: {
                 root.workspace.exporter.refreshDefaultOutputPath()
                 exportDialog.open()
@@ -159,9 +209,13 @@ Window {
                 }
 
                 MediaBinPanel {
-                    SplitView.preferredWidth: 320
-                    SplitView.minimumWidth: 250
+                    SplitView.preferredWidth: 332
+                    SplitView.minimumWidth: 260
                     workspace: root.workspace
+                    onRequestOpenSaveTemplateDialog: {
+                        saveTemplateDialog.prepareForOpen()
+                        saveTemplateDialog.open()
+                    }
                 }
 
                 ViewportPanel {
@@ -177,18 +231,42 @@ Window {
                 }
             }
 
-            // Lower Virtualized Multi-Track Timeline
-            TimelinePanel {
+            // Lower Virtualized Multi-Track Timeline + Optional Docked Bezier Curve Editor
+            SplitView {
                 SplitView.fillWidth: true
                 SplitView.fillHeight: true
                 SplitView.minimumHeight: 210
-                workspace: root.workspace
+                orientation: Qt.Horizontal
+
+                handle: Rectangle {
+                    implicitWidth: 5
+                    color: SplitHandle.hovered || SplitHandle.pressed ? "#3B82F6" : "#181C26"
+                }
+
+                TimelinePanel {
+                    SplitView.fillWidth: true
+                    SplitView.minimumWidth: 420
+                    workspace: root.workspace
+                }
+
+                KeyframeGraphPanel {
+                    visible: root.workspace.keyframeGraph.panelVisible
+                    SplitView.preferredWidth: Math.round(root.width * 0.42)
+                    SplitView.minimumWidth: 360
+                    workspace: root.workspace
+                }
             }
         }
     }
 
     ExportDialog {
         id: exportDialog
+        anchors.centerIn: Overlay.overlay
+        workspace: root.workspace
+    }
+
+    SaveTemplateDialog {
+        id: saveTemplateDialog
         anchors.centerIn: Overlay.overlay
         workspace: root.workspace
     }

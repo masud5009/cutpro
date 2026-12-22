@@ -18,6 +18,7 @@ target_link_libraries(cutpro_export
         cutpro::render
         cutpro::audio
     PRIVATE
+        cutpro::ai
         cutpro::ffmpeg
 )
 

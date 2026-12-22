@@ -1,5 +1,11 @@
 #include "viewmodels/timeline_track_model.h"
 
+#include <cutpro/core/model/filter_preset_catalog.h>
+#include <cutpro/core/model/keyframe_ops.h>
+#include <cutpro/core/model/transition_catalog.h>
+#include <cutpro/core/timeline/transition_handle_validator.h>
+#include <cutpro/core/timeline/trim_tools.h>
+
 #include <QVariantMap>
 
 #include <algorithm>
@@ -84,7 +90,6 @@ QString TimelineTrackModel::trackIdAtRow(int row) const {
 void TimelineTrackModel::rebuildTrackOrder() {
     std::vector<core::TrackId> newOrder;
     if (const core::Sequence* seq = projectController_.activeSequence()) {
-        // Video & Caption tracks top-down (highest layer first), then Audio tracks in order
         for (auto it = seq->tracks.rbegin(); it != seq->tracks.rend(); ++it) {
             if (it->type != core::TrackType::Audio) {
                 newOrder.push_back(it->id);
@@ -131,7 +136,7 @@ void TimelineTrackModel::setViewportRange(double startSec, double endSec) {
     if (!displayTrackOrder_.empty()) {
         Q_EMIT dataChanged(index(0, 0),
                            index(static_cast<int>(displayTrackOrder_.size()) - 1, 0),
-                           {VisibleClipsRole});
+                           {VisibleClipsRole, VisibleTransitionsRole});
     }
 }
 
@@ -144,6 +149,18 @@ void TimelineTrackModel::setSelectedClipId(const QString& clipId) {
         Q_EMIT dataChanged(index(0, 0),
                            index(static_cast<int>(displayTrackOrder_.size()) - 1, 0),
                            {VisibleClipsRole});
+    }
+}
+
+void TimelineTrackModel::setSelectedTransitionId(const QString& transitionId) {
+    if (selectedTransitionId_ == transitionId) {
+        return;
+    }
+    selectedTransitionId_ = transitionId;
+    if (!displayTrackOrder_.empty()) {
+        Q_EMIT dataChanged(index(0, 0),
+                           index(static_cast<int>(displayTrackOrder_.size()) - 1, 0),
+                           {VisibleTransitionsRole});
     }
 }
 
@@ -170,6 +187,10 @@ QVariant TimelineTrackModel::data(const QModelIndex& index, int role) const {
         return {};
     }
 
+    constexpr double kOverscanSec = 4.0;
+    const double winStart = std::max(0.0, viewportStartSec_ - kOverscanSec);
+    const double winEnd = viewportEndSec_ + kOverscanSec;
+
     switch (role) {
         case TrackIdRole:
             return QString::fromStdString(track->id.value());
@@ -195,12 +216,9 @@ QVariant TimelineTrackModel::data(const QModelIndex& index, int role) const {
         case ClipCountRole:
             return static_cast<int>(track->clips.size());
         case VisibleClipsRole: {
-            constexpr double kOverscanSec = 4.0;
-            const double winStart = std::max(0.0, viewportStartSec_ - kOverscanSec);
-            const double winEnd = viewportEndSec_ + kOverscanSec;
-
             QVariantList visible;
-            for (const core::Clip& clip : track->clips) {
+            for (std::size_t clipIdx = 0; clipIdx < track->clips.size(); ++clipIdx) {
+                const core::Clip& clip = track->clips[clipIdx];
                 const QString qClipId = QString::fromStdString(clip.id.value());
                 const double cStart = clip.timelineStart.toSecondsDouble();
                 const double cDur = clip.duration.toSecondsDouble();
@@ -208,7 +226,7 @@ QVariant TimelineTrackModel::data(const QModelIndex& index, int role) const {
                 const bool isSelected = (qClipId == selectedClipId_);
 
                 if (!isSelected && (cEnd < winStart || cStart > winEnd)) {
-                    continue; // Strictly virtualized outside viewport window
+                    continue;
                 }
 
                 QVariantMap m;
@@ -223,26 +241,221 @@ QVariant TimelineTrackModel::data(const QModelIndex& index, int role) const {
                 m.insert(QStringLiteral("linked"), clip.linkGroupId.has_value());
                 m.insert(QStringLiteral("clipMuted"), clip.audioSettings.muted);
 
+                QString clipKind = QStringLiteral("other");
+                if (std::holds_alternative<core::MediaClipSource>(clip.source)) {
+                    clipKind = (track->type == core::TrackType::Audio) ? QStringLiteral("audio")
+                                                                       : QStringLiteral("media");
+                } else if (std::holds_alternative<core::TextClipSource>(clip.source)) {
+                    clipKind = (track->type == core::TrackType::Caption)
+                                   ? QStringLiteral("caption")
+                                   : QStringLiteral("text");
+                } else if (std::holds_alternative<core::StickerClipSource>(clip.source)) {
+                    clipKind = QStringLiteral("sticker");
+                }
+                m.insert(QStringLiteral("clipKind"), clipKind);
+
+                QString filterLabel;
+                if (const auto optF = core::FilterPresetCatalog::evaluateClipFilter(
+                        clip, core::RationalTime{0, seq->frameRate});
+                    optF.has_value() && optF->enabled) {
+                    if (const auto* spec = core::FilterPresetCatalog::findPreset(optF->presetId)) {
+                        filterLabel = QString::fromStdString(spec->displayName);
+                    }
+                }
+                m.insert(QStringLiteral("hasFilter"), !filterLabel.isEmpty());
+                m.insert(QStringLiteral("filterName"), filterLabel);
+
+                const bool isFreeze = clip.timeRemap.isFreezeFrame();
+                const bool isRamp = clip.timeRemap.isSpeedRamp();
+                const bool isRev = !isFreeze && clip.timeRemap.reverse;
+                const double speedVal =
+                    isFreeze ? 0.0 : (isRamp ? clip.timeRemap.averageNormalizedSpeed() : clip.timeRemap.rate);
+                const bool customSpeed = !isFreeze && !isRamp && (std::abs(speedVal - 1.0) > 0.005);
+                QString speedText;
+                if (customSpeed) {
+                    if (std::abs(speedVal - std::round(speedVal)) < 0.01) {
+                        speedText = QStringLiteral("%1x").arg(static_cast<int>(std::llround(speedVal)));
+                    } else if (speedVal < 1.0) {
+                        speedText = QStringLiteral("%1x").arg(speedVal, 0, 'f', 2);
+                        while (speedText.endsWith(QStringLiteral("0x")) &&
+                               !speedText.endsWith(QStringLiteral(".0x"))) {
+                            speedText.chop(2);
+                            speedText.append(QLatin1Char('x'));
+                        }
+                    } else {
+                        speedText = QStringLiteral("%1x").arg(speedVal, 0, 'f', 1);
+                    }
+                }
+                m.insert(QStringLiteral("isFreezeFrame"), isFreeze);
+                m.insert(QStringLiteral("isSpeedRamp"), isRamp);
+                m.insert(QStringLiteral("isReversed"), isRev);
+                m.insert(QStringLiteral("speedRate"), speedVal);
+                m.insert(QStringLiteral("hasCustomSpeed"), customSpeed);
+                m.insert(QStringLiteral("speedLabel"), speedText);
+
                 QString thumbUrl;
                 QVariantList peaks;
+                bool isPlaceholderSlot = false;
+                bool isUnfilledPlaceholder = false;
+                QString placeholderSlotId;
+                const auto& manifest = projectController_.project().templateManifest;
+                if (!manifest.placeholders.empty()) {
+                    if (const auto* slot = manifest.findSlotForClip(clip.id); slot != nullptr) {
+                        isPlaceholderSlot = true;
+                        isUnfilledPlaceholder = !slot->filled;
+                        placeholderSlotId = QString::fromStdString(slot->id.value());
+                    }
+                }
+
                 if (const auto* mediaSrc = std::get_if<core::MediaClipSource>(&clip.source)) {
                     const std::string& aid = mediaSrc->assetId.value();
                     thumbUrl = mediaBinModel_.thumbnailUrlForAsset(aid);
-                    double assetDur = cDur;
-                    if (const auto aIt = projectController_.project().assets.find(mediaSrc->assetId);
+                    if (const auto aIt =
+                            projectController_.project().assets.find(mediaSrc->assetId);
                         aIt != projectController_.project().assets.end()) {
-                        assetDur = aIt->second.duration.toSecondsDouble();
+                        if (aIt->second.filePath.empty() &&
+                            (manifest.isTemplate ||
+                             aIt->second.id.value().starts_with("placeholder_"))) {
+                            isPlaceholderSlot = true;
+                            isUnfilledPlaceholder = true;
+                        } else if (!isFreeze) {
+                            const double assetDur = aIt->second.duration.toSecondsDouble();
+                            const double srcSpanSec =
+                                clip.timeRemap.effectiveSourceSpan(clip.duration).toSecondsDouble();
+                            peaks = sliceWaveformBars(mediaBinModel_.waveformPeaksForAsset(aid),
+                                                      assetDur,
+                                                      clip.sourceIn.toSecondsDouble(),
+                                                      srcSpanSec);
+                        }
                     }
-                    peaks = sliceWaveformBars(mediaBinModel_.waveformPeaksForAsset(aid),
-                                              assetDur,
-                                              clip.sourceIn.toSecondsDouble(),
-                                              cDur);
                 }
+                bool hasBgRemoval = false;
+                bool bgMatteStale = false;
+                if (track->type != core::TrackType::Audio &&
+                    std::holds_alternative<core::MediaClipSource>(clip.source)) {
+                    const auto& bg = clip.backgroundRemoval;
+                    if (bg.enabled || !bg.matteCachePath.empty()) {
+                        const auto& mediaSrcBg = std::get<core::MediaClipSource>(clip.source);
+                        const auto aItBg =
+                            projectController_.project().assets.find(mediaSrcBg.assetId);
+                        const bool validMatte =
+                            (aItBg != projectController_.project().assets.end()) &&
+                            core::isMatteCacheValidForClip(clip, aItBg->second);
+                        bgMatteStale = !validMatte;
+                        hasBgRemoval = bg.enabled || bgMatteStale;
+                    }
+                }
+                m.insert(QStringLiteral("hasBgRemoval"), hasBgRemoval);
+                m.insert(QStringLiteral("bgMatteStale"), bgMatteStale);
+
+                // Media handle limits & adjacent cut indicators (Step 4.1)
+                const core::HandleLimitInfo handles = core::computeClipHandleLimits(
+                    projectController_.project(), seq->id, clip);
+                const bool touchesLeft =
+                    (clipIdx > 0U) &&
+                    (track->clips[clipIdx - 1U].timelineRange().end() == clip.timelineStart);
+                const bool touchesRight =
+                    (clipIdx + 1U < track->clips.size()) &&
+                    (clip.timelineRange().end() == track->clips[clipIdx + 1U].timelineStart);
+                m.insert(QStringLiteral("atLeftMediaLimit"),
+                         handles.hasFiniteLeftLimit && handles.atLeftMediaLimit);
+                m.insert(QStringLiteral("atRightMediaLimit"),
+                         handles.hasFiniteRightLimit && handles.atRightMediaLimit);
+                m.insert(QStringLiteral("touchesLeftNeighbor"), touchesLeft);
+                m.insert(QStringLiteral("touchesRightNeighbor"), touchesRight);
+
+                // J-Cut / L-Cut Split-Edit Offset Indicator
+                bool hasSplitOffset = false;
+                qint64 splitInFrames = 0;
+                qint64 splitOutFrames = 0;
+                QString splitBadgeText;
+                if (clip.linkGroupId.has_value()) {
+                    const core::SplitEditOffsetInfo split =
+                        core::computeSplitEditOffset(*seq, *clip.linkGroupId);
+                    if (split.hasSplitOffset()) {
+                        hasSplitOffset = true;
+                        splitInFrames = static_cast<qint64>(split.inOffsetFrames);
+                        splitOutFrames = static_cast<qint64>(split.outOffsetFrames);
+                        auto fmtOff = [](qint64 f) -> QString {
+                            const QString prefix = (f < 0) ? QStringLiteral("J ")
+                                                           : QStringLiteral("L +");
+                            return prefix + QString::number(f) + QStringLiteral("f");
+                        };
+                        if (splitInFrames != 0 &&
+                            (splitOutFrames == 0 || splitInFrames == splitOutFrames)) {
+                            splitBadgeText = fmtOff(splitInFrames);
+                        } else if (splitOutFrames != 0 && splitInFrames == 0) {
+                            splitBadgeText = fmtOff(splitOutFrames);
+                        } else {
+                            splitBadgeText = fmtOff(splitInFrames) + QStringLiteral(" / ") +
+                                             fmtOff(splitOutFrames);
+                        }
+                    }
+                }
+                m.insert(QStringLiteral("hasSplitOffset"), hasSplitOffset);
+                m.insert(QStringLiteral("splitOffsetInFrames"), splitInFrames);
+                m.insert(QStringLiteral("splitOffsetOutFrames"), splitOutFrames);
+                m.insert(QStringLiteral("splitEditBadgeText"), splitBadgeText);
+
+                // Deduplicated clip-local keyframe timestamps for clickable `◆` timeline diamonds (Step 4.2)
+                const std::vector<core::RationalTime> kfTimes =
+                    core::collectAllClipKeyframeTimes(clip);
+                QVariantList kfSecList;
+                if (!kfTimes.empty()) {
+                    kfSecList.reserve(static_cast<qsizetype>(kfTimes.size()));
+                    for (const core::RationalTime& kt : kfTimes) {
+                        kfSecList.push_back(kt.toSecondsDouble());
+                    }
+                }
+                m.insert(QStringLiteral("hasKeyframes"), !kfSecList.isEmpty());
+                m.insert(QStringLiteral("keyframeTimesSec"), std::move(kfSecList));
+
+                m.insert(QStringLiteral("isPlaceholderSlot"), isPlaceholderSlot);
+                m.insert(QStringLiteral("isUnfilledPlaceholder"), isUnfilledPlaceholder);
+                m.insert(QStringLiteral("placeholderSlotId"), placeholderSlotId);
                 m.insert(QStringLiteral("thumbnailUrl"), thumbUrl);
                 m.insert(QStringLiteral("waveformPeaks"), peaks);
                 visible.push_back(std::move(m));
             }
             return visible;
+        }
+        case VisibleTransitionsRole: {
+            QVariantList visibleTrs;
+            for (const core::Transition& tr : track->transitions) {
+                const auto optWin =
+                    core::TransitionHandleValidator::computeTransitionWindow(track->clips, tr);
+                if (!optWin.has_value()) {
+                    continue;
+                }
+                const QString qTrId = QString::fromStdString(tr.id.value());
+                const double tStart = optWin->start().toSecondsDouble();
+                const double tDur = optWin->duration().toSecondsDouble();
+                const double tEnd = tStart + tDur;
+                const bool isSelected = (qTrId == selectedTransitionId_);
+
+                if (!isSelected && (tEnd < winStart || tStart > winEnd)) {
+                    continue;
+                }
+
+                const auto* spec = core::TransitionCatalog::findTransition(tr.shaderId);
+                const QString label = (spec != nullptr)
+                                          ? QString::fromStdString(spec->displayName)
+                                          : QString::fromStdString(tr.shaderId);
+
+                QVariantMap tm;
+                tm.insert(QStringLiteral("transitionId"), qTrId);
+                tm.insert(QStringLiteral("trackId"), QString::fromStdString(track->id.value()));
+                tm.insert(QStringLiteral("typeId"),
+                          (spec != nullptr) ? QString::fromStdString(spec->id) : QString());
+                tm.insert(QStringLiteral("label"), label);
+                tm.insert(QStringLiteral("startSec"), tStart);
+                tm.insert(QStringLiteral("durationSec"), tDur);
+                tm.insert(QStringLiteral("isCrossClip"),
+                          !tr.fromClipId.empty() && !tr.toClipId.empty());
+                tm.insert(QStringLiteral("selected"), isSelected);
+                visibleTrs.push_back(std::move(tm));
+            }
+            return visibleTrs;
         }
         default:
             return {};
@@ -262,6 +475,7 @@ QHash<int, QByteArray> TimelineTrackModel::roleNames() const {
         {MagneticRole, "magnetic"},
         {ClipCountRole, "clipCount"},
         {VisibleClipsRole, "visibleClips"},
+        {VisibleTransitionsRole, "visibleTransitions"},
     };
 }
 

@@ -37,6 +37,11 @@ public:
         return currentFrame_;
     }
 
+    [[nodiscard]] std::shared_ptr<const render::DualRenderFrameDescriptor>
+    currentDualFrameDescriptor() const noexcept {
+        return currentDualFrame_;
+    }
+
     [[nodiscard]] std::size_t gpuTextureBudgetBytes() const noexcept {
         return gpuTextureBudgetBytes_;
     }
@@ -52,6 +57,7 @@ private Q_SLOTS:
 private:
     PlaybackController* playback_ = nullptr;
     std::shared_ptr<const render::RenderFrameDescriptor> currentFrame_;
+    std::shared_ptr<const render::DualRenderFrameDescriptor> currentDualFrame_;
     std::size_t gpuTextureBudgetBytes_ = 192ULL * 1024ULL * 1024ULL;
     double sequenceAspectRatio_ = 16.0 / 9.0;
 };

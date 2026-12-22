@@ -34,6 +34,9 @@ struct SyntheticVideoConfig {
     bool includeStereoAudio = false;
     int audioSampleRate = 48000;
     int totalAudioSamples = 24000;
+    // Optional impulse marker timestamps (in seconds). When non-empty, writes a silent floor
+    // with sharp Hann-windowed 1000 Hz tone bursts centered at each timestamp for A/V sync tests.
+    std::vector<double> audioImpulseTimesSec;
 };
 
 // Generates a lossless YUV420P FFV1 video (plus optional stereo PCM audio) in Matroska (.mkv),
@@ -266,12 +269,32 @@ inline bool writeSyntheticFfv1Mkv(const std::filesystem::path& filePath,
             for (int i = 0; i < count; ++i) {
                 const int globalIdx = written + i;
                 const double t = static_cast<double>(globalIdx) / cfg.audioSampleRate;
-                // Ch 0: 0.5 amplitude 440 Hz sine, with a sharp +0.90 / -0.85 impulse around sample 1200
-                double ch0 = 0.5 * std::sin(2.0 * std::numbers::pi * 440.0 * t);
-                if (globalIdx == 1200) ch0 = 0.90;
-                if (globalIdx == 1201) ch0 = -0.85;
-                // Ch 1: 0.25 amplitude 220 Hz sine
-                const double ch1 = 0.25 * std::sin(2.0 * std::numbers::pi * 220.0 * t);
+                double ch0 = 0.0;
+                double ch1 = 0.0;
+                if (!cfg.audioImpulseTimesSec.empty()) {
+                    constexpr double kBurstHalfSec = 0.004; // +/- 4 ms (8 ms Hann burst)
+                    for (const double markSec : cfg.audioImpulseTimesSec) {
+                        const double dt = t - markSec;
+                        if (std::abs(dt) <= kBurstHalfSec) {
+                            const double u = (dt + kBurstHalfSec) / (2.0 * kBurstHalfSec);
+                            const double env =
+                                0.5 * (1.0 - std::cos(2.0 * std::numbers::pi * u));
+                            const double burst =
+                                0.90 * env * std::cos(2.0 * std::numbers::pi * 1000.0 * dt);
+                            ch0 += burst;
+                            ch1 += burst;
+                        }
+                    }
+                    ch0 = std::clamp(ch0, -0.98, 0.98);
+                    ch1 = std::clamp(ch1, -0.98, 0.98);
+                } else {
+                    // Ch 0: 0.5 amplitude 440 Hz sine, with a sharp +0.90 / -0.85 impulse around sample 1200
+                    ch0 = 0.5 * std::sin(2.0 * std::numbers::pi * 440.0 * t);
+                    if (globalIdx == 1200) ch0 = 0.90;
+                    if (globalIdx == 1201) ch0 = -0.85;
+                    // Ch 1: 0.25 amplitude 220 Hz sine
+                    ch1 = 0.25 * std::sin(2.0 * std::numbers::pi * 220.0 * t);
+                }
 
                 interleaved[2 * i + 0] = static_cast<std::int16_t>(std::lround(ch0 * 32767.0));
                 interleaved[2 * i + 1] = static_cast<std::int16_t>(std::lround(ch1 * 32767.0));

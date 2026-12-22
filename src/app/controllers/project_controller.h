@@ -60,6 +60,9 @@ public:
     // and republishes `SequenceSnapshot` without polluting the user's Undo stack.
     bool updateAssetProxyInfo(const core::AssetId& assetId, const core::ProxyInfo& proxyInfo);
 
+    // Replaces the active project with a newly instantiated template project (clean undo/dirty state).
+    void loadInstantiatedProject(core::Project project, const QString& statusMsg);
+
     [[nodiscard]] QString projectName() const;
     void setProjectName(const QString& name);
 

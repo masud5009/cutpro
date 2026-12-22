@@ -610,6 +610,124 @@ struct VideoDecoder::Impl {
             curr = std::move(next);
         }
     }
+
+    [[nodiscard]] core::Result<std::vector<std::shared_ptr<const VideoFrame>>> decodeRangeInternal(
+        const core::RationalTime& windowStartPts,
+        const core::RationalTime& windowEndPts,
+        std::size_t maxFrames,
+        std::stop_token stopToken,
+        bool allowFallbackRetry) {
+        if (!windowStartPts.isValid() || !windowEndPts.isValid()) {
+            return core::Err(core::ErrorCode::InvalidArgument,
+                             "Invalid windowStartPts or windowEndPts in decodeRange");
+        }
+
+        const core::RationalTime startPts =
+            windowStartPts.isNegative() ? core::RationalTime{0, streamRate} : windowStartPts;
+        const core::RationalTime endPts = (windowEndPts < startPts) ? startPts : windowEndPts;
+        const std::size_t boundedCap = std::max<std::size_t>(1, maxFrames);
+
+        const bool canContinueFromCurrent =
+            (lastDelivered != nullptr) && !codecEof && (startPts >= lastDelivered->pts) &&
+            ((startPts - lastDelivered->pts) <= options.maxSequentialForwardSpan);
+
+        if (!canContinueFromCurrent) {
+            seekToTimestamp(startPts);
+        }
+
+        bool needsSwFallback = false;
+        std::shared_ptr<VideoFrame> curr;
+        if (lookahead != nullptr) {
+            curr = std::move(lookahead);
+        } else if (canContinueFromCurrent && lastDelivered != nullptr &&
+                   startPts < (lastDelivered->pts + lastDelivered->duration)) {
+            curr = std::make_shared<VideoFrame>(*lastDelivered);
+        } else {
+            auto firstRes = pullNextFrame(stopToken, needsSwFallback);
+            if (!firstRes) {
+                if (needsSwFallback && allowFallbackRetry) {
+                    if (const auto fb = fallbackToSoftwareAtRuntime(); !fb) {
+                        return core::Err(fb.error().code, fb.error().message);
+                    }
+                    return decodeRangeInternal(
+                        windowStartPts, windowEndPts, maxFrames, stopToken, /*allowFallbackRetry=*/false);
+                }
+                return core::Err(firstRes.error().code, firstRes.error().message);
+            }
+            curr = std::move(firstRes.value());
+        }
+
+        if (curr == nullptr) {
+            if (lastDelivered != nullptr) {
+                return std::vector<std::shared_ptr<const VideoFrame>>{lastDelivered};
+            }
+            return core::Err(core::ErrorCode::ParseError,
+                             "Video stream yielded zero decodable frames in decodeRange");
+        }
+
+        // Keep a rolling bounded deque/vector of the latest `boundedCap` frames inside `[startPts, endPts]`
+        // so `endPts` (the immediate reverse target!) is guaranteed to be included even if `[startPts, endPts]`
+        // spans slightly more than `boundedCap` frames!
+        std::vector<std::shared_ptr<const VideoFrame>> collected;
+        collected.reserve(std::min<std::size_t>(boundedCap, 64));
+
+        for (;;) {
+            if (stopToken.stop_requested()) {
+                return core::Err(core::ErrorCode::InvalidState,
+                                 "Video decodeRange cancelled via stop_token");
+            }
+
+            auto nextRes = pullNextFrame(stopToken, needsSwFallback);
+            if (!nextRes) {
+                if (needsSwFallback && allowFallbackRetry) {
+                    if (const auto fb = fallbackToSoftwareAtRuntime(); !fb) {
+                        return core::Err(fb.error().code, fb.error().message);
+                    }
+                    return decodeRangeInternal(
+                        windowStartPts, windowEndPts, maxFrames, stopToken, /*allowFallbackRetry=*/false);
+                }
+                return core::Err(nextRes.error().code, nextRes.error().message);
+            }
+
+            std::shared_ptr<VideoFrame> next = std::move(nextRes.value());
+            if (next == nullptr) {
+                lastDelivered = curr;
+                if ((curr->pts + curr->duration) > startPts || collected.empty()) {
+                    if (collected.size() >= boundedCap) {
+                        collected.erase(collected.begin());
+                    }
+                    collected.push_back(curr);
+                }
+                break;
+            }
+
+            if (next->pts > curr->pts) {
+                curr->duration = (next->pts - curr->pts).rescaledTo(streamRate);
+            }
+
+            const bool overlapsWindow =
+                (curr->pts <= endPts) && ((curr->pts + curr->duration) > startPts);
+            if (overlapsWindow) {
+                if (collected.size() >= boundedCap) {
+                    collected.erase(collected.begin());
+                }
+                collected.push_back(curr);
+            }
+
+            if (endPts < next->pts) {
+                lastDelivered = curr;
+                lookahead = std::move(next);
+                if (collected.empty()) {
+                    collected.push_back(curr);
+                }
+                break;
+            }
+
+            curr = std::move(next);
+        }
+
+        return collected;
+    }
 };
 
 VideoDecoder::VideoDecoder() : impl_(std::make_unique<Impl>()) {}
@@ -650,6 +768,15 @@ core::Result<std::shared_ptr<const VideoFrame>> VideoDecoder::decodeFrameAt(
     const core::RationalTime& targetPts,
     std::stop_token stopToken) {
     return impl_->decodeFrameInternal(targetPts, stopToken, /*allowFallbackRetry=*/true);
+}
+
+core::Result<std::vector<std::shared_ptr<const VideoFrame>>> VideoDecoder::decodeRange(
+    const core::RationalTime& windowStartPts,
+    const core::RationalTime& windowEndPts,
+    std::size_t maxFrames,
+    std::stop_token stopToken) {
+    return impl_->decodeRangeInternal(
+        windowStartPts, windowEndPts, maxFrames, stopToken, /*allowFallbackRetry=*/true);
 }
 
 ActiveDecodeBackend VideoDecoder::activeBackend() const noexcept {

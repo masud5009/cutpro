@@ -1,9 +1,11 @@
+#include <cutpro/audio/dsp/wsola_time_stretcher.h>
 #include <cutpro/audio/engine/audio_output_device.h>
 #include <cutpro/audio/engine/audio_prefetch_worker.h>
 #include <cutpro/audio/engine/lock_free_pcm_ring_buffer.h>
 #include <cutpro/audio/engine/master_audio_clock.h>
 #include <cutpro/audio/mixer/multi_track_mixer.h>
 #include <cutpro/core/model/project.h>
+#include <cutpro/core/model/speed_ramp_preset_catalog.h>
 #include <cutpro/core/timeline/sequence_snapshot.h>
 
 #include <gtest/gtest.h>
@@ -723,6 +725,577 @@ TEST(AudioDeviceEnumerationSmokeTest, EnumeratesWasapiDevicesAndHandlesHeadlessG
               << " | Name=" << outDevice.activeDeviceName() << "\n";
     outDevice.close();
     EXPECT_FALSE(outDevice.isOpen());
+}
+
+// High-resolution Goertzel / DFT peak finder (`0.5 Hz` resolution) on Left channel of stereo PCM
+double measureDominantFrequencyHz(const std::vector<float>& stereoPcm,
+                                  std::uint32_t sampleRate,
+                                  std::size_t startFrame,
+                                  std::size_t windowFrames,
+                                  double minFreqHz = 80.0,
+                                  double maxFreqHz = 1200.0) {
+    const std::size_t totalFrames = stereoPcm.size() / 2U;
+    if (startFrame >= totalFrames) {
+        return 0.0;
+    }
+    const std::size_t N = std::min(windowFrames, totalFrames - startFrame);
+    if (N < 64) {
+        return 0.0;
+    }
+
+    double bestFreq = minFreqHz;
+    double bestMagSq = -1.0;
+
+    for (double f = minFreqHz; f <= maxFreqHz; f += 0.5) {
+        const double omega = (2.0 * std::numbers::pi * f) / static_cast<double>(sampleRate);
+        const double coeff = 2.0 * std::cos(omega);
+        double s0 = 0.0;
+        double s1 = 0.0;
+        double s2 = 0.0;
+        for (std::size_t n = 0; n < N; ++n) {
+            // Apply Hann analysis taper to eliminate spectral leakage
+            const double w =
+                0.5 * (1.0 - std::cos((2.0 * std::numbers::pi * static_cast<double>(n)) /
+                                      static_cast<double>(N)));
+            const double x = static_cast<double>(stereoPcm[(startFrame + n) * 2U + 0]) * w;
+            s0 = x + coeff * s1 - s2;
+            s2 = s1;
+            s1 = s0;
+        }
+        const double magSq = s1 * s1 + s2 * s2 - coeff * s1 * s2;
+        if (magSq > bestMagSq) {
+            bestMagSq = magSq;
+            bestFreq = f;
+        }
+    }
+    return bestFreq;
+}
+
+TEST_F(AudioEngineTestFixture, WsolaPitchPreservationVarispeedReverseAndFreezeMute) {
+    constexpr std::uint32_t kRate = 48000;
+    constexpr std::size_t kOneSecFrames = 48000;
+
+    // 1. Direct `WsolaTimeStretcher::processBuffer` on pure `440.0 Hz` stereo sine wave (`0.5x` and `2.0x`)
+    std::vector<float> sine440(kOneSecFrames * 2U, 0.0f);
+    for (std::size_t i = 0; i < kOneSecFrames; ++i) {
+        const double t = static_cast<double>(i) / static_cast<double>(kRate);
+        const auto s = static_cast<float>(0.65 * std::sin(2.0 * std::numbers::pi * 440.0 * t));
+        sine440[i * 2U + 0] = s;
+        sine440[i * 2U + 1] = s * 0.5f; // Asymmetric L/R amplitude to verify stereo phase lock!
+    }
+
+    const auto halfWsola =
+        WsolaTimeStretcher::processBuffer(sine440.data(), kOneSecFrames, kRate, 0.5, /*preservePitch=*/true);
+    const auto halfVari =
+        WsolaTimeStretcher::processBuffer(sine440.data(), kOneSecFrames, kRate, 0.5, /*preservePitch=*/false);
+    const auto dblWsola =
+        WsolaTimeStretcher::processBuffer(sine440.data(), kOneSecFrames, kRate, 2.0, /*preservePitch=*/true);
+    const auto dblVari =
+        WsolaTimeStretcher::processBuffer(sine440.data(), kOneSecFrames, kRate, 2.0, /*preservePitch=*/false);
+
+    ASSERT_EQ(halfWsola.size() / 2U, 96000u);
+    ASSERT_EQ(halfVari.size() / 2U, 96000u);
+    ASSERT_EQ(dblWsola.size() / 2U, 24000u);
+    ASSERT_EQ(dblVari.size() / 2U, 24000u);
+
+    const double fHalfPitchOn = measureDominantFrequencyHz(halfWsola, kRate, 8000, 16384);
+    const double fHalfPitchOff = measureDominantFrequencyHz(halfVari, kRate, 8000, 16384);
+    const double fDblPitchOn = measureDominantFrequencyHz(dblWsola, kRate, 2000, 16384);
+    const double fDblPitchOff = measureDominantFrequencyHz(dblVari, kRate, 2000, 16384);
+
+    std::cout << "[WSOLA Pitch Benchmark @ 440.0 Hz input]\n"
+              << "  0.5x preservePitch=true  -> " << fHalfPitchOn << " Hz\n"
+              << "  0.5x preservePitch=false -> " << fHalfPitchOff << " Hz\n"
+              << "  2.0x preservePitch=true  -> " << fDblPitchOn << " Hz\n"
+              << "  2.0x preservePitch=false -> " << fDblPitchOff << " Hz\n";
+
+    EXPECT_NEAR(fHalfPitchOn, 440.0, 20.0);
+    EXPECT_NEAR(fHalfPitchOff, 220.0, 15.0);
+    EXPECT_NEAR(fDblPitchOn, 440.0, 20.0);
+    EXPECT_NEAR(fDblPitchOff, 880.0, 20.0);
+
+    // Verify stereo L/R 2:1 ratio stays locked after WSOLA!
+    EXPECT_NEAR(std::abs(halfWsola[20000 * 2 + 0]), std::abs(halfWsola[20000 * 2 + 1]) * 2.0f, 0.02f);
+
+    // 2. End-to-end `MultiTrackMixer` chunked (`1024`-sample chunks) pitch-preserved 0.5x/2.0x,
+    //    Reverse audio order, Freeze-Frame silence, and >8x extreme-speed mute!
+    const auto sineWavPath = tempDir_ / "tone_440.wav";
+    ASSERT_TRUE(writeSyntheticAudioFixture(sineWavPath, kRate, 48000, 0.60, 0.60, 440.0));
+
+    // Create a 2-half WAV: `[0..0.5s)` = 0.20 DC, `[0.5s..1.0s)` = 0.80 DC? Let's write a 2-tone WAV or
+    // reuse `MultiTrackMixer` on a stitched or 2-region WAV! Let's write a 1.0s WAV with rising ramp `0.05 -> 0.85`!
+    const auto rampWavPath = tempDir_ / "rising_ramp.wav";
+    {
+        // Build rising-amplitude 440 Hz WAV (`t=0 -> amp 0.05`, `t=1.0s -> amp 0.85`)
+        const std::u8string u8 = rampWavPath.u8string();
+        const std::string url(u8.begin(), u8.end());
+        AVFormatContext* rawOut = nullptr;
+        ASSERT_GE(avformat_alloc_output_context2(&rawOut, nullptr, "wav", url.c_str()), 0);
+        struct DelOut {
+            void operator()(AVFormatContext* c) const noexcept {
+                if (c) {
+                    if (c->pb) avio_closep(&c->pb);
+                    avformat_free_context(c);
+                }
+            }
+        };
+        std::unique_ptr<AVFormatContext, DelOut> outCtx(rawOut);
+        const AVCodec* pcm = avcodec_find_encoder(AV_CODEC_ID_PCM_S16LE);
+        AVStream* st = avformat_new_stream(outCtx.get(), nullptr);
+        AVCodecContext* rawEnc = avcodec_alloc_context3(pcm);
+        struct DelEnc {
+            void operator()(AVCodecContext* c) const noexcept {
+                if (c) avcodec_free_context(&c);
+            }
+        };
+        std::unique_ptr<AVCodecContext, DelEnc> enc(rawEnc);
+        av_channel_layout_default(&enc->ch_layout, 2);
+        enc->sample_rate = kRate;
+        enc->sample_fmt = AV_SAMPLE_FMT_S16;
+        enc->time_base = AVRational{1, static_cast<int>(kRate)};
+        ASSERT_EQ(avcodec_open2(enc.get(), pcm, nullptr), 0);
+        ASSERT_GE(avcodec_parameters_from_context(st->codecpar, enc.get()), 0);
+        ASSERT_GE(avio_open(&outCtx->pb, url.c_str(), AVIO_FLAG_WRITE), 0);
+        ASSERT_GE(avformat_write_header(outCtx.get(), nullptr), 0);
+
+        AVFrame* rf = av_frame_alloc();
+        AVPacket* rp = av_packet_alloc();
+        rf->format = AV_SAMPLE_FMT_S16;
+        av_channel_layout_default(&rf->ch_layout, 2);
+        rf->sample_rate = kRate;
+        rf->nb_samples = 48000;
+        ASSERT_EQ(av_frame_get_buffer(rf, 0), 0);
+        auto* s16 = reinterpret_cast<std::int16_t*>(rf->data[0]);
+        for (int i = 0; i < 48000; ++i) {
+            const double env = 0.05 + 0.80 * (static_cast<double>(i) / 48000.0);
+            const double v =
+                env * std::sin(2.0 * std::numbers::pi * 440.0 * (static_cast<double>(i) / kRate));
+            const auto code = static_cast<std::int16_t>(std::lround(v * 32767.0));
+            s16[i * 2 + 0] = code;
+            s16[i * 2 + 1] = code;
+        }
+        rf->pts = 0;
+        ASSERT_EQ(avcodec_send_frame(enc.get(), rf), 0);
+        (void)avcodec_send_frame(enc.get(), nullptr);
+        while (avcodec_receive_packet(enc.get(), rp) == 0) {
+            rp->stream_index = st->index;
+            (void)av_interleaved_write_frame(outCtx.get(), rp);
+        }
+        (void)av_write_trailer(outCtx.get());
+        av_frame_free(&rf);
+        av_packet_free(&rp);
+    }
+
+    core::Project proj;
+    core::MediaAsset toneAsset;
+    toneAsset.id = core::AssetId{"tone_440"};
+    toneAsset.filePath = sineWavPath;
+    toneAsset.kind = core::MediaKind::Audio;
+    toneAsset.duration = core::RationalTime{1, core::Rational{1, 1}};
+    toneAsset.audio = core::AudioStreamInfo{kRate, 2, "pcm_s16le"};
+    proj.assets.emplace(toneAsset.id, toneAsset);
+
+    core::MediaAsset rampAsset = toneAsset;
+    rampAsset.id = core::AssetId{"ramp"};
+    rampAsset.filePath = rampWavPath;
+    proj.assets.emplace(rampAsset.id, rampAsset);
+
+    core::Sequence seq;
+    seq.id = core::SequenceId{"seq_wsola_mix"};
+    seq.sampleRate = kRate;
+    core::Track a1;
+    a1.id = core::TrackId{"a1"};
+    a1.type = core::TrackType::Audio;
+
+    // Clip 1 [0..0.5s): 2.0x pitch-preserved 440 Hz tone
+    core::Clip cFast;
+    cFast.id = core::ClipId{"c_fast"};
+    cFast.source = core::MediaClipSource{toneAsset.id};
+    cFast.timelineStart = core::RationalTime{0, core::kRate30};
+    cFast.duration = core::RationalTime{15, core::kRate30}; // 0.5s
+    cFast.timeRemap.rate = 2.0;
+    cFast.timeRemap.preservePitch = true;
+    cFast.audioSettings.pan.setStaticValue(-1.0f);
+    a1.clips.push_back(cFast);
+
+    // Clip 2 [0.5s..1.5s): Reversed rising ramp -> becomes a FALLING ramp (`~0.85` at start -> `~0.05` at end)!
+    core::Clip cRev;
+    cRev.id = core::ClipId{"c_rev"};
+    cRev.source = core::MediaClipSource{rampAsset.id};
+    cRev.timelineStart = core::RationalTime{15, core::kRate30};
+    cRev.duration = core::RationalTime{30, core::kRate30}; // 1.0s
+    cRev.timeRemap.rate = 1.0;
+    cRev.timeRemap.reverse = true;
+    cRev.audioSettings.pan.setStaticValue(-1.0f);
+    a1.clips.push_back(cRev);
+
+    // Clip 3 [1.5s..2.0s): Freeze-Frame hold -> MUST be silent!
+    core::Clip cFreeze;
+    cFreeze.id = core::ClipId{"c_freeze"};
+    cFreeze.source = core::MediaClipSource{toneAsset.id};
+    cFreeze.timelineStart = core::RationalTime{45, core::kRate30};
+    cFreeze.duration = core::RationalTime{15, core::kRate30};
+    cFreeze.timeRemap.mode = core::TimeRemapMode::FreezeFrame;
+    cFreeze.timeRemap.freezeFrame = true;
+    cFreeze.timeRemap.rate = 0.0;
+    a1.clips.push_back(cFreeze);
+
+    // Clip 4 [2.0s..2.5s): Extreme `20.0x` speed -> MUST be cleanly muted (`> 8.0x`)!
+    core::Clip cExtreme = cFast;
+    cExtreme.id = core::ClipId{"c_extreme"};
+    cExtreme.timelineStart = core::RationalTime{60, core::kRate30};
+    cExtreme.duration = core::RationalTime{15, core::kRate30};
+    cExtreme.timeRemap.rate = 20.0;
+    a1.clips.push_back(cExtreme);
+
+    seq.tracks.push_back(a1);
+    proj.activeSequenceId = seq.id;
+    proj.sequences.emplace(seq.id, seq);
+
+    const auto snap = core::SequenceSnapshot::create(proj, seq.id, 1);
+    ASSERT_TRUE(snap.hasValue());
+
+    // Pull in 1024-sample chunks (mimicking `AudioPrefetchWorker`) across all 2.5s (120,000 samples)!
+    MultiTrackMixer mixer;
+    std::vector<float> fullMix(120000 * 2U, 0.0f);
+    for (std::size_t off = 0; off < 120000; off += 1024) {
+        const std::size_t chunk = std::min<std::size_t>(1024, 120000 - off);
+        mixer.mixRange(*snap.value(),
+                       static_cast<std::int64_t>(off),
+                       chunk,
+                       kRate,
+                       fullMix.data() + off * 2U);
+    }
+
+    for (const float s : fullMix) {
+        ASSERT_TRUE(std::isfinite(s));
+    }
+
+    // Verify 2.0x chunked mixer output `[2000..18384)` still peaks near `440 Hz`!
+    const double mixedFastFreq = measureDominantFrequencyHz(fullMix, kRate, 2000, 16384);
+    EXPECT_NEAR(mixedFastFreq, 440.0, 20.0);
+
+    // Verify reversed rising ramp `[24000..72000)` now starts loud (`> 0.45` RMS) and ends quiet (`< 0.15` RMS)!
+    auto rmsWindow = [&](std::size_t startF, std::size_t lenF) {
+        double sumSq = 0.0;
+        for (std::size_t i = 0; i < lenF; ++i) {
+            const double v = fullMix[(startF + i) * 2U + 0];
+            sumSq += v * v;
+        }
+        return std::sqrt(sumSq / static_cast<double>(lenF));
+    };
+    const double revEarlyRms = rmsWindow(26000, 6000); // Near start of reversed clip (was loud end of ramp!)
+    const double revLateRms = rmsWindow(64000, 6000);  // Near end of reversed clip (was quiet start of ramp!)
+    EXPECT_GT(revEarlyRms, 0.45);
+    EXPECT_LT(revLateRms, 0.15);
+
+    // Verify Freeze-Frame `[72000..96000)` and `20x` extreme speed `[96000..120000)` are completely silent!
+    EXPECT_DOUBLE_EQ(rmsWindow(73000, 20000), 0.0);
+    EXPECT_DOUBLE_EQ(rmsWindow(97000, 20000), 0.0);
+}
+
+bool writeImpulseMarkerAudioFixture(const std::filesystem::path& filePath,
+                                    int sampleRate,
+                                    int totalSamples,
+                                    const std::vector<double>& impulseTimesSec) {
+    std::error_code ec;
+    if (const auto p = filePath.parent_path(); !p.empty()) {
+        std::filesystem::create_directories(p, ec);
+    }
+    const std::u8string u8 = filePath.u8string();
+    const std::string url(u8.begin(), u8.end());
+
+    AVFormatContext* rawOut = nullptr;
+    if (avformat_alloc_output_context2(&rawOut, nullptr, "wav", url.c_str()) < 0 ||
+        rawOut == nullptr) {
+        return false;
+    }
+    struct OutDel {
+        void operator()(AVFormatContext* c) const noexcept {
+            if (c != nullptr) {
+                if (c->pb != nullptr) avio_closep(&c->pb);
+                avformat_free_context(c);
+            }
+        }
+    };
+    std::unique_ptr<AVFormatContext, OutDel> outCtx(rawOut);
+
+    const AVCodec* codec = avcodec_find_encoder(AV_CODEC_ID_PCM_S16LE);
+    AVStream* st = avformat_new_stream(outCtx.get(), nullptr);
+    AVCodecContext* rawEnc = (codec != nullptr) ? avcodec_alloc_context3(codec) : nullptr;
+    struct EncDel {
+        void operator()(AVCodecContext* c) const noexcept {
+            if (c != nullptr) avcodec_free_context(&c);
+        }
+    };
+    std::unique_ptr<AVCodecContext, EncDel> enc(rawEnc);
+    if (codec == nullptr || st == nullptr || !enc) {
+        return false;
+    }
+
+    av_channel_layout_default(&enc->ch_layout, 2);
+    enc->sample_rate = sampleRate;
+    enc->sample_fmt = AV_SAMPLE_FMT_S16;
+    enc->time_base = AVRational{1, sampleRate};
+
+    if (avcodec_open2(enc.get(), codec, nullptr) < 0 ||
+        avcodec_parameters_from_context(st->codecpar, enc.get()) < 0 ||
+        avio_open(&outCtx->pb, url.c_str(), AVIO_FLAG_WRITE) < 0 ||
+        avformat_write_header(outCtx.get(), nullptr) < 0) {
+        return false;
+    }
+    st->time_base = enc->time_base;
+
+    AVFrame* rawFrame = av_frame_alloc();
+    AVPacket* rawPkt = av_packet_alloc();
+    struct FDel {
+        void operator()(AVFrame* f) const noexcept {
+            if (f != nullptr) av_frame_free(&f);
+        }
+    };
+    struct PDel {
+        void operator()(AVPacket* p) const noexcept {
+            if (p != nullptr) av_packet_free(&p);
+        }
+    };
+    std::unique_ptr<AVFrame, FDel> frame(rawFrame);
+    std::unique_ptr<AVPacket, PDel> pkt(rawPkt);
+
+    constexpr int kChunk = 1024;
+    frame->format = AV_SAMPLE_FMT_S16;
+    av_channel_layout_default(&frame->ch_layout, 2);
+    frame->sample_rate = sampleRate;
+    frame->nb_samples = kChunk;
+    if (av_frame_get_buffer(frame.get(), 0) < 0) {
+        return false;
+    }
+
+    auto drain = [&]() {
+        while (avcodec_receive_packet(enc.get(), pkt.get()) == 0) {
+            pkt->stream_index = st->index;
+            av_interleaved_write_frame(outCtx.get(), pkt.get());
+            av_packet_unref(pkt.get());
+        }
+    };
+
+    int written = 0;
+    while (written < totalSamples) {
+        const int n = std::min(kChunk, totalSamples - written);
+        av_frame_make_writable(frame.get());
+        frame->nb_samples = n;
+        frame->pts = written;
+        auto* dst = reinterpret_cast<std::int16_t*>(frame->data[0]);
+        for (int i = 0; i < n; ++i) {
+            const double t = static_cast<double>(written + i) / static_cast<double>(sampleRate);
+            double val = 0.0;
+            constexpr double kHalfWidthSec = 0.002; // +/- 2 ms sharp Hann-windowed 1500 Hz burst
+            for (const double markSec : impulseTimesSec) {
+                const double dt = t - markSec;
+                if (std::abs(dt) <= kHalfWidthSec) {
+                    const double u = (dt + kHalfWidthSec) / (2.0 * kHalfWidthSec);
+                    const double hann = 0.5 * (1.0 - std::cos(2.0 * std::numbers::pi * u));
+                    val += 0.92 * hann * std::cos(2.0 * std::numbers::pi * 1500.0 * dt);
+                }
+            }
+            val = std::clamp(val, -0.98, 0.98);
+            const auto s16 = static_cast<std::int16_t>(std::lround(val * 32767.0));
+            dst[2 * i + 0] = s16;
+            dst[2 * i + 1] = s16;
+        }
+        avcodec_send_frame(enc.get(), frame.get());
+        drain();
+        written += n;
+    }
+    avcodec_send_frame(enc.get(), nullptr);
+    drain();
+    return av_write_trailer(outCtx.get()) >= 0;
+}
+
+TEST_F(AudioEngineTestFixture,
+       SpeedRampVarispeedAndPitchPreservedWsolaMaintainAvImpulseSyncAndSmoothDeclickMute) {
+    constexpr std::uint32_t kRate = 48000;
+    // 2.40s source clip (72 frames @ 30 fps = 115,200 samples) with sharp impulses at 0.40s, 1.20s, 2.00s
+    const std::vector<double> kSourceMarkersSec = {0.40, 1.20, 2.00};
+    const std::filesystem::path impulseWav = tempDir_ / "speed_ramp_impulses.wav";
+    ASSERT_TRUE(writeImpulseMarkerAudioFixture(impulseWav, kRate, 144000, kSourceMarkersSec));
+
+    auto runRampImpulseSyncCheck = [&](bool preservePitch, double maxAllowedDeltaMs) {
+        core::Project proj;
+        core::MediaAsset asset;
+        asset.id = core::AssetId{"asset_impulses"};
+        asset.filePath = impulseWav;
+        asset.kind = core::MediaKind::Audio;
+        asset.duration = core::RationalTime{3, core::Rational{1, 1}};
+        asset.audio = core::AudioStreamInfo{kRate, 2, "pcm_s16le"};
+        proj.assets.emplace(asset.id, asset);
+
+        core::Sequence seq;
+        seq.id = core::SequenceId{"seq_ramp_sync"};
+        seq.frameRate = core::kRate30;
+        seq.sampleRate = kRate;
+
+        core::Track a1;
+        a1.id = core::TrackId{"a1"};
+        a1.type = core::TrackType::Audio;
+
+        core::Clip clip;
+        clip.id = core::ClipId{"c_ramp"};
+        clip.source = core::MediaClipSource{asset.id};
+        clip.timelineStart = core::RationalTime{0, core::kRate30};
+        const core::RationalTime sourceSpan{72, core::kRate30}; // 2.40s
+        clip.timeRemap.mode = core::TimeRemapMode::SpeedRampCurve;
+        clip.timeRemap.preservePitch = preservePitch;
+        clip.timeRemap.constantSourceSpan = sourceSpan;
+        clip.timeRemap.speedCurve =
+            core::SpeedRampPresetCatalog::buildSpeedCurve("ease_in_out").value();
+        clip.duration = clip.timeRemap.computeSynchronizedTimelineDuration(sourceSpan, core::kRate30);
+        clip.audioSettings.pan.setStaticValue(-1.0f); // Unity 1.0x gain on Left channel
+        a1.clips.push_back(clip);
+
+        seq.tracks.push_back(a1);
+        proj.activeSequenceId = seq.id;
+        proj.sequences.emplace(seq.id, seq);
+
+        const auto snap = core::SequenceSnapshot::create(proj, seq.id, 1);
+        ASSERT_TRUE(snap.hasValue());
+
+        const auto totalOutFrames = static_cast<std::size_t>(std::llround(
+            clip.duration.toSecondsDouble() * static_cast<double>(kRate))) + 4096U;
+        std::vector<float> mix(totalOutFrames * 2U, 0.0f);
+
+        MultiTrackMixer mixer;
+        for (std::size_t off = 0; off < totalOutFrames; off += 512) {
+            const std::size_t chunk = std::min<std::size_t>(512, totalOutFrames - off);
+            mixer.mixRange(*snap.value(),
+                           static_cast<std::int64_t>(off),
+                           chunk,
+                           kRate,
+                           mix.data() + off * 2U);
+        }
+
+        for (const float v : mix) {
+            ASSERT_TRUE(std::isfinite(v));
+        }
+
+        double maxDeltaMs = 0.0;
+        for (const double srcMarkSec : kSourceMarkersSec) {
+            const core::RationalTime srcTime{
+                static_cast<std::int64_t>(std::llround(srcMarkSec * static_cast<double>(kRate))),
+                core::Rational{static_cast<std::int64_t>(kRate), 1}};
+            const double expectedTimelineSec =
+                clip.mapSourceTimeToClipTime(srcTime).toSecondsDouble();
+
+            // Search +/- 160 ms around expected timeline timestamp for peak impulse energy
+            const auto centerIdx = static_cast<std::int64_t>(
+                std::llround(expectedTimelineSec * static_cast<double>(kRate)));
+            const std::int64_t halfWin = static_cast<std::int64_t>(0.16 * kRate);
+            const std::size_t lo =
+                static_cast<std::size_t>(std::max<std::int64_t>(0, centerIdx - halfWin));
+            const std::size_t hi = std::min<std::size_t>(
+                totalOutFrames, static_cast<std::size_t>(centerIdx + halfWin));
+
+            float peakAbs = 0.0f;
+            std::size_t bestIdx = lo;
+            for (std::size_t f = lo; f < hi; ++f) {
+                const float a = std::abs(mix[f * 2U]);
+                if (a > peakAbs) {
+                    peakAbs = a;
+                    bestIdx = f;
+                }
+            }
+
+            EXPECT_GT(peakAbs, 0.35f)
+                << "Impulse marker missing at src=" << srcMarkSec
+                << "s (preservePitch=" << preservePitch << ")";
+            const double measuredSec =
+                static_cast<double>(bestIdx) / static_cast<double>(kRate);
+            const double deltaMs = std::abs(measuredSec - expectedTimelineSec) * 1000.0;
+            maxDeltaMs = std::max(maxDeltaMs, deltaMs);
+
+            std::cout << "[SpeedRamp Audio Sync] mode="
+                      << (preservePitch ? "WSOLA(preservePitch)" : "Varispeed(CatmullRom)")
+                      << " | src=" << srcMarkSec << "s -> expected=" << expectedTimelineSec
+                      << "s, measured=" << measuredSec << "s | deltaMs=" << deltaMs << " ms\n";
+
+            EXPECT_LE(deltaMs, maxAllowedDeltaMs)
+                << "A/V sync delta exceeded budget at src=" << srcMarkSec << "s";
+        }
+        std::cout << "[SpeedRamp Audio Sync Summary] mode="
+                  << (preservePitch ? "WSOLA(preservePitch)" : "Varispeed(CatmullRom)")
+                  << " | worstDeltaMs=" << maxDeltaMs << " ms (limit=" << maxAllowedDeltaMs
+                  << " ms)\n";
+    };
+
+    runRampImpulseSyncCheck(/*preservePitch=*/false, /*maxAllowedDeltaMs=*/15.0);
+    runRampImpulseSyncCheck(/*preservePitch=*/true, /*maxAllowedDeltaMs=*/40.0);
+
+    // Verify smooth `1.5 ms` de-click mute ramp when speed spikes above `8.0x` (using `0.75` DC signal
+    // so any hard mute step discontinuity would jump by `0.75` in 1 sample, whereas our 1.5ms ramp
+    // bounds every sample-to-sample step to `< 0.03`!)
+    const std::filesystem::path dcWav = tempDir_ / "dc_075_spike.wav";
+    ASSERT_TRUE(writeSyntheticAudioFixture(dcWav, kRate, 192000, 0.75, 0.75, 0.0));
+
+    core::Project spikeProj;
+    core::MediaAsset dcAsset;
+    dcAsset.id = core::AssetId{"dc_spike"};
+    dcAsset.filePath = dcWav;
+    dcAsset.kind = core::MediaKind::Audio;
+    dcAsset.duration = core::RationalTime{4, core::Rational{1, 1}};
+    dcAsset.audio = core::AudioStreamInfo{kRate, 2, "pcm_s16le"};
+    spikeProj.assets.emplace(dcAsset.id, dcAsset);
+
+    core::Sequence spikeSeq;
+    spikeSeq.id = core::SequenceId{"seq_spike"};
+    spikeSeq.frameRate = core::kRate30;
+    spikeSeq.sampleRate = kRate;
+
+    core::Track spikeTrack;
+    spikeTrack.id = core::TrackId{"a1"};
+    spikeTrack.type = core::TrackType::Audio;
+
+    core::Clip spikeClip;
+    spikeClip.id = core::ClipId{"c_spike"};
+    spikeClip.source = core::MediaClipSource{dcAsset.id};
+    spikeClip.timelineStart = core::RationalTime{0, core::kRate30};
+    const core::RationalTime spikeSpan{120, core::kRate30}; // 4.0s
+    const core::Rational microRate{1000000, 1};
+    spikeClip.timeRemap.mode = core::TimeRemapMode::SpeedRampCurve;
+    spikeClip.timeRemap.preservePitch = false;
+    spikeClip.timeRemap.constantSourceSpan = spikeSpan;
+    spikeClip.timeRemap.speedCurve.setKeyframes({
+        core::Keyframe<double>{core::RationalTime{0, microRate}, 1.5, core::InterpolationMode::Bezier, core::TangentMode::Smooth},
+        core::Keyframe<double>{core::RationalTime{500000, microRate}, 9.6, core::InterpolationMode::Bezier, core::TangentMode::Smooth},
+        core::Keyframe<double>{core::RationalTime{1000000, microRate}, 1.5, core::InterpolationMode::Bezier, core::TangentMode::Smooth},
+    });
+    spikeClip.timeRemap.speedCurve.recomputeSmoothTangents();
+    spikeClip.duration =
+        spikeClip.timeRemap.computeSynchronizedTimelineDuration(spikeSpan, core::kRate30);
+    spikeClip.audioSettings.pan.setStaticValue(-1.0f); // Unity 1.0x gain on Left channel
+    spikeTrack.clips.push_back(spikeClip);
+    spikeSeq.tracks.push_back(spikeTrack);
+    spikeProj.activeSequenceId = spikeSeq.id;
+    spikeProj.sequences.emplace(spikeSeq.id, spikeSeq);
+
+    const auto spikeSnap = core::SequenceSnapshot::create(spikeProj, spikeSeq.id, 1);
+    ASSERT_TRUE(spikeSnap.hasValue());
+
+    const auto spikeFrames = static_cast<std::size_t>(
+        std::llround(spikeClip.duration.toSecondsDouble() * static_cast<double>(kRate)));
+    MultiTrackMixer spikeMixer;
+    const std::vector<float> spikeMix =
+        spikeMixer.renderRangeToFloat(*spikeSnap.value(), 0, spikeFrames, kRate);
+
+    // Midpoint `u = 0.5` (`9.6x > 8.0x`) is cleanly muted, while ends (`1.5x`) carry `~0.75` DC,
+    // and NO interior sample-to-sample step exceeds `0.04`!
+    EXPECT_NEAR(spikeMix[(spikeFrames / 2U) * 2U], 0.0f, 1e-4f);
+    EXPECT_NEAR(spikeMix[2000 * 2U], 0.75f, 0.05f);
+    float maxInteriorStep = 0.0f;
+    for (std::size_t f = 500; f + 500 < spikeFrames; ++f) {
+        ASSERT_TRUE(std::isfinite(spikeMix[f * 2U]));
+        const float step = std::abs(spikeMix[f * 2U] - spikeMix[(f - 1U) * 2U]);
+        maxInteriorStep = std::max(maxInteriorStep, step);
+    }
+    EXPECT_LT(maxInteriorStep, 0.05f) << "Detected click discontinuity on >8.0x mute transition!";
 }
 
 } // namespace

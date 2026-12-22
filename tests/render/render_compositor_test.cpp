@@ -713,5 +713,127 @@ TEST_F(HeadlessRhiTestFixture, RenderGraphCompilerEvaluatesAnimatedKeyframesAcro
     EXPECT_NEAR(f30.pixelAt(150, 100)[2], 0, 3);
 }
 
+TEST_F(HeadlessRhiTestFixture, R8AlphaMatteCompositingFeatherExpandInvertAndDisabledBypass) {
+    TexturePool pool(rhiCtx_->rhi(), 64ULL * 1024ULL * 1024ULL);
+    Compositor compositor(*rhiCtx_, pool);
+
+    const core::ColorSpace cs = core::ColorSpace::bt709Limited();
+    // Foreground: Vivid Green (20, 220, 40); Background: Vivid Blue (30, 50, 225)
+    auto greenFg = makeSolidNv12Frame(128, 128, rgbToYuv8(20, 220, 40, cs), cs);
+
+    // Center-box `R8` matte (`255` inside `[32..96) x [32..96)`, `0` outside)
+    auto matte = std::make_shared<R8MattePlane>();
+    matte->width = 128;
+    matte->height = 128;
+    matte->strideBytes = 128;
+    matte->r8Pixels.assign(128U * 128U, 0U);
+    for (std::uint32_t y = 32; y < 96; ++y) {
+        for (std::uint32_t x = 32; x < 96; ++x) {
+            matte->r8Pixels[y * 128U + x] = 255U;
+        }
+    }
+
+    auto renderWithMatte = [&](bool attachMatte, MatteRenderParams mp) {
+        RenderFrameDescriptor desc;
+        desc.targetWidth = 128;
+        desc.targetHeight = 128;
+
+        LayerRenderItem bg;
+        bg.solidColor = core::ColorRGBA{30.0f / 255.0f, 50.0f / 255.0f, 225.0f / 255.0f, 1.0f};
+        bg.fitMode = SpatialFitMode::Stretch;
+        desc.layers.push_back(bg);
+
+        LayerRenderItem fg;
+        fg.videoFrame = greenFg;
+        if (attachMatte) {
+            fg.alphaMatte = matte;
+            fg.matteParams = mp;
+        }
+        desc.layers.push_back(fg);
+
+        return compositor.renderToRgba8(desc).value();
+    };
+
+    // 1. Sharp matte (`feather = 0, edgeExpand = 0, invert = false`):
+    //    Center `(64, 64)` = Green, Corner `(10, 10)` = Blue!
+    const auto sharpOut = renderWithMatte(true, MatteRenderParams{0.0f, 0.0f, false});
+    EXPECT_GT(sharpOut.pixelAt(64, 64)[1], 205);
+    EXPECT_LT(sharpOut.pixelAt(64, 64)[2], 55);
+    EXPECT_GT(sharpOut.pixelAt(10, 10)[2], 210);
+    EXPECT_LT(sharpOut.pixelAt(10, 10)[1], 65);
+
+    // 2. Inverted matte (`invert = true`): Center = Blue, Corner = Green!
+    const auto invOut = renderWithMatte(true, MatteRenderParams{0.0f, 0.0f, true});
+    EXPECT_GT(invOut.pixelAt(64, 64)[2], 210);
+    EXPECT_LT(invOut.pixelAt(64, 64)[1], 65);
+    EXPECT_GT(invOut.pixelAt(10, 10)[1], 205);
+    EXPECT_LT(invOut.pixelAt(10, 10)[2], 55);
+
+    // 3. Soft edge feather (`feather = 0.5f`): edge pixel `(32, 64)` blends Green + Blue smoothly,
+    //    while deep center `(64, 64)` stays pure Green and far corner `(6, 6)` stays pure Blue!
+    const auto featherOut = renderWithMatte(true, MatteRenderParams{0.50f, 0.0f, false});
+    const auto edgePx = featherOut.pixelAt(32, 64);
+    EXPECT_GT(edgePx[1], 75);
+    EXPECT_LT(edgePx[1], 195);
+    EXPECT_GT(edgePx[2], 75);
+    EXPECT_LT(edgePx[2], 195);
+    EXPECT_GT(featherOut.pixelAt(64, 64)[1], 205);
+    EXPECT_GT(featherOut.pixelAt(6, 6)[2], 210);
+
+    // 4. `edgeExpand = +0.85f` expands foreground outward past `x = 30`, whereas `-0.85f` chokes inward!
+    const auto expandedOut = renderWithMatte(true, MatteRenderParams{0.0f, +0.85f, false});
+    const auto chokedOut = renderWithMatte(true, MatteRenderParams{0.0f, -0.85f, false});
+    EXPECT_GT(expandedOut.pixelAt(30, 64)[1], chokedOut.pixelAt(30, 64)[1] + 100);
+    EXPECT_LT(chokedOut.pixelAt(33, 64)[1], expandedOut.pixelAt(33, 64)[1] - 100);
+
+    // 5. Disabled bypass (`attachMatte = false`): entire frame is pure Green foreground!
+    const auto bypassOut = renderWithMatte(false, MatteRenderParams{});
+    EXPECT_GT(bypassOut.pixelAt(10, 10)[1], 205);
+    EXPECT_LT(bypassOut.pixelAt(10, 10)[2], 55);
+}
+
+TEST_F(HeadlessRhiTestFixture, DualUpTrimMonitorCompositePassRendersSideBySideOutAndInPanes) {
+    TexturePool pool(rhiCtx_->rhi(), 64ULL * 1024ULL * 1024ULL);
+    Compositor compositor(*rhiCtx_, pool);
+
+    const core::ColorSpace cs = core::ColorSpace::bt709Limited();
+    auto leftDesc = std::make_shared<RenderFrameDescriptor>();
+    leftDesc->targetWidth = 160;
+    leftDesc->targetHeight = 90;
+    LayerRenderItem outLayer;
+    outLayer.videoFrame = makeSolidNv12Frame(160, 90, rgbToYuv8(225, 30, 35, cs), cs); // Vivid Red OUT
+    leftDesc->layers.push_back(outLayer);
+
+    auto rightDesc = std::make_shared<RenderFrameDescriptor>();
+    rightDesc->targetWidth = 160;
+    rightDesc->targetHeight = 90;
+    LayerRenderItem inLayer;
+    inLayer.videoFrame = makeSolidNv12Frame(160, 90, rgbToYuv8(25, 210, 225, cs), cs); // Vivid Cyan IN
+    rightDesc->layers.push_back(inLayer);
+
+    DualRenderFrameDescriptor dual;
+    dual.targetWidth = 324;
+    dual.targetHeight = 90;
+    dual.leftFrame = leftDesc;
+    dual.rightFrame = rightDesc;
+
+    const auto rb = compositor.renderDualToRgba8(dual);
+    ASSERT_TRUE(rb.hasValue()) << rb.error().message;
+    EXPECT_EQ(rb->width, 324u);
+    EXPECT_EQ(rb->height, 90u);
+
+    // Left pane center `(80, 45)` = Red OUT; Center gutter `(162, 45)` = dark clear; Right pane `(244, 45)` = Cyan IN!
+    const auto leftPx = rb->pixelAt(80, 45);
+    const auto gutterPx = rb->pixelAt(162, 45);
+    const auto rightPx = rb->pixelAt(244, 45);
+    EXPECT_GT(leftPx[0], 205);
+    EXPECT_LT(leftPx[1], 55);
+    EXPECT_LT(gutterPx[0], 25);
+    EXPECT_LT(gutterPx[2], 25);
+    EXPECT_LT(rightPx[0], 50);
+    EXPECT_GT(rightPx[1], 190);
+    EXPECT_GT(rightPx[2], 205);
+}
+
 } // namespace
 } // namespace cutpro::render

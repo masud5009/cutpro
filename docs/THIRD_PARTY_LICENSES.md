@@ -17,6 +17,11 @@ This document records all third-party libraries, tools, and codec dependencies l
 | **zlib** | `1.3.x` (vcpkg) | **Zlib** | Dynamic (`zlib1.dll`) | `vcpkg` (`ffmpeg[zlib]`) | Lossless stream compression (PNG images, compressed MP4/MOV metadata atoms). |
 | **nlohmann/json** (`nlohmann-json`) | `3.12.0` | **MIT** | Header-only | `vcpkg` | Versioned project, template, and autosave JSON serialization in `cutpro_core`. |
 | **miniaudio** (`miniaudio.h`) | `0.11.26` | **MIT-0 / Unlicense** | Header-only (compiled privately inside `cutpro_audio` via `MINIAUDIO_IMPLEMENTATION`) | `vcpkg` | Low-latency WASAPI shared-mode audio output & device enumeration (`cutpro_audio`). Built with `MA_NO_DECODING`/`MA_NO_ENCODING` (codec duties stay in LGPL FFmpeg). |
+| **whisper.cpp** (`whisper-cpp`) | `1.8.6` | **MIT** | Dynamic (`whisper.dll`) | `vcpkg` (`"default-features": false`) | On-device multilingual speech-to-text & word-level timestamp alignment for Auto Captions (`cutpro_ai`). Loaded ephemerally per job via `EphemeralModelManager` and freed immediately on completion/cancel (`0 MB` idle RAM). |
+| **GGML** (`ggml`) | `1.2.0` | **MIT** | Dynamic (`ggml.dll`, `ggml-base.dll`, `ggml-cpu.dll`) | `vcpkg` (dependency of `whisper-cpp`) | Quantized tensor runtime (`Q5_1` / `Q8_0` / `F16`) backing `whisper.cpp` on CPU without Vulkan/CUDA/GPL dependencies. |
+| **Whisper GGML Model Weights** (`ggml-tiny-q5_1.bin`, `ggml-base-q5_1.bin`, `ggml-small-q5_1.bin`) | OpenAI Whisper v1–v3 quantized GGML | **MIT** | User-local data files (`%LOCALAPPDATA%/CutPro/models/whisper/`) — *not embedded in binary* | User-supplied / on-demand download | Multilingual speech recognition weights (derived from MIT-licensed OpenAI Whisper checkpoints converted to GGML format). |
+| **ONNX Runtime (DirectML + CPU)** (`Microsoft.ML.OnnxRuntime.DirectML`) | `1.24.4` | **MIT** | Dynamic (`onnxruntime.dll`, `onnxruntime_providers_shared.dll`) | Official Microsoft NuGet prebuilt (`cmake/OnnxRuntimeDirectML.cmake`, SHA256-pinned) | On-device AI Background Removal (`cutpro_ai`) with `DmlExecutionProvider` GPU acceleration and automatic `CPUExecutionProvider` fallback. Destroyed ephemerally after each job (`0 MB` idle RAM). |
+| **Microsoft DirectML** (`Microsoft.AI.DirectML`) | `1.15.4` | **MIT** | Dynamic (`DirectML.dll`) | Official Microsoft NuGet prebuilt (`cmake/OnnxRuntimeDirectML.cmake`, SHA256-pinned) | Hardware-accelerated DirectX 12 ML operator runtime across AMD Radeon, Intel UHD / Iris Xe / Arc, and NVIDIA GPUs on Windows. |
 | **GoogleTest** (`gtest`) | `1.18.0` | **BSD-3-Clause** | Linked into test binaries only *(not shipped in end-user installer)* | `vcpkg` | Automated unit & integration testing (`ctest`). |
 
 ---
@@ -27,9 +32,21 @@ This document records all third-party libraries, tools, and codec dependencies l
 | :--- | :--- | :--- | :--- | :--- |
 | **`dav1d`** (`ffmpeg[dav1d]`) | Step 1.8 *(if needed)* | **BSD-2-Clause** | Deferred | High-speed software AV1 decoding fallback (deferred from Step 1.1 to keep initial `vcpkg` build free of Meson build overhead). |
 | **`libopenh264`** (`ffmpeg[openh264]`) | Step 1.8 *(optional fallback)* | **BSD-2-Clause** *(source code license)* | Deferred | Software H.264 fallback if OS `Media Foundation` (`h264_mf`) or HW encoders (`QSV`/`AMF`) are unavailable. **See Patent Notice below.** |
-| **`whisper.cpp`** + GGML weights | Step 3.1 | **MIT** | Deferred to Phase 3 | On-device Auto Captions (`cutpro_ai`). |
-| **`ONNX Runtime`** (CPU + DirectML) | Step 3.2 | **MIT** | Deferred to Phase 3 | On-device AI Background Removal & Motion Tracking (`cutpro_ai`). Only MIT/Apache-2.0/BSD model weights permitted. |
 | **`RNNoise`** | Step 4.7 | **BSD-3-Clause** | Deferred to Phase 4 | Real-time neural audio noise reduction (`cutpro_audio`). Must be verified and moved to Section 1 when added. |
+
+---
+
+## 2b. AI Video Matting Model Weights License Policy (Step 3.2)
+
+CutPro strictly permits **commercial-friendly Apache-2.0 / MIT / BSD** ONNX matting models (placed by the user in `%LOCALAPPDATA%/CutPro/models/matting/`):
+
+- **Permitted Models**:
+  - **`MODNet`** (`modnet_photographic_portrait_matting.onnx`) — **Apache-2.0**
+  - **`MediaPipe Selfie Segmentation`** (`selfie_segmentation.onnx`) — **Apache-2.0**
+  - **`U2-NetP`** (`u2netp.onnx`) — **Apache-2.0**
+- **Strictly Excluded / Prohibited Models**:
+  - ❌ **`RobustVideoMatting (RVM)`** — **GPL-3.0** *(copyleft incompatible with CutPro's zero-GPL rule; never bundle, download, or use in CutPro)*
+  - ❌ **`RMBG-1.4` (BRIA AI)** — **Non-Commercial Creative Commons / Custom License** *(prohibited for commercial software distribution)*
 
 ---
 

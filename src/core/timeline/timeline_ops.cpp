@@ -62,6 +62,17 @@ void sortTrackClips(Track& track) {
     }
 }
 
+[[nodiscard]] ClipId generateUniqueFreezeClipId(const Sequence& seq,
+                                                const ClipId& baseId,
+                                                const std::unordered_set<ClipId>& reserved) {
+    for (std::uint32_t counter = 1;; ++counter) {
+        const ClipId candidate{baseId.value() + "_freeze_" + std::to_string(counter)};
+        if (!clipIdExistsInSequence(seq, candidate) && !reserved.contains(candidate)) {
+            return candidate;
+        }
+    }
+}
+
 [[nodiscard]] LinkGroupId generateUniqueLinkGroupId(const Sequence& seq,
                                                     const LinkGroupId& baseGroup) {
     for (std::uint32_t counter = 1;; ++counter) {
@@ -160,6 +171,10 @@ void shiftAnimatableHeadByDelta(AnimatableProperty<T>& prop, const RationalTime&
 void applyTransformLeftCut(Transform2D& tr, const RationalTime& cutTime) {
     trimAnimatableLeftPart(tr.position, cutTime);
     trimAnimatableLeftPart(tr.scale, cutTime);
+    trimAnimatableLeftPart(tr.positionX, cutTime);
+    trimAnimatableLeftPart(tr.positionY, cutTime);
+    trimAnimatableLeftPart(tr.scaleX, cutTime);
+    trimAnimatableLeftPart(tr.scaleY, cutTime);
     trimAnimatableLeftPart(tr.rotationDegrees, cutTime);
     trimAnimatableLeftPart(tr.anchor, cutTime);
     trimAnimatableLeftPart(tr.crop.left, cutTime);
@@ -171,6 +186,10 @@ void applyTransformLeftCut(Transform2D& tr, const RationalTime& cutTime) {
 void applyTransformHeadShift(Transform2D& tr, const RationalTime& headDelta) {
     shiftAnimatableHeadByDelta(tr.position, headDelta);
     shiftAnimatableHeadByDelta(tr.scale, headDelta);
+    shiftAnimatableHeadByDelta(tr.positionX, headDelta);
+    shiftAnimatableHeadByDelta(tr.positionY, headDelta);
+    shiftAnimatableHeadByDelta(tr.scaleX, headDelta);
+    shiftAnimatableHeadByDelta(tr.scaleY, headDelta);
     shiftAnimatableHeadByDelta(tr.rotationDegrees, headDelta);
     shiftAnimatableHeadByDelta(tr.anchor, headDelta);
     shiftAnimatableHeadByDelta(tr.crop.left, headDelta);
@@ -283,24 +302,42 @@ void applyAllClipPropsHeadShift(Clip& clip, const RationalTime& headDelta) {
     right.timelineStart = (original.timelineStart + leftDur).rescaledTo(original.timelineStart.rate());
     right.duration = rightDur;
 
-    if (original.timeRemap.mode == TimeRemapMode::Constant) {
+    if (original.timeRemap.isFreezeFrame()) {
+        // Freeze-frame hold: both split halves hold the exact same frozen source timestamp!
+        left.sourceIn = original.sourceIn;
+        right.sourceIn = original.sourceIn;
+        left.timeRemap.constantSourceSpan.reset();
+        right.timeRemap.constantSourceSpan.reset();
+        if (left.timeRemap.referenceDuration.has_value()) {
+            left.timeRemap.referenceDuration = leftDur;
+        }
+        if (right.timeRemap.referenceDuration.has_value()) {
+            right.timeRemap.referenceDuration = rightDur;
+        }
+    } else if (original.timeRemap.mode == TimeRemapMode::Constant) {
         const double safeRate = std::max(1e-4, original.timeRemap.rate);
         const Rational rateRat = Rational::fromDouble(safeRate, 1000000).valueOr(Rational{1, 1});
         const Rational sourceRate = original.sourceIn.rate();
 
+        const RationalTime leftSourceSpan =
+            leftDur.scaledBy(rateRat, RoundingMode::Nearest).valueOr(RationalTime{0, clipRate});
+        const RationalTime rightSourceSpan =
+            rightDur.scaledBy(rateRat, RoundingMode::Nearest).valueOr(RationalTime{0, clipRate});
+
         if (!original.timeRemap.reverse) {
             // Forward: left starts at original.sourceIn; right starts at original.sourceIn + leftDur * rate
             left.sourceIn = original.sourceIn;
-            const RationalTime sourceAdvance =
-                leftDur.scaledBy(rateRat, RoundingMode::Nearest).valueOr(RationalTime{0, clipRate});
-            right.sourceIn = (original.sourceIn + sourceAdvance).rescaledTo(sourceRate);
+            right.sourceIn = (original.sourceIn + leftSourceSpan).rescaledTo(sourceRate);
         } else {
             // Reverse: original covers [sourceIn, sourceIn + (leftDur + rightDur) * rate] backwards.
             // Left plays [sourceIn + rightDur * rate .. end] backwards; right plays [sourceIn .. sourceIn + rightDur * rate] backwards!
-            const RationalTime rightSourceSpan =
-                rightDur.scaledBy(rateRat, RoundingMode::Nearest).valueOr(RationalTime{0, clipRate});
             left.sourceIn = (original.sourceIn + rightSourceSpan).rescaledTo(sourceRate);
             right.sourceIn = original.sourceIn;
+        }
+
+        if (original.timeRemap.constantSourceSpan.has_value()) {
+            left.timeRemap.constantSourceSpan = leftSourceSpan.rescaledTo(sourceRate);
+            right.timeRemap.constantSourceSpan = rightSourceSpan.rescaledTo(sourceRate);
         }
 
         if (left.timeRemap.referenceDuration.has_value()) {
@@ -309,8 +346,39 @@ void applyAllClipPropsHeadShift(Clip& clip, const RationalTime& headDelta) {
         if (right.timeRemap.referenceDuration.has_value()) {
             right.timeRemap.referenceDuration = rightDur;
         }
+    } else if (original.timeRemap.speedCurve.isAnimated()) {
+        // Normalized `speedCurve` SpeedRampCurve mode: slice `[0, uCut]` and `[uCut, 1]`
+        const double totalDurSec = std::max(1e-6, original.duration.toSecondsDouble());
+        const double uCut = std::clamp(leftDur.toSecondsDouble() / totalDurSec, 1e-5, 1.0 - 1e-5);
+        const Rational sourceRate = original.sourceIn.rate();
+        const RationalTime totalSpan = original.timeRemap.effectiveSourceSpan(original.duration);
+        const double leftSpanSec = original.timeRemap.evaluateForwardSourceOffsetSeconds(
+            leftDur.toSecondsDouble(), totalDurSec, totalSpan.toSecondsDouble());
+        const double rightSpanSec = std::max(0.0, totalSpan.toSecondsDouble() - leftSpanSec);
+
+        const auto leftSpanTicks =
+            static_cast<std::int64_t>(std::llround(leftSpanSec * sourceRate.toDouble()));
+        const auto rightSpanTicks =
+            static_cast<std::int64_t>(std::llround(rightSpanSec * sourceRate.toDouble()));
+        const RationalTime leftSpan{std::max<std::int64_t>(1, leftSpanTicks), sourceRate};
+        const RationalTime rightSpan{std::max<std::int64_t>(1, rightSpanTicks), sourceRate};
+
+        left.timeRemap.speedCurve = original.timeRemap.sliceNormalizedSpeedCurve(0.0, uCut);
+        right.timeRemap.speedCurve = original.timeRemap.sliceNormalizedSpeedCurve(uCut, 1.0);
+        left.timeRemap.constantSourceSpan = leftSpan;
+        right.timeRemap.constantSourceSpan = rightSpan;
+        left.timeRemap.referenceDuration = leftDur;
+        right.timeRemap.referenceDuration = rightDur;
+
+        if (!original.timeRemap.reverse) {
+            left.sourceIn = original.sourceIn;
+            right.sourceIn = (original.sourceIn + leftSpan).rescaledTo(sourceRate);
+        } else {
+            left.sourceIn = (original.sourceIn + rightSpan).rescaledTo(sourceRate);
+            right.sourceIn = original.sourceIn;
+        }
     } else {
-        // SpeedRampCurve mode
+        // Legacy `speedRampOffsetSeconds` SpeedRampCurve mode
         const double splitSec = std::max(0.0, original.timeRemap.speedRampOffsetSeconds.evaluate(leftDur));
         trimAnimatableLeftPart(left.timeRemap.speedRampOffsetSeconds, leftDur);
 
@@ -616,6 +684,10 @@ void sanitizeTrackTransitions(Track& track) {
     }
 
     track.transitions = std::move(validTransitions);
+}
+
+void shiftClipKeyframesOnHeadTrim(Clip& clip, const RationalTime& headDelta) {
+    applyAllClipPropsHeadShift(clip, headDelta);
 }
 
 Result<void> insertClip(Project& project,
@@ -988,7 +1060,8 @@ Result<RationalTime> trimClip(Project& project,
         return Err(ErrorCode::InvalidArgument, "Invalid requestedDelta in trimClip");
     }
 
-    const auto targetsRes = resolveTargetClips(*seq, clipId, options.trimLinkedClips);
+    const bool includeLinked = options.trimLinkedClips && !options.ignoreLink;
+    const auto targetsRes = resolveTargetClips(*seq, clipId, includeLinked);
     if (!targetsRes) {
         return Err(targetsRes.error().code, targetsRes.error().message);
     }
@@ -1054,52 +1127,97 @@ Result<RationalTime> trimClip(Project& project,
             }
         }
 
-        // 3. Source media bounds [0, asset.duration] for MediaClipSource
-        if (const auto* mediaSrc = std::get_if<MediaClipSource>(&c.source)) {
-            if (const auto assetIt = project.assets.find(mediaSrc->assetId);
-                assetIt != project.assets.end() &&
-                !assetIt->second.duration.isZero() &&
-                !assetIt->second.duration.isNegative()) {
-                const RationalTime assetDur = assetIt->second.duration;
-                const double safeRate =
-                    (c.timeRemap.mode == TimeRemapMode::Constant) ? std::max(1e-4, c.timeRemap.rate)
-                                                                  : 1.0;
-                const Rational rateRat =
-                    Rational::fromDouble(safeRate, 1000000).valueOr(Rational{1, 1});
-                const Rational invRate = rateRat.inverted().valueOr(Rational{1, 1});
+        // 3. Source media bounds [0, asset.duration] for non-freeze MediaClipSource
+        if (!c.timeRemap.isFreezeFrame()) {
+            if (const auto* mediaSrc = std::get_if<MediaClipSource>(&c.source)) {
+                if (const auto assetIt = project.assets.find(mediaSrc->assetId);
+                    assetIt != project.assets.end() &&
+                    !assetIt->second.duration.isZero() &&
+                    !assetIt->second.duration.isNegative()) {
+                    const RationalTime assetDur = assetIt->second.duration;
+                    const double safeRate =
+                        (c.timeRemap.mode == TimeRemapMode::Constant) ? std::max(1e-4, c.timeRemap.rate)
+                                                                      : 1.0;
+                    const Rational rateRat =
+                        Rational::fromDouble(safeRate, 1000000).valueOr(Rational{1, 1});
+                    const Rational invRate = rateRat.inverted().valueOr(Rational{1, 1});
 
-                const RationalTime currentSourceSpan =
-                    c.duration.scaledBy(rateRat, RoundingMode::Nearest)
-                        .valueOr(c.duration);
-                const RationalTime availHeadSource = c.sourceIn;
-                const RationalTime availTailSource = assetDur - (c.sourceIn + currentSourceSpan);
+                    const RationalTime currentSourceSpan =
+                        c.duration.scaledBy(rateRat, RoundingMode::Nearest)
+                            .valueOr(c.duration);
+                    const RationalTime availHeadSource = c.sourceIn;
+                    const RationalTime availTailSource = assetDur - (c.sourceIn + currentSourceSpan);
 
-                const RationalTime availHeadTimeline =
-                    availHeadSource.isNegative()
-                        ? RationalTime{0, seqRate}
-                        : availHeadSource.scaledBy(invRate, RoundingMode::Floor)
-                              .valueOr(RationalTime{0, seqRate})
-                              .rescaledTo(seqRate, RoundingMode::Floor);
+                    const RationalTime availHeadTimeline =
+                        availHeadSource.isNegative()
+                            ? RationalTime{0, seqRate}
+                            : availHeadSource.scaledBy(invRate, RoundingMode::Floor)
+                                  .valueOr(RationalTime{0, seqRate})
+                                  .rescaledTo(seqRate, RoundingMode::Floor);
 
-                const RationalTime availTailTimeline =
-                    availTailSource.isNegative()
-                        ? RationalTime{0, seqRate}
-                        : availTailSource.scaledBy(invRate, RoundingMode::Floor)
-                              .valueOr(RationalTime{0, seqRate})
-                              .rescaledTo(seqRate, RoundingMode::Floor);
+                    const RationalTime availTailTimeline =
+                        availTailSource.isNegative()
+                            ? RationalTime{0, seqRate}
+                            : availTailSource.scaledBy(invRate, RoundingMode::Floor)
+                                  .valueOr(RationalTime{0, seqRate})
+                                  .rescaledTo(seqRate, RoundingMode::Floor);
 
-                if (!c.timeRemap.reverse) {
-                    if (edge == TrimEdge::In) {
-                        constrainMin(-availHeadTimeline);
+                    if (!c.timeRemap.reverse) {
+                        if (edge == TrimEdge::In) {
+                            constrainMin(-availHeadTimeline);
+                        } else {
+                            constrainMax(availTailTimeline);
+                        }
                     } else {
-                        constrainMax(availTailTimeline);
+                        if (edge == TrimEdge::In) {
+                            constrainMin(-availTailTimeline);
+                        } else {
+                            constrainMax(availHeadTimeline);
+                        }
                     }
-                } else {
-                    if (edge == TrimEdge::In) {
-                        constrainMin(-availTailTimeline);
+                }
+            }
+        }
+    }
+
+    // 4. Multi-track sync-lock gap collision prevention:
+    //    When Ripple trimming produces a negative downstream shift (`rippleShift < 0`), clamp the
+    //    shift across all unlocked `syncLock` secondary tracks so every sync-locked track moves in
+    //    exact lockstep without colliding into upstream clips or timeline 0 (`locked` tracks are
+    //    never touched and never block edits).
+    if (useRipple && options.propagateSyncLock) {
+        std::unordered_set<std::size_t> targetTrackSet;
+        for (const ClipLocation& loc : targets) {
+            targetTrackSet.insert(loc.trackIndex);
+        }
+        const RationalTime primaryPivot =
+            seq->tracks[targets[0].trackIndex].clips[targets[0].clipIndex].timelineRange().end();
+
+        for (std::size_t tIdx = 0; tIdx < seq->tracks.size(); ++tIdx) {
+            if (targetTrackSet.contains(tIdx)) {
+                continue;
+            }
+            const Track& other = seq->tracks[tIdx];
+            if (!other.syncLock || other.locked) {
+                continue;
+            }
+            for (std::size_t k = 0; k < other.clips.size(); ++k) {
+                if (other.clips[k].timelineStart >= primaryPivot) {
+                    const RationalTime floorTime =
+                        (k > 0) ? other.clips[k - 1].timelineRange().end()
+                                : RationalTime{0, seqRate};
+                    const RationalTime maxLeftShift =
+                        (other.clips[k].timelineStart - floorTime).rescaledTo(seqRate, RoundingMode::Floor);
+                    const RationalTime clampedMaxLeft =
+                        maxLeftShift.isNegative() ? RationalTime{0, seqRate} : maxLeftShift;
+                    if (edge == TrimEdge::Out) {
+                        // rippleShift = delta >= -clampedMaxLeft
+                        constrainMin(-clampedMaxLeft);
                     } else {
-                        constrainMax(availHeadTimeline);
+                        // rippleShift = -delta >= -clampedMaxLeft => delta <= clampedMaxLeft
+                        constrainMax(clampedMaxLeft);
                     }
+                    break;
                 }
             }
         }
@@ -1135,8 +1253,11 @@ Result<RationalTime> trimClip(Project& project,
         const RationalTime dClip = effectiveDelta.rescaledTo(clipRate);
         const RationalTime oldEnd = c.timelineRange().end();
 
+        const bool isFreeze = c.timeRemap.isFreezeFrame();
         const double safeRate =
-            (c.timeRemap.mode == TimeRemapMode::Constant) ? std::max(1e-4, c.timeRemap.rate) : 1.0;
+            (!isFreeze && c.timeRemap.mode == TimeRemapMode::Constant)
+                ? std::max(1e-4, c.timeRemap.rate)
+                : 1.0;
         const Rational rateRat = Rational::fromDouble(safeRate, 1000000).valueOr(Rational{1, 1});
 
         if (edge == TrimEdge::In) {
@@ -1144,7 +1265,7 @@ Result<RationalTime> trimClip(Project& project,
             if (!useRipple) {
                 c.timelineStart = (c.timelineStart + dClip).rescaledTo(c.timelineStart.rate());
             }
-            if (!c.timeRemap.reverse) {
+            if (!isFreeze && !c.timeRemap.reverse) {
                 const RationalTime srcShift =
                     dClip.scaledBy(rateRat, RoundingMode::Nearest)
                         .valueOr(RationalTime{0, clipRate});
@@ -1167,7 +1288,7 @@ Result<RationalTime> trimClip(Project& project,
         } else {
             // TrimEdge::Out
             c.duration = (c.duration + dClip).rescaledTo(clipRate);
-            if (c.timeRemap.reverse) {
+            if (!isFreeze && c.timeRemap.reverse) {
                 const RationalTime srcShift =
                     (-dClip).scaledBy(rateRat, RoundingMode::Nearest)
                         .valueOr(RationalTime{0, clipRate});
@@ -1186,6 +1307,11 @@ Result<RationalTime> trimClip(Project& project,
                     }
                 }
             }
+        }
+
+        if (!isFreeze && c.timeRemap.constantSourceSpan.has_value()) {
+            c.timeRemap.constantSourceSpan =
+                c.duration.scaledBy(rateRat, RoundingMode::Nearest).valueOr(c.duration);
         }
 
         if (c.timeRemap.referenceDuration.has_value()) {
@@ -1304,6 +1430,530 @@ Result<void> deleteClip(Project& project,
     }
 
     return Result<void>::ok();
+}
+
+Result<RationalTime> setClipSpeed(Project& project,
+                                  const SequenceId& sequenceId,
+                                  const ClipId& clipId,
+                                  double newRate,
+                                  const SetClipSpeedOptions& options) {
+    Sequence* seq = findSequenceMut(project, sequenceId);
+    if (seq == nullptr) {
+        return Err(ErrorCode::NotFound, "Sequence '" + sequenceId.value() + "' not found");
+    }
+    if (!std::isfinite(newRate) || newRate <= 0.0) {
+        return Err(ErrorCode::InvalidArgument, "Speed rate must be a finite positive number");
+    }
+
+    const double clampedRate =
+        std::clamp(newRate, TimeRemap::kMinConstantRate, TimeRemap::kMaxConstantRate);
+
+    const auto targetsRes = resolveTargetClips(*seq, clipId, options.affectLinkedClips);
+    if (!targetsRes) {
+        return Err(targetsRes.error().code, targetsRes.error().message);
+    }
+    const auto& targets = targetsRes.value();
+
+    for (const ClipLocation& loc : targets) {
+        if (seq->tracks[loc.trackIndex].locked) {
+            return Err(ErrorCode::InvalidState,
+                       "Cannot change speed of clip on locked track '" + loc.trackId.value() + "'");
+        }
+        if (seq->tracks[loc.trackIndex].clips[loc.clipIndex].timeRemap.isFreezeFrame()) {
+            return Err(ErrorCode::InvalidState,
+                       "Cannot change playback speed of a freeze-frame clip");
+        }
+    }
+
+    const Rational seqFps = seq->frameRate;
+    const Track& primaryTrack = seq->tracks[targets[0].trackIndex];
+    const Clip& primaryClip = primaryTrack.clips[targets[0].clipIndex];
+    const RationalTime primaryOldDur = primaryClip.duration.rescaledTo(seqFps, RoundingMode::Nearest);
+    const RationalTime primaryOldEnd = primaryClip.timelineRange().end();
+    const bool useRipple = shouldUseRipple(primaryTrack, options.ripplePolicy);
+
+    auto computePreservedSourceSpan = [&](const Clip& c) -> RationalTime {
+        return c.timeRemap.effectiveSourceSpan(c.duration);
+    };
+
+    const RationalTime primarySourceSpan = computePreservedSourceSpan(primaryClip);
+    const double newDurSeconds =
+        std::max(0.0, primarySourceSpan.toSecondsDouble()) / clampedRate;
+    const std::int64_t newFrames =
+        std::max<std::int64_t>(1, static_cast<std::int64_t>(std::llround(newDurSeconds * seqFps.toDouble())));
+    const RationalTime appliedNewDur{newFrames, seqFps};
+    const RationalTime primaryDelta = appliedNewDur - primaryOldDur;
+
+    // Scale clip-local keyframe timestamps proportionally when duration changes
+    auto scaleAnimatableDuration = [](auto& prop, double timeScale, Rational targetRate) {
+        if (!prop.isAnimated()) {
+            return;
+        }
+        auto kfs = prop.keyframes();
+        for (auto& kf : kfs) {
+            const double newSec = std::max(0.0, kf.time.toSecondsDouble() * timeScale);
+            const auto ticks =
+                static_cast<std::int64_t>(std::llround(newSec * targetRate.toDouble()));
+            kf.time = RationalTime{ticks, targetRate};
+        }
+        prop.setKeyframes(std::move(kfs));
+    };
+
+    std::unordered_set<std::size_t> directlyModifiedTracks;
+    for (const ClipLocation& loc : targets) {
+        directlyModifiedTracks.insert(loc.trackIndex);
+        Track& track = seq->tracks[loc.trackIndex];
+        Clip& c = track.clips[loc.clipIndex];
+
+        const Rational clipRate = c.duration.rate();
+        const RationalTime oldClipEnd = c.timelineRange().end();
+        const double oldDurSec = std::max(1e-6, c.duration.toSecondsDouble());
+
+        const RationalTime cSourceSpan = computePreservedSourceSpan(c);
+        const double cNewSec = std::max(0.0, cSourceSpan.toSecondsDouble()) / clampedRate;
+        const std::int64_t cNewFrames =
+            (loc.clipId == primaryClip.id)
+                ? newFrames
+                : std::max<std::int64_t>(
+                      1, static_cast<std::int64_t>(std::llround(cNewSec * seqFps.toDouble())));
+        const RationalTime cNewDur = RationalTime{cNewFrames, seqFps}.rescaledTo(clipRate);
+        const RationalTime cDelta = cNewDur - c.duration;
+
+        c.timeRemap.mode = TimeRemapMode::Constant;
+        c.timeRemap.freezeFrame = false;
+        c.timeRemap.frozenSourceTime.reset();
+        c.timeRemap.speedCurve = AnimatableProperty<double>{1.0};
+        c.timeRemap.rate = clampedRate;
+        c.timeRemap.constantSourceSpan = cSourceSpan;
+        if (options.preservePitch.has_value()) {
+            c.timeRemap.preservePitch = *options.preservePitch;
+        }
+
+        const double kfScale = cNewDur.toSecondsDouble() / oldDurSec;
+        if (std::abs(kfScale - 1.0) > 1e-6) {
+            scaleAnimatableDuration(c.opacity, kfScale, clipRate);
+            scaleAnimatableDuration(c.transform.position, kfScale, clipRate);
+            scaleAnimatableDuration(c.transform.scale, kfScale, clipRate);
+            scaleAnimatableDuration(c.transform.rotationDegrees, kfScale, clipRate);
+            scaleAnimatableDuration(c.audioSettings.gainDb, kfScale, clipRate);
+            scaleAnimatableDuration(c.audioSettings.pan, kfScale, clipRate);
+        }
+
+        c.duration = cNewDur;
+        if (c.timeRemap.referenceDuration.has_value()) {
+            c.timeRemap.referenceDuration = cNewDur;
+        }
+        if (c.audioSettings.fadeInDuration > c.duration) {
+            c.audioSettings.fadeInDuration = c.duration;
+        }
+        if (c.audioSettings.fadeOutDuration > c.duration) {
+            c.audioSettings.fadeOutDuration = c.duration;
+        }
+
+        if (useRipple) {
+            // Magnetic / Ripple: shift all downstream clips by exact `cDelta` (both positive & negative)
+            if (!cDelta.isZero()) {
+                std::unordered_set<ClipId> reservedIds;
+                shiftDownstreamClipsOnTrack(
+                    track, oldClipEnd, cDelta, *seq, reservedIds, /*splitStraddlingAtPivot=*/false);
+            } else {
+                sortTrackClips(track);
+                sanitizeTrackTransitions(track);
+            }
+        } else {
+            // Free track: shrinking leaves a free gap; expanding consumes any free gap first and only
+            // pushes colliding downstream clips on the same track so clips never overlap!
+            if (loc.clipIndex + 1 < track.clips.size()) {
+                const RationalTime newEnd = c.timelineRange().end();
+                const RationalTime nextStart = track.clips[loc.clipIndex + 1].timelineStart;
+                if (newEnd > nextStart) {
+                    const RationalTime minPush = newEnd - nextStart;
+                    for (std::size_t k = loc.clipIndex + 1; k < track.clips.size(); ++k) {
+                        track.clips[k].timelineStart =
+                            (track.clips[k].timelineStart + minPush)
+                                .rescaledTo(track.clips[k].timelineStart.rate());
+                    }
+                }
+            }
+            sortTrackClips(track);
+            sanitizeTrackTransitions(track);
+        }
+    }
+
+    if (useRipple && options.propagateSyncLock && !primaryDelta.isZero()) {
+        std::unordered_set<ClipId> reservedIds;
+        for (std::size_t tIdx = 0; tIdx < seq->tracks.size(); ++tIdx) {
+            if (directlyModifiedTracks.contains(tIdx)) {
+                continue;
+            }
+            Track& other = seq->tracks[tIdx];
+            if (other.syncLock && !other.locked) {
+                shiftDownstreamClipsOnTrack(
+                    other, primaryOldEnd, primaryDelta, *seq, reservedIds, /*splitStraddlingAtPivot=*/false);
+            }
+        }
+    }
+
+    return appliedNewDur;
+}
+
+Result<RationalTime> setClipTimeRemap(Project& project,
+                                      const SequenceId& sequenceId,
+                                      const ClipId& clipId,
+                                      const TimeRemap& desiredRemap,
+                                      const SetTimeRemapOptions& options) {
+    Sequence* seq = findSequenceMut(project, sequenceId);
+    if (seq == nullptr) {
+        return Err(ErrorCode::NotFound, "Sequence '" + sequenceId.value() + "' not found");
+    }
+    if (desiredRemap.isFreezeFrame()) {
+        return Err(ErrorCode::InvalidArgument,
+                   "Use insertFreezeFrame to create freeze-frame clips");
+    }
+
+    const auto targetsRes = resolveTargetClips(*seq, clipId, options.affectLinkedClips);
+    if (!targetsRes) {
+        return Err(targetsRes.error().code, targetsRes.error().message);
+    }
+    const auto& targets = targetsRes.value();
+
+    for (const ClipLocation& loc : targets) {
+        if (seq->tracks[loc.trackIndex].locked) {
+            return Err(ErrorCode::InvalidState,
+                       "Cannot edit time remapping on locked track '" + loc.trackId.value() + "'");
+        }
+        if (seq->tracks[loc.trackIndex].clips[loc.clipIndex].timeRemap.isFreezeFrame()) {
+            return Err(ErrorCode::InvalidState,
+                       "Cannot apply speed remapping to a freeze-frame clip");
+        }
+    }
+
+    TimeRemap sanitized = desiredRemap;
+    sanitized.freezeFrame = false;
+    sanitized.frozenSourceTime.reset();
+    sanitized.rate =
+        std::clamp(std::isfinite(sanitized.rate) ? sanitized.rate : 1.0,
+                   TimeRemap::kMinConstantRate,
+                   TimeRemap::kMaxConstantRate);
+
+    if (sanitized.mode == TimeRemapMode::SpeedRampCurve && sanitized.speedCurve.isAnimated()) {
+        std::vector<Keyframe<double>> clampedKfs = sanitized.speedCurve.keyframes();
+        const Rational uRate = TimeRemap::normalizedCurveRate();
+        for (Keyframe<double>& kf : clampedKfs) {
+            const double u = std::clamp(kf.time.toSecondsDouble(), 0.0, 1.0);
+            kf.time = RationalTime{static_cast<std::int64_t>(std::llround(u * 1000000.0)), uRate};
+            kf.value = std::clamp(
+                std::isfinite(kf.value) ? kf.value : 1.0,
+                TimeRemap::kMinRampSpeed,
+                TimeRemap::kMaxRampSpeed);
+        }
+        sanitized.speedCurve.setKeyframes(std::move(clampedKfs));
+        sanitized.speedCurve.recomputeSmoothTangents();
+    }
+
+    const Rational seqFps = seq->frameRate;
+    const Track& primaryTrack = seq->tracks[targets[0].trackIndex];
+    const Clip& primaryClip = primaryTrack.clips[targets[0].clipIndex];
+    const RationalTime primaryOldDur = primaryClip.duration.rescaledTo(seqFps, RoundingMode::Nearest);
+    const RationalTime primaryOldEnd = primaryClip.timelineRange().end();
+    const bool useRipple = shouldUseRipple(primaryTrack, options.ripplePolicy);
+
+    const RationalTime primarySourceSpan = primaryClip.timeRemap.effectiveSourceSpan(primaryClip.duration);
+    const RationalTime appliedNewDur =
+        sanitized.computeSynchronizedTimelineDuration(primarySourceSpan, seqFps);
+    const RationalTime primaryDelta = appliedNewDur - primaryOldDur;
+
+    auto scaleAnimatableDuration = [](auto& prop, double timeScale, Rational targetRate) {
+        if (!prop.isAnimated()) {
+            return;
+        }
+        auto kfs = prop.keyframes();
+        for (auto& kf : kfs) {
+            const double newSec = std::max(0.0, kf.time.toSecondsDouble() * timeScale);
+            const auto ticks =
+                static_cast<std::int64_t>(std::llround(newSec * targetRate.toDouble()));
+            kf.time = RationalTime{ticks, targetRate};
+        }
+        prop.setKeyframes(std::move(kfs));
+    };
+
+    std::unordered_set<std::size_t> directlyModifiedTracks;
+    for (const ClipLocation& loc : targets) {
+        directlyModifiedTracks.insert(loc.trackIndex);
+        Track& track = seq->tracks[loc.trackIndex];
+        Clip& c = track.clips[loc.clipIndex];
+
+        const Rational clipRate = c.duration.rate();
+        const RationalTime oldClipEnd = c.timelineRange().end();
+        const double oldDurSec = std::max(1e-6, c.duration.toSecondsDouble());
+
+        const RationalTime cSourceSpan = c.timeRemap.effectiveSourceSpan(c.duration);
+        const RationalTime cNewDur =
+            (loc.clipId == primaryClip.id)
+                ? appliedNewDur.rescaledTo(clipRate)
+                : sanitized.computeSynchronizedTimelineDuration(cSourceSpan, seqFps)
+                      .rescaledTo(clipRate);
+        const RationalTime cDelta = cNewDur - c.duration;
+
+        TimeRemap updatedRemap = sanitized;
+        updatedRemap.constantSourceSpan = cSourceSpan;
+        updatedRemap.referenceDuration = cNewDur;
+        c.timeRemap = std::move(updatedRemap);
+
+        const double kfScale = cNewDur.toSecondsDouble() / oldDurSec;
+        if (std::abs(kfScale - 1.0) > 1e-6) {
+            scaleAnimatableDuration(c.opacity, kfScale, clipRate);
+            scaleAnimatableDuration(c.transform.position, kfScale, clipRate);
+            scaleAnimatableDuration(c.transform.scale, kfScale, clipRate);
+            scaleAnimatableDuration(c.transform.positionX, kfScale, clipRate);
+            scaleAnimatableDuration(c.transform.positionY, kfScale, clipRate);
+            scaleAnimatableDuration(c.transform.scaleX, kfScale, clipRate);
+            scaleAnimatableDuration(c.transform.scaleY, kfScale, clipRate);
+            scaleAnimatableDuration(c.transform.rotationDegrees, kfScale, clipRate);
+            scaleAnimatableDuration(c.transform.crop.left, kfScale, clipRate);
+            scaleAnimatableDuration(c.transform.crop.top, kfScale, clipRate);
+            scaleAnimatableDuration(c.transform.crop.right, kfScale, clipRate);
+            scaleAnimatableDuration(c.transform.crop.bottom, kfScale, clipRate);
+            scaleAnimatableDuration(c.audioSettings.gainDb, kfScale, clipRate);
+            scaleAnimatableDuration(c.audioSettings.pan, kfScale, clipRate);
+        }
+
+        c.duration = cNewDur;
+        if (c.audioSettings.fadeInDuration > c.duration) {
+            c.audioSettings.fadeInDuration = c.duration;
+        }
+        if (c.audioSettings.fadeOutDuration > c.duration) {
+            c.audioSettings.fadeOutDuration = c.duration;
+        }
+
+        if (useRipple) {
+            if (!cDelta.isZero()) {
+                std::unordered_set<ClipId> reservedIds;
+                shiftDownstreamClipsOnTrack(
+                    track, oldClipEnd, cDelta, *seq, reservedIds, /*splitStraddlingAtPivot=*/false);
+            } else {
+                sortTrackClips(track);
+                sanitizeTrackTransitions(track);
+            }
+        } else {
+            if (loc.clipIndex + 1 < track.clips.size()) {
+                const RationalTime newEnd = c.timelineRange().end();
+                const RationalTime nextStart = track.clips[loc.clipIndex + 1].timelineStart;
+                if (newEnd > nextStart) {
+                    const RationalTime minPush = newEnd - nextStart;
+                    for (std::size_t k = loc.clipIndex + 1; k < track.clips.size(); ++k) {
+                        track.clips[k].timelineStart =
+                            (track.clips[k].timelineStart + minPush)
+                                .rescaledTo(track.clips[k].timelineStart.rate());
+                    }
+                }
+            }
+            sortTrackClips(track);
+            sanitizeTrackTransitions(track);
+        }
+    }
+
+    if (useRipple && options.propagateSyncLock && !primaryDelta.isZero()) {
+        std::unordered_set<ClipId> reservedIds;
+        for (std::size_t tIdx = 0; tIdx < seq->tracks.size(); ++tIdx) {
+            if (directlyModifiedTracks.contains(tIdx)) {
+                continue;
+            }
+            Track& other = seq->tracks[tIdx];
+            if (other.syncLock && !other.locked) {
+                shiftDownstreamClipsOnTrack(
+                    other, primaryOldEnd, primaryDelta, *seq, reservedIds, /*splitStraddlingAtPivot=*/false);
+            }
+        }
+    }
+
+    return appliedNewDur;
+}
+
+Result<void> setClipReverse(Project& project,
+                            const SequenceId& sequenceId,
+                            const ClipId& clipId,
+                            bool reverse,
+                            const SetClipReverseOptions& options) {
+    Sequence* seq = findSequenceMut(project, sequenceId);
+    if (seq == nullptr) {
+        return Err(ErrorCode::NotFound, "Sequence '" + sequenceId.value() + "' not found");
+    }
+
+    const auto targetsRes = resolveTargetClips(*seq, clipId, options.affectLinkedClips);
+    if (!targetsRes) {
+        return Err(targetsRes.error().code, targetsRes.error().message);
+    }
+    const auto& targets = targetsRes.value();
+
+    for (const ClipLocation& loc : targets) {
+        if (seq->tracks[loc.trackIndex].locked) {
+            return Err(ErrorCode::InvalidState,
+                       "Cannot reverse clip on locked track '" + loc.trackId.value() + "'");
+        }
+        if (seq->tracks[loc.trackIndex].clips[loc.clipIndex].timeRemap.isFreezeFrame()) {
+            return Err(ErrorCode::InvalidState, "Cannot reverse a freeze-frame clip");
+        }
+    }
+
+    for (const ClipLocation& loc : targets) {
+        Clip& c = seq->tracks[loc.trackIndex].clips[loc.clipIndex];
+        c.timeRemap.reverse = reverse;
+        sanitizeTrackTransitions(seq->tracks[loc.trackIndex]);
+    }
+
+    return Result<void>::ok();
+}
+
+Result<InsertFreezeFrameOutcome> insertFreezeFrame(Project& project,
+                                                   const SequenceId& sequenceId,
+                                                   const ClipId& clipId,
+                                                   const RationalTime& playheadTimelineTime,
+                                                   const RationalTime& holdDuration,
+                                                   const InsertFreezeFrameOptions& options) {
+    Sequence* seq = findSequenceMut(project, sequenceId);
+    if (seq == nullptr) {
+        return Err(ErrorCode::NotFound, "Sequence '" + sequenceId.value() + "' not found");
+    }
+    if (!playheadTimelineTime.isValid() || playheadTimelineTime.isNegative()) {
+        return Err(ErrorCode::InvalidArgument, "Invalid playheadTimelineTime for freeze frame");
+    }
+    if (!holdDuration.isValid() || holdDuration.isZero() || holdDuration.isNegative()) {
+        return Err(ErrorCode::InvalidArgument, "Freeze frame holdDuration must be > 0");
+    }
+
+    const auto targetsRes = resolveTargetClips(*seq, clipId, options.splitLinkedClips);
+    if (!targetsRes) {
+        return Err(targetsRes.error().code, targetsRes.error().message);
+    }
+    const auto& targets = targetsRes.value();
+
+    const std::size_t primaryTrackIdx = targets[0].trackIndex;
+    if (seq->tracks[primaryTrackIdx].type != TrackType::Video) {
+        return Err(ErrorCode::InvalidArgument, "Freeze frames can only be created from Video clips");
+    }
+    for (const ClipLocation& loc : targets) {
+        if (seq->tracks[loc.trackIndex].locked) {
+            return Err(ErrorCode::InvalidState,
+                       "Cannot insert freeze frame on locked track '" + loc.trackId.value() + "'");
+        }
+    }
+
+    const Clip primarySnapshot = seq->tracks[primaryTrackIdx].clips[targets[0].clipIndex];
+    if (!primarySnapshot.timelineRange().contains(playheadTimelineTime)) {
+        return Err(ErrorCode::OutOfRange,
+                   "Playhead must fall within [clip.timelineStart, clip.end) for freeze frame");
+    }
+
+    const Rational seqFps = seq->frameRate;
+    const RationalTime pivot = playheadTimelineTime.rescaledTo(seqFps, RoundingMode::Nearest);
+    const RationalTime normalizedHold =
+        std::max(RationalTime{1, seqFps}, holdDuration.rescaledTo(seqFps, RoundingMode::Nearest));
+
+    if (options.freezeClipId.has_value()) {
+        if (options.freezeClipId->empty()) {
+            return Err(ErrorCode::InvalidArgument, "freezeClipId cannot be empty");
+        }
+        if (clipIdExistsInSequence(*seq, *options.freezeClipId)) {
+            return Err(ErrorCode::AlreadyExists,
+                       "freezeClipId '" + options.freezeClipId->value() + "' already exists");
+        }
+    }
+
+    // 1. Capture exact `frozenSourceTime` & static visual pose at playhead BEFORE splitting!
+    const RationalTime localOffset = pivot - primarySnapshot.timelineStart;
+    const RationalTime frozenPts = primarySnapshot.mapToSourceTime(localOffset);
+
+    std::unordered_set<std::size_t> linkedAndPrimaryTrackIndices;
+    for (const ClipLocation& loc : targets) {
+        linkedAndPrimaryTrackIndices.insert(loc.trackIndex);
+    }
+
+    // 2. If `pivot` is strictly inside `primarySnapshot`, split the video clip (and linked audio clip)
+    if (pivot > primarySnapshot.timelineStart && pivot < primarySnapshot.timelineRange().end()) {
+        SplitClipOptions splitOpts;
+        splitOpts.splitLinkedClips = options.splitLinkedClips;
+        const auto splitRes = splitClip(project, sequenceId, clipId, pivot, splitOpts);
+        if (!splitRes) {
+            return Err(splitRes.error().code, splitRes.error().message);
+        }
+    }
+
+    // 3. Shift downstream clips (`>= pivot`) right by `normalizedHold`:
+    //    - Always on `primaryTrackIdx` and any linked audio track (creating a clean silent audio gap
+    //      while keeping the trailing halves of linked A/V 100% synchronized!).
+    //    - Also on unlocked sync-locked tracks when ripple/syncLock propagation applies.
+    std::unordered_set<ClipId> reservedIds;
+    const ClipId finalFreezeId =
+        options.freezeClipId.has_value()
+            ? *options.freezeClipId
+            : generateUniqueFreezeClipId(*seq, primarySnapshot.id, reservedIds);
+    reservedIds.insert(finalFreezeId);
+
+    const bool propagateOtherTracks =
+        options.propagateSyncLock &&
+        (shouldUseRipple(seq->tracks[primaryTrackIdx], options.ripplePolicy) ||
+         seq->tracks[primaryTrackIdx].syncLock);
+
+    for (std::size_t tIdx = 0; tIdx < seq->tracks.size(); ++tIdx) {
+        Track& trk = seq->tracks[tIdx];
+        if (trk.locked) {
+            continue;
+        }
+        if (linkedAndPrimaryTrackIndices.contains(tIdx)) {
+            shiftDownstreamClipsOnTrack(
+                trk, pivot, normalizedHold, *seq, reservedIds, /*splitStraddlingAtPivot=*/false);
+        } else if (propagateOtherTracks && trk.syncLock) {
+            shiftDownstreamClipsOnTrack(
+                trk, pivot, normalizedHold, *seq, reservedIds, /*splitStraddlingAtPivot=*/true);
+        }
+    }
+
+    // 4. Construct and insert the still-hold `FreezeFrame` video clip at `[pivot, pivot + normalizedHold)`
+    Clip freezeClip = primarySnapshot;
+    freezeClip.id = finalFreezeId;
+    freezeClip.name = primarySnapshot.name + " (Freeze)";
+    freezeClip.timelineStart = pivot;
+    freezeClip.duration = normalizedHold;
+    freezeClip.sourceIn = frozenPts;
+    freezeClip.linkGroupId.reset(); // Standalone video hold; linked audio track has silent gap!
+
+    freezeClip.timeRemap = TimeRemap{};
+    freezeClip.timeRemap.mode = TimeRemapMode::FreezeFrame;
+    freezeClip.timeRemap.freezeFrame = true;
+    freezeClip.timeRemap.rate = 0.0;
+    freezeClip.timeRemap.reverse = false;
+    freezeClip.timeRemap.frozenSourceTime = frozenPts;
+
+    // Freeze animated transform & opacity at the captured moment
+    freezeClip.opacity = AnimatableProperty<float>{primarySnapshot.opacity.evaluate(localOffset)};
+    freezeClip.transform.position =
+        AnimatableProperty<Vec2>{primarySnapshot.transform.position.evaluate(localOffset)};
+    freezeClip.transform.scale =
+        AnimatableProperty<Vec2>{primarySnapshot.transform.scale.evaluate(localOffset)};
+    freezeClip.transform.rotationDegrees =
+        AnimatableProperty<float>{primarySnapshot.transform.rotationDegrees.evaluate(localOffset)};
+    freezeClip.transform.anchor =
+        AnimatableProperty<Vec2>{primarySnapshot.transform.anchor.evaluate(localOffset)};
+    freezeClip.transform.crop.left =
+        AnimatableProperty<float>{primarySnapshot.transform.crop.left.evaluate(localOffset)};
+    freezeClip.transform.crop.top =
+        AnimatableProperty<float>{primarySnapshot.transform.crop.top.evaluate(localOffset)};
+    freezeClip.transform.crop.right =
+        AnimatableProperty<float>{primarySnapshot.transform.crop.right.evaluate(localOffset)};
+    freezeClip.transform.crop.bottom =
+        AnimatableProperty<float>{primarySnapshot.transform.crop.bottom.evaluate(localOffset)};
+
+    freezeClip.audioSettings.muted = true;
+    freezeClip.audioSettings.fadeInDuration = RationalTime{0, seqFps};
+    freezeClip.audioSettings.fadeOutDuration = RationalTime{0, seqFps};
+
+    Track& vTrack = seq->tracks[primaryTrackIdx];
+    vTrack.clips.push_back(std::move(freezeClip));
+    sortTrackClips(vTrack);
+    sanitizeTrackTransitions(vTrack);
+
+    return InsertFreezeFrameOutcome{finalFreezeId, frozenPts};
 }
 
 } // namespace cutpro::core

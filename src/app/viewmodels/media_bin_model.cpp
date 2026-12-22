@@ -202,6 +202,20 @@ void MediaBinModel::setAutoGenerateProxies(bool enabled) {
     }
 }
 
+void MediaBinModel::setSelectedAssetId(const QString& assetId) {
+    if (selectedAssetId_ != assetId) {
+        selectedAssetId_ = assetId;
+        Q_EMIT selectedAssetChanged();
+    }
+}
+
+QString MediaBinModel::firstAssetId() const {
+    if (orderedAssetIds_.empty()) {
+        return {};
+    }
+    return QString::fromStdString(orderedAssetIds_.front().value());
+}
+
 QVariantList MediaBinModel::waveformPeaksForAsset(const std::string& assetId) const {
     if (const auto it = extrasById_.find(core::AssetId{assetId}); it != extrasById_.end()) {
         return it->second.normalizedPeaks;
@@ -356,6 +370,9 @@ void MediaBinModel::onBackgroundImportFinished(CompletedImportJob completed) {
     if (projectController_.executeCommand(
             std::make_unique<core::AddAssetCommand>(std::move(completed.asset)))) {
         syncFromProject();
+        if (selectedAssetId_.isEmpty()) {
+            setSelectedAssetId(QString::fromStdString(id.value()));
+        }
         projectController_.setStatusMessage(QStringLiteral("Imported ") + nameQ);
         Q_EMIT assetImported(QString::fromStdString(id.value()), nameQ);
 
@@ -368,7 +385,9 @@ void MediaBinModel::onBackgroundImportFinished(CompletedImportJob completed) {
 void MediaBinModel::generateProxy(const QString& assetId) {
     const core::AssetId id{assetId.toStdString()};
     const auto it = projectController_.project().assets.find(id);
-    if (it == projectController_.project().assets.end() || !it->second.video.has_value()) {
+    if (it == projectController_.project().assets.end() ||
+        it->second.filePath.empty() ||
+        !it->second.video.has_value()) {
         return;
     }
 
@@ -449,13 +468,18 @@ void MediaBinModel::syncFromProject() {
     std::vector<core::AssetId> freshIds;
     freshIds.reserve(assets.size());
 
-    // Keep existing insertion order where possible, appending newly added assets cleanly
+    // Keep existing insertion order where possible, appending newly added real media assets cleanly
+    // (skipping path-less synthetic template placeholder assets).
     for (const core::AssetId& existing : orderedAssetIds_) {
-        if (assets.contains(existing)) {
+        const auto aIt = assets.find(existing);
+        if (aIt != assets.end() && !aIt->second.filePath.empty()) {
             freshIds.push_back(existing);
         }
     }
-    for (const auto& [id, _] : assets) {
+    for (const auto& [id, asset] : assets) {
+        if (asset.filePath.empty()) {
+            continue;
+        }
         if (std::find(freshIds.begin(), freshIds.end(), id) == freshIds.end()) {
             freshIds.push_back(id);
         }
@@ -463,6 +487,17 @@ void MediaBinModel::syncFromProject() {
     // Sort newly loaded project assets deterministically if model was empty
     if (orderedAssetIds_.empty() && freshIds.size() > 1) {
         std::sort(freshIds.begin(), freshIds.end());
+    }
+
+    if (!selectedAssetId_.isEmpty()) {
+        const core::AssetId sel{selectedAssetId_.toStdString()};
+        if (std::find(freshIds.begin(), freshIds.end(), sel) == freshIds.end()) {
+            setSelectedAssetId(freshIds.empty()
+                                   ? QString()
+                                   : QString::fromStdString(freshIds.front().value()));
+        }
+    } else if (!freshIds.empty()) {
+        setSelectedAssetId(QString::fromStdString(freshIds.front().value()));
     }
 
     if (freshIds != orderedAssetIds_) {

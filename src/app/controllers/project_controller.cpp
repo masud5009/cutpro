@@ -148,6 +148,20 @@ bool ProjectController::updateAssetProxyInfo(const core::AssetId& assetId,
     return true;
 }
 
+void ProjectController::loadInstantiatedProject(core::Project project, const QString& statusMsg) {
+    project_ = std::move(project);
+    currentProjectPath_.clear();
+    commandStack_.clear();
+    commandStack_.markSaved();
+    removeAutosaveFileOnDisk();
+
+    republishSnapshot();
+    Q_EMIT projectReset();
+    Q_EMIT projectMetaChanged();
+    Q_EMIT undoRedoChanged();
+    setStatusMessage(statusMsg);
+}
+
 QString ProjectController::projectName() const {
     return stdStrToQString(project_.name);
 }

@@ -38,6 +38,7 @@ class MediaBinModel : public QAbstractListModel {
     Q_PROPERTY(int count READ rowCount NOTIFY countChanged)
     Q_PROPERTY(bool busyImporting READ busyImporting NOTIFY busyImportingChanged)
     Q_PROPERTY(bool autoGenerateProxies READ autoGenerateProxies WRITE setAutoGenerateProxies NOTIFY autoGenerateProxiesChanged)
+    Q_PROPERTY(QString selectedAssetId READ selectedAssetId WRITE setSelectedAssetId NOTIFY selectedAssetChanged)
 
 public:
     enum Roles {
@@ -69,6 +70,10 @@ public:
     [[nodiscard]] bool autoGenerateProxies() const noexcept { return autoGenerateProxies_; }
     void setAutoGenerateProxies(bool enabled);
 
+    [[nodiscard]] QString selectedAssetId() const { return selectedAssetId_; }
+    void setSelectedAssetId(const QString& assetId);
+    Q_INVOKABLE [[nodiscard]] QString firstAssetId() const;
+
     [[nodiscard]] std::shared_ptr<media::ProxyDiskCache> proxyDiskCache() const noexcept {
         return proxyDiskCache_;
     }
@@ -89,6 +94,7 @@ Q_SIGNALS:
     void countChanged();
     void busyImportingChanged();
     void autoGenerateProxiesChanged();
+    void selectedAssetChanged();
     void assetImported(const QString& assetId, const QString& assetName);
     void importFailed(const QString& filePath, const QString& errorMessage);
 
@@ -122,6 +128,7 @@ private:
 
     bool autoGenerateProxies_ = false;
     int pendingImports_ = 0;
+    QString selectedAssetId_;
 
     std::mutex importMutex_;
     std::condition_variable importCv_;

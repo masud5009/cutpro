@@ -1,8 +1,11 @@
 #include <cutpro/render/rhi/rhi_context.h>
 
+#include <QtCore/QCoreApplication>
 #include <QtCore/QFile>
 #include <QtCore/QString>
+#include <QtGui/QGuiApplication>
 
+#include <memory>
 #include <mutex>
 
 // Must live at global namespace scope for Qt's Q_INIT_RESOURCE macro on static libraries.
@@ -15,6 +18,17 @@ namespace cutpro::render {
 void ensureRenderShadersRegistered() {
     static std::once_flag sOnce;
     std::call_once(sOnce, []() { cutproInitShaderResourceOnce(); });
+}
+
+void ensureGuiPlatformInitialized() {
+    if (QGuiApplication::instance() != nullptr || QCoreApplication::instance() != nullptr) {
+        return;
+    }
+    static int sArgc = 1;
+    static char sArg0[] = "cutpro_headless";
+    static char* sArgv[] = {sArg0, nullptr};
+    static auto sHeadlessApp = std::make_unique<QGuiApplication>(sArgc, sArgv);
+    (void)sHeadlessApp;
 }
 
 core::Result<QShader> loadEmbeddedShader(std::string_view resourcePath) {

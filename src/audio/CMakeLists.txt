@@ -1,6 +1,7 @@
 add_library(cutpro_audio STATIC
     audio_module.cpp
     miniaudio_impl.cpp
+    dsp/wsola_time_stretcher.cpp
     engine/lock_free_pcm_ring_buffer.cpp
     engine/master_audio_clock.cpp
     engine/audio_prefetch_worker.cpp

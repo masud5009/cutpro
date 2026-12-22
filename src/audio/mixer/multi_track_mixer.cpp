@@ -1,5 +1,6 @@
 #include <cutpro/audio/mixer/multi_track_mixer.h>
 
+#include <cutpro/audio/dsp/wsola_time_stretcher.h>
 #include <cutpro/audio/mixer/audio_clip_decoder.h>
 
 #include <algorithm>
@@ -71,11 +72,57 @@ namespace {
     return out;
 }
 
+// 4-point Catmull-Rom cubic Hermite interpolation on interleaved stereo PCM (`rawStereo` of `rawFrames` length).
+inline void sampleCatmullRomStereo(const float* rawStereo,
+                                   std::size_t rawFrames,
+                                   double relPos,
+                                   float& outL,
+                                   float& outR) noexcept {
+    if (rawFrames == 0) {
+        outL = 0.0f;
+        outR = 0.0f;
+        return;
+    }
+    const auto maxIdx = static_cast<std::int64_t>(rawFrames - 1U);
+    const auto base = static_cast<std::int64_t>(std::floor(relPos));
+    const auto f = static_cast<float>(std::clamp(relPos - static_cast<double>(base), 0.0, 1.0));
+
+    const auto i0 = static_cast<std::size_t>(std::clamp<std::int64_t>(base - 1, 0, maxIdx));
+    const auto i1 = static_cast<std::size_t>(std::clamp<std::int64_t>(base, 0, maxIdx));
+    const auto i2 = static_cast<std::size_t>(std::clamp<std::int64_t>(base + 1, 0, maxIdx));
+    const auto i3 = static_cast<std::size_t>(std::clamp<std::int64_t>(base + 2, 0, maxIdx));
+
+    auto evalCubic = [f](float y0, float y1, float y2, float y3) noexcept -> float {
+        const float c0 = y1;
+        const float c1 = 0.5f * (y2 - y0);
+        const float c2 = y0 - 2.5f * y1 + 2.0f * y2 - 0.5f * y3;
+        const float c3 = 0.5f * (y3 - y0) + 1.5f * (y1 - y2);
+        return c0 + f * (c1 + f * (c2 + f * c3));
+    };
+
+    outL = evalCubic(rawStereo[i0 * 2U + 0],
+                     rawStereo[i1 * 2U + 0],
+                     rawStereo[i2 * 2U + 0],
+                     rawStereo[i3 * 2U + 0]);
+    outR = evalCubic(rawStereo[i0 * 2U + 1],
+                     rawStereo[i1 * 2U + 1],
+                     rawStereo[i2 * 2U + 1],
+                     rawStereo[i3 * 2U + 1]);
+}
+
 } // namespace
 
 struct MultiTrackMixer::Impl {
     struct CachedDecoderEntry {
         std::unique_ptr<AudioClipDecoder> decoder;
+        WsolaTimeStretcher stretcher;
+        bool stretcherInitialized = false;
+        core::TimeRemap stretcherRemap{};
+        std::int64_t stretcherClipDurSamples = 0;
+        std::int64_t stretcherSourceIn = 0;
+        std::int64_t stretcherSourceSpan = 0;
+        float extremeSpeedGain = 1.0f;
+        std::int64_t lastGainOutputSample = -1;
         std::list<std::string>::iterator lruIt;
     };
 
@@ -87,15 +134,15 @@ struct MultiTrackMixer::Impl {
     Impl(std::size_t cap, AudioMediaPathResolver r)
         : maxDecoders(std::max<std::size_t>(1, cap)), resolver(std::move(r)) {}
 
-    AudioClipDecoder* getOrOpenDecoder(const std::string& scopeKey,
-                                       const core::ClipId& clipId,
-                                       const std::filesystem::path& path,
-                                       std::uint32_t sampleRate) {
+    CachedDecoderEntry* getOrOpenDecoderEntry(const std::string& scopeKey,
+                                              const core::ClipId& clipId,
+                                              const std::filesystem::path& path,
+                                              std::uint32_t sampleRate) {
         const std::string key = scopeKey + "|" + clipId.value() + "|" + pathToUtf8Key(path) + "|" +
                                 std::to_string(sampleRate);
         if (const auto it = decoderCache.find(key); it != decoderCache.end()) {
             lruKeys.splice(lruKeys.begin(), lruKeys, it->second.lruIt);
-            return it->second.decoder.get();
+            return &(it->second);
         }
 
         auto opened = AudioClipDecoder::open(path, sampleRate);
@@ -110,10 +157,11 @@ struct MultiTrackMixer::Impl {
         }
 
         lruKeys.push_front(key);
-        AudioClipDecoder* rawPtr = opened.value().get();
-        decoderCache.emplace(
-            key, CachedDecoderEntry{std::move(opened.value()), lruKeys.begin()});
-        return rawPtr;
+        CachedDecoderEntry entry;
+        entry.decoder = std::move(opened.value());
+        entry.lruIt = lruKeys.begin();
+        auto [insIt, _] = decoderCache.emplace(key, std::move(entry));
+        return &(insIt->second);
     }
 
     void mixSequenceRecursive(const core::SequenceSnapshot& seq,
@@ -223,13 +271,241 @@ struct MultiTrackMixer::Impl {
                     clipDurSamples);
                 const std::int64_t fadeOutStart = clipDurSamples - fadeOutSamples;
 
-                // Determine constant speed factor (default 1.0x)
-                double speedRate = 1.0;
-                if (clip->timeRemap.mode == core::TimeRemapMode::Constant) {
-                    speedRate = std::max(0.05, clip->timeRemap.rate);
+                // Freeze-frame holds (`0x`) and extreme constant speeds (`< 0.1x` or `> 8.0x`) output silence cleanly!
+                if (clip->timeRemap.isFreezeFrame()) {
+                    continue;
                 }
+
+                const bool isSpeedRamp =
+                    (clip->timeRemap.mode == core::TimeRemapMode::SpeedRampCurve);
+                double speedRate = 1.0;
+                if (!isSpeedRamp) {
+                    speedRate = clip->timeRemap.rate;
+                    if (!std::isfinite(speedRate) ||
+                        speedRate < WsolaTimeStretcher::kMinSupportedSpeed ||
+                        speedRate > WsolaTimeStretcher::kMaxAudibleSpeed) {
+                        continue;
+                    }
+                } else {
+                    speedRate = clip->timeRemap.averageNormalizedSpeed();
+                }
+
+                const bool isReversed = clip->timeRemap.reverse;
+                const bool preservePitch = clip->timeRemap.preservePitch;
+                const double srDouble = static_cast<double>(sampleRate);
+                const double clipDurSec =
+                    std::max(1e-6, static_cast<double>(clipDurSamples) / srDouble);
                 const std::int64_t sourceInSample =
                     clip->sourceIn.toSampleIndex(sr64, core::RoundingMode::Nearest);
+                const core::RationalTime effSourceSpanRt =
+                    clip->timeRemap.effectiveSourceSpan(clip->duration);
+                const std::int64_t clipSourceSpanSamples = std::max<std::int64_t>(
+                    1,
+                    effSourceSpanRt.toSampleIndex(sr64, core::RoundingMode::Nearest));
+                const double clipSourceSpanSec =
+                    static_cast<double>(clipSourceSpanSamples) / srDouble;
+
+                // Continuous forward virtual-source position mapper `[0 .. clipSourceSpanSamples]`
+                auto mapOutputFrameToVirtualSource = [&](std::int64_t clipLocalFrame) -> double {
+                    if (!isSpeedRamp) {
+                        return static_cast<double>(clipLocalFrame) * speedRate;
+                    }
+                    const double localSec =
+                        std::clamp(static_cast<double>(clipLocalFrame) / srDouble, 0.0, clipDurSec);
+                    return clip->timeRemap.evaluateForwardSourceOffsetSeconds(
+                               localSec, clipDurSec, clipSourceSpanSec) *
+                           srDouble;
+                };
+
+                // Shared continuous variable-rate & constant-rate resampler (Catmull-Rom varispeed + anchored WSOLA)
+                auto renderRemappedSource = [&](const StereoSourceReader& directionalReader,
+                                                CachedDecoderEntry* optCacheEntry) {
+                    constexpr std::size_t kRampSubBlock = 64U;
+                    const float gainStepPerSample =
+                        1.0f / std::max(16.0f, static_cast<float>(sampleRate) * 0.0015f); // 1.5 ms de-click!
+
+                    if (!isSpeedRamp && std::abs(speedRate - 1.0) < 1e-5) {
+                        directionalReader(clipLocalStartSample, overlapFrames, nestedScratch.data());
+                        return;
+                    }
+
+                    if (!preservePitch) {
+                        // Continuous Catmull-Rom Cubic Hermite Varispeed along `mapToSourceTime()`
+                        for (std::size_t bPos = 0; bPos < overlapFrames; bPos += kRampSubBlock) {
+                            const std::size_t bLen = std::min(kRampSubBlock, overlapFrames - bPos);
+                            const std::int64_t f0 =
+                                clipLocalStartSample + static_cast<std::int64_t>(bPos);
+                            const std::int64_t f1 = f0 + static_cast<std::int64_t>(bLen);
+
+                            const double p0 = mapOutputFrameToVirtualSource(f0);
+                            const double p1 = mapOutputFrameToVirtualSource(f1);
+                            const double v0 = isSpeedRamp
+                                                  ? clip->timeRemap.evaluateInstantaneousSpeed(
+                                                        core::RationalTime::fromSamples(f0, sr64),
+                                                        clip->duration)
+                                                  : speedRate;
+                            const double v1 = isSpeedRamp
+                                                  ? clip->timeRemap.evaluateInstantaneousSpeed(
+                                                        core::RationalTime::fromSamples(f1, sr64),
+                                                        clip->duration)
+                                                  : speedRate;
+
+                            const double bSpan = static_cast<double>(bLen);
+                            const auto minVirt = static_cast<std::int64_t>(
+                                                     std::floor(std::min(p0, p1))) -
+                                                 2;
+                            const auto maxVirt = static_cast<std::int64_t>(
+                                                     std::ceil(std::max(p0, p1))) +
+                                                 4;
+                            const auto rawCount = static_cast<std::size_t>(
+                                std::max<std::int64_t>(4, maxVirt - minVirt));
+
+                            clipRawBuf.resize(rawCount * 2U);
+                            directionalReader(minVirt, rawCount, clipRawBuf.data());
+
+                            float curAudibleGain =
+                                (optCacheEntry != nullptr &&
+                                 optCacheEntry->lastGainOutputSample == f0)
+                                    ? optCacheEntry->extremeSpeedGain
+                                    : ((v0 <= WsolaTimeStretcher::kMaxAudibleSpeed) ? 1.0f : 0.0f);
+                            const float targetGain =
+                                (0.5 * (v0 + v1) <= WsolaTimeStretcher::kMaxAudibleSpeed) ? 1.0f
+                                                                                          : 0.0f;
+
+                            const double invLen = 1.0 / bSpan;
+                            for (std::size_t i = 0; i < bLen; ++i) {
+                                // Cubic Hermite phase trajectory `p(tau)` matching endpoints & slopes
+                                const double tau = static_cast<double>(i) * invLen;
+                                const double tau2 = tau * tau;
+                                const double tau3 = tau2 * tau;
+                                const double h00 = 2.0 * tau3 - 3.0 * tau2 + 1.0;
+                                const double h10 = tau3 - 2.0 * tau2 + tau;
+                                const double h01 = -2.0 * tau3 + 3.0 * tau2;
+                                const double h11 = tau3 - tau2;
+                                const double exactVirt =
+                                    h00 * p0 + h10 * (v0 * bSpan) + h01 * p1 + h11 * (v1 * bSpan);
+
+                                float sL = 0.0f;
+                                float sR = 0.0f;
+                                sampleCatmullRomStereo(
+                                    clipRawBuf.data(),
+                                    rawCount,
+                                    exactVirt - static_cast<double>(minVirt),
+                                    sL,
+                                    sR);
+
+                                if (curAudibleGain < targetGain) {
+                                    curAudibleGain =
+                                        std::min(targetGain, curAudibleGain + gainStepPerSample);
+                                } else if (curAudibleGain > targetGain) {
+                                    curAudibleGain =
+                                        std::max(targetGain, curAudibleGain - gainStepPerSample);
+                                }
+
+                                nestedScratch[(bPos + i) * 2U + 0] = sL * curAudibleGain;
+                                nestedScratch[(bPos + i) * 2U + 1] = sR * curAudibleGain;
+                            }
+
+                            if (optCacheEntry != nullptr) {
+                                optCacheEntry->extremeSpeedGain = curAudibleGain;
+                                optCacheEntry->lastGainOutputSample = f1;
+                            }
+                        }
+                        return;
+                    }
+
+                    // Pitch-Preserving Stereo Phase-Locked WSOLA (anchored hop-by-hop to `mapToSourceTime`!)
+                    WsolaTimeStretcher localStretcher;
+                    WsolaTimeStretcher* stretcherPtr = &localStretcher;
+
+                    if (optCacheEntry != nullptr) {
+                        stretcherPtr = &optCacheEntry->stretcher;
+                        const bool needsReset =
+                            !optCacheEntry->stretcherInitialized ||
+                            stretcherPtr->nextOutputFrame() != clipLocalStartSample ||
+                            stretcherPtr->sampleRate() != sampleRate ||
+                            optCacheEntry->stretcherClipDurSamples != clipDurSamples ||
+                            optCacheEntry->stretcherSourceIn != sourceInSample ||
+                            optCacheEntry->stretcherSourceSpan != clipSourceSpanSamples ||
+                            optCacheEntry->stretcherRemap != clip->timeRemap;
+
+                        if (needsReset) {
+                            if (isSpeedRamp) {
+                                stretcherPtr->resetAnchored(sampleRate,
+                                                            clipLocalStartSample,
+                                                            mapOutputFrameToVirtualSource,
+                                                            directionalReader);
+                            } else {
+                                stretcherPtr->reset(sampleRate,
+                                                    speedRate,
+                                                    clipLocalStartSample,
+                                                    directionalReader);
+                            }
+                            optCacheEntry->stretcherInitialized = true;
+                            optCacheEntry->stretcherRemap = clip->timeRemap;
+                            optCacheEntry->stretcherClipDurSamples = clipDurSamples;
+                            optCacheEntry->stretcherSourceIn = sourceInSample;
+                            optCacheEntry->stretcherSourceSpan = clipSourceSpanSamples;
+                        }
+                    } else {
+                        if (isSpeedRamp) {
+                            stretcherPtr->resetAnchored(sampleRate,
+                                                        clipLocalStartSample,
+                                                        mapOutputFrameToVirtualSource,
+                                                        directionalReader);
+                        } else {
+                            stretcherPtr->reset(
+                                sampleRate, speedRate, clipLocalStartSample, directionalReader);
+                        }
+                    }
+
+                    if (isSpeedRamp) {
+                        stretcherPtr->pullFramesAnchored(overlapFrames,
+                                                         nestedScratch.data(),
+                                                         mapOutputFrameToVirtualSource,
+                                                         directionalReader);
+
+                        // Apply 1.5 ms smooth mute/unmute ramp across any extreme `> 8.0x` spikes
+                        float curAudibleGain =
+                            (optCacheEntry != nullptr &&
+                             optCacheEntry->lastGainOutputSample == clipLocalStartSample)
+                                ? optCacheEntry->extremeSpeedGain
+                                : ((clip->timeRemap.evaluateInstantaneousSpeed(
+                                        core::RationalTime::fromSamples(clipLocalStartSample, sr64),
+                                        clip->duration) <= WsolaTimeStretcher::kMaxAudibleSpeed)
+                                       ? 1.0f
+                                       : 0.0f);
+                        for (std::size_t bPos = 0; bPos < overlapFrames; bPos += kRampSubBlock) {
+                            const std::size_t bLen = std::min(kRampSubBlock, overlapFrames - bPos);
+                            const std::int64_t midF =
+                                clipLocalStartSample +
+                                static_cast<std::int64_t>(bPos + bLen / 2U);
+                            const double instSpd = clip->timeRemap.evaluateInstantaneousSpeed(
+                                core::RationalTime::fromSamples(midF, sr64), clip->duration);
+                            const float targetGain =
+                                (instSpd <= WsolaTimeStretcher::kMaxAudibleSpeed) ? 1.0f : 0.0f;
+                            for (std::size_t i = 0; i < bLen; ++i) {
+                                if (curAudibleGain < targetGain) {
+                                    curAudibleGain =
+                                        std::min(targetGain, curAudibleGain + gainStepPerSample);
+                                } else if (curAudibleGain > targetGain) {
+                                    curAudibleGain =
+                                        std::max(targetGain, curAudibleGain - gainStepPerSample);
+                                }
+                                nestedScratch[(bPos + i) * 2U + 0] *= curAudibleGain;
+                                nestedScratch[(bPos + i) * 2U + 1] *= curAudibleGain;
+                            }
+                        }
+                        if (optCacheEntry != nullptr) {
+                            optCacheEntry->extremeSpeedGain = curAudibleGain;
+                            optCacheEntry->lastGainOutputSample =
+                                clipLocalStartSample + static_cast<std::int64_t>(overlapFrames);
+                        }
+                    } else {
+                        stretcherPtr->pullFrames(
+                            overlapFrames, nestedScratch.data(), directionalReader);
+                    }
+                };
 
                 // Fetch or synthesize clip's unattenuated stereo source samples into `nestedScratch`
                 nestedScratch.assign(overlapFrames * 2U, 0.0f);
@@ -240,71 +516,114 @@ struct MultiTrackMixer::Impl {
                     if (asset != nullptr && asset->audio.has_value()) {
                         const std::filesystem::path mediaPath =
                             resolver ? resolver(*asset) : asset->filePath;
-                        AudioClipDecoder* dec =
-                            getOrOpenDecoder(scopePrefix, clip->id, mediaPath, sampleRate);
-                        if (dec != nullptr) {
-                            if (std::abs(speedRate - 1.0) < 1e-6 && !clip->timeRemap.reverse) {
-                                const std::int64_t srcReadStart =
-                                    sourceInSample + clipLocalStartSample;
-                                hasAudioSamples = dec->readStereoFrames(
-                                    srcReadStart, overlapFrames, nestedScratch.data());
-                            } else {
-                                // Constant speed resampling via linear fractional interpolation
-                                const double firstSrcPos =
-                                    static_cast<double>(sourceInSample) +
-                                    static_cast<double>(clipLocalStartSample) * speedRate;
-                                const double lastSrcPos =
-                                    static_cast<double>(sourceInSample) +
-                                    static_cast<double>(clipLocalStartSample +
-                                                        static_cast<std::int64_t>(overlapFrames)) *
-                                        speedRate;
-                                const auto minSrcSample =
-                                    static_cast<std::int64_t>(std::floor(std::min(firstSrcPos, lastSrcPos)));
-                                const auto maxSrcSample =
-                                    static_cast<std::int64_t>(std::ceil(std::max(firstSrcPos, lastSrcPos))) + 2;
-                                const auto rawCount =
-                                    static_cast<std::size_t>(std::max<std::int64_t>(2, maxSrcSample - minSrcSample));
+                        CachedDecoderEntry* entry =
+                            getOrOpenDecoderEntry(scopePrefix, clip->id, mediaPath, sampleRate);
+                        if (entry != nullptr && entry->decoder != nullptr) {
+                            AudioClipDecoder* dec = entry->decoder.get();
 
-                                clipRawBuf.resize(rawCount * 2U);
-                                if (dec->readStereoFrames(minSrcSample, rawCount, clipRawBuf.data())) {
-                                    hasAudioSamples = true;
-                                    for (std::size_t i = 0; i < overlapFrames; ++i) {
-                                        const double exactSrc =
-                                            static_cast<double>(sourceInSample) +
-                                            static_cast<double>(clipLocalStartSample +
-                                                                static_cast<std::int64_t>(i)) *
-                                                speedRate;
-                                        const double rel = exactSrc - static_cast<double>(minSrcSample);
-                                        const auto idx0 = static_cast<std::size_t>(
-                                            std::clamp<std::int64_t>(static_cast<std::int64_t>(std::floor(rel)),
-                                                                     0,
-                                                                     static_cast<std::int64_t>(rawCount - 1)));
-                                        const std::size_t idx1 = std::min(idx0 + 1U, rawCount - 1U);
-                                        const auto frac = static_cast<float>(
-                                            std::clamp(rel - static_cast<double>(idx0), 0.0, 1.0));
-                                        nestedScratch[i * 2U + 0] =
-                                            clipRawBuf[idx0 * 2U + 0] * (1.0f - frac) +
-                                            clipRawBuf[idx1 * 2U + 0] * frac;
-                                        nestedScratch[i * 2U + 1] =
-                                            clipRawBuf[idx0 * 2U + 1] * (1.0f - frac) +
-                                            clipRawBuf[idx1 * 2U + 1] * frac;
+                            // Bounded directional clip source reader: maps virtual clip-source frame
+                            // `[0 .. clipSourceSpanSamples)` to forward or reversed media PCM!
+                            StereoSourceReader readDirectionalSource = [&](std::int64_t virtualStart,
+                                                                           std::size_t count,
+                                                                           float* dstStereo) {
+                                std::memset(dstStereo, 0, count * 2U * sizeof(float));
+                                const std::int64_t reqEnd =
+                                    virtualStart + static_cast<std::int64_t>(count);
+                                const std::int64_t validStart =
+                                    std::max<std::int64_t>(0, virtualStart);
+                                const std::int64_t validEnd =
+                                    std::min<std::int64_t>(clipSourceSpanSamples, reqEnd);
+                                if (validEnd <= validStart) {
+                                    return;
+                                }
+
+                                const auto dstOff =
+                                    static_cast<std::size_t>(validStart - virtualStart);
+                                const auto validCount =
+                                    static_cast<std::size_t>(validEnd - validStart);
+                                float* subDst = dstStereo + dstOff * 2U;
+
+                                if (!isReversed) {
+                                    (void)dec->readStereoFrames(
+                                        sourceInSample + validStart, validCount, subDst);
+                                } else {
+                                    const std::int64_t mediaReadStart =
+                                        sourceInSample + (clipSourceSpanSamples - validEnd);
+                                    if (dec->readStereoFrames(mediaReadStart, validCount, subDst)) {
+                                        for (std::size_t lo = 0, hi = validCount - 1U; lo < hi;
+                                             ++lo, --hi) {
+                                            std::swap(subDst[lo * 2U + 0], subDst[hi * 2U + 0]);
+                                            std::swap(subDst[lo * 2U + 1], subDst[hi * 2U + 1]);
+                                        }
                                     }
                                 }
-                            }
+                            };
+
+                            renderRemappedSource(readDirectionalSource, entry);
+                            hasAudioSamples = true;
                         }
                     }
                 } else if (const auto* nestedSrc =
                                std::get_if<core::SequenceClipSource>(&clip->source)) {
                     if (const auto nestedSnap = seq.findNestedSequence(nestedSrc->sequenceId)) {
-                        const std::int64_t nestedStart = sourceInSample + clipLocalStartSample;
-                        mixSequenceRecursive(*nestedSnap,
-                                             nestedStart,
-                                             overlapFrames,
-                                             sampleRate,
-                                             nestedScratch.data(),
-                                             depth + 1,
-                                             scopePrefix + ">" + clip->id.value());
-                        hasAudioSamples = true;
+                        if (!isSpeedRamp && std::abs(speedRate - 1.0) < 1e-5 && !isReversed) {
+                            const std::int64_t nestedStart = sourceInSample + clipLocalStartSample;
+                            mixSequenceRecursive(*nestedSnap,
+                                                 nestedStart,
+                                                 overlapFrames,
+                                                 sampleRate,
+                                                 nestedScratch.data(),
+                                                 depth + 1,
+                                                 scopePrefix + ">" + clip->id.value());
+                            hasAudioSamples = true;
+                        } else {
+                            StereoSourceReader readNestedDirectional = [&](std::int64_t virtualStart,
+                                                                           std::size_t count,
+                                                                           float* dstStereo) {
+                                std::memset(dstStereo, 0, count * 2U * sizeof(float));
+                                const std::int64_t reqEnd =
+                                    virtualStart + static_cast<std::int64_t>(count);
+                                const std::int64_t validStart =
+                                    std::max<std::int64_t>(0, virtualStart);
+                                const std::int64_t validEnd =
+                                    std::min<std::int64_t>(clipSourceSpanSamples, reqEnd);
+                                if (validEnd <= validStart) {
+                                    return;
+                                }
+                                const auto dstOff =
+                                    static_cast<std::size_t>(validStart - virtualStart);
+                                const auto validCount =
+                                    static_cast<std::size_t>(validEnd - validStart);
+                                float* subDst = dstStereo + dstOff * 2U;
+                                if (!isReversed) {
+                                    mixSequenceRecursive(*nestedSnap,
+                                                         sourceInSample + validStart,
+                                                         validCount,
+                                                         sampleRate,
+                                                         subDst,
+                                                         depth + 1,
+                                                         scopePrefix + ">" + clip->id.value());
+                                } else {
+                                    const std::int64_t nestedStart =
+                                        sourceInSample + (clipSourceSpanSamples - validEnd);
+                                    mixSequenceRecursive(*nestedSnap,
+                                                         nestedStart,
+                                                         validCount,
+                                                         sampleRate,
+                                                         subDst,
+                                                         depth + 1,
+                                                         scopePrefix + ">" + clip->id.value());
+                                    for (std::size_t lo = 0, hi = validCount - 1U; lo < hi;
+                                         ++lo, --hi) {
+                                        std::swap(subDst[lo * 2U + 0], subDst[hi * 2U + 0]);
+                                        std::swap(subDst[lo * 2U + 1], subDst[hi * 2U + 1]);
+                                    }
+                                }
+                            };
+
+                            renderRemappedSource(readNestedDirectional, nullptr);
+                            hasAudioSamples = true;
+                        }
                     }
                 }
 
@@ -362,6 +681,19 @@ struct MultiTrackMixer::Impl {
                         if (fadeOutSamples > 0 && localS >= fadeOutStart) {
                             fade *= static_cast<float>(clipDurSamples - localS) /
                                     static_cast<float>(fadeOutSamples);
+                        }
+                        // 1.5 ms micro de-click ramp on reversed / stretched / speed-ramped clip boundaries
+                        if ((isReversed || isSpeedRamp || std::abs(speedRate - 1.0) > 1e-5) &&
+                            clipDurSamples > 256) {
+                            const auto microRamp =
+                                std::max<std::int64_t>(16, sr64 * 15 / 10000); // ~72 samples at 48 kHz
+                            if (fadeInSamples == 0 && localS < microRamp) {
+                                fade *= static_cast<float>(localS) / static_cast<float>(microRamp);
+                            }
+                            if (fadeOutSamples == 0 && localS >= (clipDurSamples - microRamp)) {
+                                fade *= static_cast<float>(clipDurSamples - localS) /
+                                        static_cast<float>(microRamp);
+                            }
                         }
                         fade = std::clamp(fade, 0.0f, 1.0f);
 

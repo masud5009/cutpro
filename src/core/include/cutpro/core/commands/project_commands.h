@@ -88,4 +88,21 @@ private:
     std::string description_;
 };
 
+class AddTrackCommand final : public ICommand {
+public:
+    AddTrackCommand(SequenceId sequenceId,
+                    Track newTrack,
+                    std::optional<std::size_t> insertIndex = std::nullopt);
+
+    [[nodiscard]] Result<void> execute(Project& project) override;
+    [[nodiscard]] Result<void> undo(Project& project) override;
+    [[nodiscard]] std::string description() const override;
+
+private:
+    SequenceId sequenceId_;
+    Track track_;
+    std::optional<std::size_t> requestedIndex_;
+    std::size_t actualInsertedIndex_ = 0;
+};
+
 } // namespace cutpro::core

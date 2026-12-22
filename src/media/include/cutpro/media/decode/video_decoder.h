@@ -8,6 +8,7 @@
 #include <filesystem>
 #include <memory>
 #include <stop_token>
+#include <vector>
 
 namespace cutpro::media {
 
@@ -40,6 +41,14 @@ public:
     // (`frame.pts <= targetPts < nextFrame.pts`), never assuming `frameIndex / fps`.
     [[nodiscard]] core::Result<std::shared_ptr<const VideoFrame>> decodeFrameAt(
         const core::RationalTime& targetPts,
+        std::stop_token stopToken = {});
+
+    // Decodes a bounded forward GOP window covering `[windowStartPts, windowEndPts]` (capped at
+    // `maxFrames` to keep RAM strictly bounded) in ascending PTS order with VFR-accurate durations.
+    [[nodiscard]] core::Result<std::vector<std::shared_ptr<const VideoFrame>>> decodeRange(
+        const core::RationalTime& windowStartPts,
+        const core::RationalTime& windowEndPts,
+        std::size_t maxFrames = 48,
         std::stop_token stopToken = {});
 
     [[nodiscard]] ActiveDecodeBackend activeBackend() const noexcept;

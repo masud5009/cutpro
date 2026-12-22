@@ -3,11 +3,13 @@
 #include "controllers/project_controller.h"
 #include "viewmodels/media_bin_model.h"
 
+#include <cutpro/ai/segmentation/alpha_matte_cache.h>
 #include <cutpro/audio/engine/audio_output_device.h>
 #include <cutpro/audio/engine/audio_prefetch_worker.h>
 #include <cutpro/audio/engine/lock_free_pcm_ring_buffer.h>
 #include <cutpro/audio/engine/master_audio_clock.h>
 #include <cutpro/core/jobs/scrub_coalescer.h>
+#include <cutpro/core/timeline/trim_tools.h>
 #include <cutpro/media/cache/frame_cache.h>
 #include <cutpro/media/decode/decoder_pool.h>
 #include <cutpro/media/proxy/media_source_resolver.h>
@@ -44,6 +46,20 @@ class PlaybackController : public QObject {
     Q_PROPERTY(double masterVolume READ masterVolume WRITE setMasterVolume NOTIFY audioControlsChanged)
     Q_PROPERTY(bool masterMuted READ masterMuted WRITE setMasterMuted NOTIFY audioControlsChanged)
     Q_PROPERTY(double sequenceAspectRatio READ sequenceAspectRatio NOTIFY sequenceAspectChanged)
+
+    // Dual-Up (`OUT | IN`) Trim Monitor HUD properties (active during Ripple/Roll/Slip/Slide drags)
+    Q_PROPERTY(bool isTrimMonitorActive READ isTrimMonitorActive NOTIFY trimMonitorChanged)
+    Q_PROPERTY(QString trimToolBadge READ trimToolBadge NOTIFY trimMonitorChanged)
+    Q_PROPERTY(QString trimLeftLabel READ trimLeftLabel NOTIFY trimMonitorChanged)
+    Q_PROPERTY(QString trimRightLabel READ trimRightLabel NOTIFY trimMonitorChanged)
+    Q_PROPERTY(QString trimLeftClipName READ trimLeftClipName NOTIFY trimMonitorChanged)
+    Q_PROPERTY(QString trimRightClipName READ trimRightClipName NOTIFY trimMonitorChanged)
+    Q_PROPERTY(QString trimDeltaText READ trimDeltaText NOTIFY trimMonitorChanged)
+    Q_PROPERTY(QString trimLeftHandleText READ trimLeftHandleText NOTIFY trimMonitorChanged)
+    Q_PROPERTY(QString trimRightHandleText READ trimRightHandleText NOTIFY trimMonitorChanged)
+    Q_PROPERTY(bool trimLeftAtLimit READ trimLeftAtLimit NOTIFY trimMonitorChanged)
+    Q_PROPERTY(bool trimRightAtLimit READ trimRightAtLimit NOTIFY trimMonitorChanged)
+    Q_PROPERTY(bool trimSyncLockClamped READ trimSyncLockClamped NOTIFY trimMonitorChanged)
 
 public:
     PlaybackController(ProjectController& projectController,
@@ -87,6 +103,28 @@ public:
     [[nodiscard]] const audio::MasterAudioClock& masterClock() const noexcept { return clock_; }
     [[nodiscard]] std::size_t gpuTextureBudgetBytes() const noexcept { return gpuTextureBudgetBytes_; }
     [[nodiscard]] std::shared_ptr<const render::RenderFrameDescriptor> latestFrameDescriptor() const;
+    [[nodiscard]] std::shared_ptr<const render::DualRenderFrameDescriptor>
+    latestDualFrameDescriptor() const;
+
+    void setAlphaMatteCache(std::shared_ptr<ai::AlphaMatteCache> cache);
+
+    // Activates or clears Dual-Up (`OUT | IN`) Trim Monitor mode off-thread on the shared QRhi.
+    void setTrimMonitorState(const core::TrimMonitorState& state);
+    void clearTrimMonitorState();
+    [[nodiscard]] std::optional<core::TrimMonitorState> currentTrimMonitorState() const;
+
+    [[nodiscard]] bool isTrimMonitorActive() const;
+    [[nodiscard]] QString trimToolBadge() const;
+    [[nodiscard]] QString trimLeftLabel() const;
+    [[nodiscard]] QString trimRightLabel() const;
+    [[nodiscard]] QString trimLeftClipName() const;
+    [[nodiscard]] QString trimRightClipName() const;
+    [[nodiscard]] QString trimDeltaText() const;
+    [[nodiscard]] QString trimLeftHandleText() const;
+    [[nodiscard]] QString trimRightHandleText() const;
+    [[nodiscard]] bool trimLeftAtLimit() const;
+    [[nodiscard]] bool trimRightAtLimit() const;
+    [[nodiscard]] bool trimSyncLockClamped() const;
 
     Q_INVOKABLE void play();
     Q_INVOKABLE void pause();
@@ -107,6 +145,7 @@ Q_SIGNALS:
     void proxiesEnabledChanged();
     void audioControlsChanged();
     void sequenceAspectChanged();
+    void trimMonitorChanged();
     void frameReady();
 
 private:
@@ -138,6 +177,13 @@ private:
 
     mutable std::mutex latestFrameMutex_;
     std::shared_ptr<const render::RenderFrameDescriptor> latestFrameDesc_;
+    std::shared_ptr<const render::DualRenderFrameDescriptor> latestDualFrameDesc_;
+
+    mutable std::mutex trimMonitorMutex_;
+    std::optional<core::TrimMonitorState> trimMonitorState_;
+
+    mutable std::mutex matteCacheMutex_;
+    std::shared_ptr<ai::AlphaMatteCache> alphaMatteCache_;
 
     double masterVolume_ = 1.0;
     bool masterMuted_ = false;

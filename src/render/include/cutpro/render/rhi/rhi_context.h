@@ -28,6 +28,10 @@ struct RhiInitOptions {
 // Ensures embedded `.qsb` shader resources inside static `cutpro_render` are registered.
 void ensureRenderShadersRegistered();
 
+// Ensures a headless-compatible `QGuiApplication` exists so DirectWrite/HarfBuzz font shaping
+// (`QTextLayout`) and `QImageReader` plugins work inside headless unit tests and CLI exports.
+void ensureGuiPlatformInitialized();
+
 // Loads a precompiled `.qsb` shader bundle from Qt resources (e.g. ":/cutpro/shaders/compositor.vert.qsb").
 [[nodiscard]] core::Result<QShader> loadEmbeddedShader(std::string_view resourcePath);
 

@@ -9,6 +9,7 @@ Result<std::shared_ptr<const SequenceSnapshot>> SequenceSnapshot::buildRecursive
     const SequenceId& sequenceId,
     std::uint64_t version,
     const std::shared_ptr<const AssetLibrary>& sharedAssets,
+    const std::shared_ptr<const TemplateManifest>& sharedManifest,
     std::unordered_map<SequenceId, std::shared_ptr<const SequenceSnapshot>>& builtCache) {
     if (const auto cachedIt = builtCache.find(sequenceId); cachedIt != builtCache.end()) {
         return cachedIt->second;
@@ -32,6 +33,7 @@ Result<std::shared_ptr<const SequenceSnapshot>> SequenceSnapshot::buildRecursive
     snap->colorSpace_ = srcSeq.colorSpace;
     snap->masterBus_ = srcSeq.masterBus;
     snap->assets_ = sharedAssets;
+    snap->templateManifest_ = sharedManifest;
 
     RationalTime maxEnd{0, srcSeq.frameRate};
     snap->tracks_.reserve(srcSeq.tracks.size());
@@ -52,7 +54,12 @@ Result<std::shared_ptr<const SequenceSnapshot>> SequenceSnapshot::buildRecursive
             if (const auto* nestedSrc = std::get_if<SequenceClipSource>(&clip.source)) {
                 if (!snap->nestedSequences_.contains(nestedSrc->sequenceId)) {
                     const auto childRes = buildRecursive(
-                        project, nestedSrc->sequenceId, version, sharedAssets, builtCache);
+                        project,
+                        nestedSrc->sequenceId,
+                        version,
+                        sharedAssets,
+                        sharedManifest,
+                        builtCache);
                     if (!childRes) {
                         return childRes;
                     }
@@ -137,8 +144,10 @@ Result<std::shared_ptr<const SequenceSnapshot>> SequenceSnapshot::create(
     }
 
     const auto sharedAssets = std::make_shared<const AssetLibrary>(project.assets);
+    const auto sharedManifest =
+        std::make_shared<const TemplateManifest>(project.templateManifest);
     std::unordered_map<SequenceId, std::shared_ptr<const SequenceSnapshot>> builtCache;
-    return buildRecursive(project, sequenceId, version, sharedAssets, builtCache);
+    return buildRecursive(project, sequenceId, version, sharedAssets, sharedManifest, builtCache);
 }
 
 std::vector<SequenceSnapshot::ActiveClipRef> SequenceSnapshot::clipsAt(
@@ -186,6 +195,18 @@ std::shared_ptr<const SequenceSnapshot> SequenceSnapshot::findNestedSequence(
     const SequenceId& nestedId) const noexcept {
     const auto it = nestedSequences_.find(nestedId);
     return it != nestedSequences_.end() ? it->second : nullptr;
+}
+
+const PlaceholderSlot* SequenceSnapshot::findUnfilledSlotForClip(
+    const ClipId& clipId) const noexcept {
+    if (!templateManifest_) {
+        return nullptr;
+    }
+    const PlaceholderSlot* slot = templateManifest_->findSlotForClip(clipId);
+    if (slot != nullptr && !slot->filled) {
+        return slot;
+    }
+    return nullptr;
 }
 
 Result<std::shared_ptr<const SequenceSnapshot>> SequenceSnapshotPublisher::publish(

@@ -49,6 +49,7 @@ public:
     void synchronize(QQuickRhiItem* item) override {
         auto* viewportItem = static_cast<VideoViewportItem*>(item);
         frameDesc_ = viewportItem->currentFrameDescriptor();
+        dualFrameDesc_ = viewportItem->currentDualFrameDescriptor();
         gpuBudgetBytes_ = viewportItem->gpuTextureBudgetBytes();
         if (texturePool_) {
             texturePool_->setMaxBytes(gpuBudgetBytes_);
@@ -65,6 +66,14 @@ public:
         QRhiRenderTarget* rt = renderTarget();
         if (!cb || !rt) {
             return;
+        }
+
+        if (compositor_ && dualFrameDesc_) {
+            const auto res = compositor_->recordDualCompositePass(
+                cb, rt, rt->renderPassDescriptor(), *dualFrameDesc_, transientPlanes_);
+            if (res) {
+                return;
+            }
         }
 
         if (compositor_ && frameDesc_) {
@@ -85,6 +94,7 @@ private:
     std::unique_ptr<render::TexturePool> texturePool_;
     std::unique_ptr<render::Compositor> compositor_;
     std::shared_ptr<const render::RenderFrameDescriptor> frameDesc_;
+    std::shared_ptr<const render::DualRenderFrameDescriptor> dualFrameDesc_;
     std::vector<render::PooledTexture> transientPlanes_;
     std::size_t gpuBudgetBytes_ = 192ULL * 1024ULL * 1024ULL;
 };
@@ -134,6 +144,25 @@ void VideoViewportItem::pullLatestFrame() {
     if (!playback_) {
         return;
     }
+
+    auto nextDual = playback_->latestDualFrameDescriptor();
+    if (nextDual) {
+        currentDualFrame_ = std::move(nextDual);
+        const int targetW =
+            static_cast<int>(std::max<std::uint32_t>(4U, currentDualFrame_->targetWidth));
+        const int targetH =
+            static_cast<int>(std::max<std::uint32_t>(2U, currentDualFrame_->targetHeight));
+        if (fixedColorBufferWidth() != targetW) {
+            setFixedColorBufferWidth(targetW);
+        }
+        if (fixedColorBufferHeight() != targetH) {
+            setFixedColorBufferHeight(targetH);
+        }
+        update();
+        return;
+    }
+
+    currentDualFrame_.reset();
     auto nextFrame = playback_->latestFrameDescriptor();
     if (!nextFrame) {
         return;

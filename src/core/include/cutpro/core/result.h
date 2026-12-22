@@ -24,6 +24,9 @@ enum class ErrorCode : std::uint32_t {
     SchemaMissingField,
     UnsupportedSchemaVersion,
     IoError,
+    Cancelled,
+    DecodeError,
+    InternalError,
 };
 
 struct Error {

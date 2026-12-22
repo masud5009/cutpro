@@ -2,11 +2,13 @@
 
 #include <cutpro/core/math/color_space.h>
 #include <cutpro/core/math/vec.h>
+#include <cutpro/core/model/filter_preset_catalog.h>
 #include <cutpro/core/model/transform.h>
 #include <cutpro/media/decode/video_frame.h>
 
 #include <algorithm>
 #include <cmath>
+#include <cstddef>
 #include <cstdint>
 #include <memory>
 #include <optional>
@@ -60,9 +62,23 @@ enum class PreviewScale : std::uint8_t {
 }
 
 enum class SpatialFitMode : std::uint8_t {
-    Fit = 0,     // Letterbox / pillarbox preserving aspect ratio inside canvas
-    Fill = 1,    // Aspect-preserving fill cropping overflow
-    Stretch = 2, // Fill exact canvas bounds (default for full-frame SolidColor layers)
+    Fit = 0,            // Letterbox / pillarbox preserving aspect ratio inside canvas
+    Fill = 1,           // Aspect-preserving fill cropping overflow
+    Stretch = 2,        // Fill exact canvas bounds (default for full-frame SolidColor layers)
+    NaturalOverlay = 3, // Pixel-accurate overlay quad scaled relative to `referenceCanvasHeight` (Text & Stickers)
+};
+
+// Immutable premultiplied `RGBA8` (`Format_RGBA8888_Premultiplied`) image payload used for
+// rasterized rich-text titles and static/animated stickers.
+struct RgbaImageFrame {
+    std::uint32_t width = 0;
+    std::uint32_t height = 0;
+    std::uint32_t strideBytes = 0;
+    float referenceCanvasWidth = 1920.0f;
+    float referenceCanvasHeight = 1080.0f;
+    std::vector<std::uint8_t> premulRgbaPixels;
+
+    [[nodiscard]] std::size_t byteSize() const noexcept { return premulRgbaPixels.size(); }
 };
 
 struct EvaluatedTransform2D {
@@ -81,8 +97,8 @@ struct EvaluatedTransform2D {
         const core::Transform2D& t,
         const core::RationalTime& clipLocalTime) {
         EvaluatedTransform2D out;
-        out.position = t.position.evaluate(clipLocalTime);
-        out.scale = t.scale.evaluate(clipLocalTime);
+        out.position = t.evaluatePosition(clipLocalTime);
+        out.scale = t.evaluateScale(clipLocalTime);
         out.rotationDegrees = t.rotationDegrees.evaluate(clipLocalTime);
         out.anchor = t.anchor.evaluate(clipLocalTime);
         out.flipHorizontal = t.flipHorizontal;
@@ -95,14 +111,65 @@ struct EvaluatedTransform2D {
     }
 };
 
+struct FilterRenderParams {
+    core::FilterLookParams look{};
+    float intensity = 1.0f; // [0.0 .. 1.0]; 0.0 is exact identity
+};
+
+// Single-channel 8-bit grayscale (`R8`, `1 byte/px`) alpha matte payload for GPU compositing.
+// Supports either owned `r8Pixels` (for standalone render tests) or zero-copy aliasing of an
+// immutable `ai::AlphaMatteFrame` via `externalData` + `ownerKeepAlive`.
+struct R8MattePlane {
+    std::uint32_t width = 0;
+    std::uint32_t height = 0;
+    std::uint32_t strideBytes = 0;
+    std::vector<std::uint8_t> r8Pixels;
+    const std::uint8_t* externalData = nullptr;
+    std::size_t externalByteSize = 0;
+    std::shared_ptr<const void> ownerKeepAlive;
+
+    [[nodiscard]] const std::uint8_t* data() const noexcept {
+        return (externalData != nullptr) ? externalData : r8Pixels.data();
+    }
+
+    [[nodiscard]] std::size_t byteSize() const noexcept {
+        return (externalData != nullptr) ? externalByteSize : r8Pixels.size();
+    }
+};
+
+struct MatteRenderParams {
+    float feather = 0.0f;    // [0.0 .. 1.0] soft edge transition
+    float edgeExpand = 0.0f; // [-1.0 .. +1.0] negative = choke, positive = expand
+    bool invert = false;
+};
+
+struct TransitionSubPass;
+
 struct LayerRenderItem {
     std::shared_ptr<const media::VideoFrame> videoFrame;
+    std::shared_ptr<const RgbaImageFrame> rgbaFrame;
     std::optional<core::ColorRGBA> solidColor;
+    // Optional single-channel `R8` AI background-removal alpha matte bound to `nv12_layer.frag`.
+    std::shared_ptr<const R8MattePlane> alphaMatte;
+    std::optional<MatteRenderParams> matteParams;
+    // When non-null, this item represents a GPU transition blending `outgoingLayers` -> `incomingLayers`.
+    std::shared_ptr<TransitionSubPass> transitionPass;
+    std::optional<FilterRenderParams> filter;
     EvaluatedTransform2D transform{};
     SpatialFitMode fitMode = SpatialFitMode::Fit;
     float opacity = 1.0f;
     int sourceRotationDegrees = 0;
     core::BlendMode blendMode = core::BlendMode::Normal; // Extension seam for Phase 4
+};
+
+struct TransitionSubPass {
+    std::vector<LayerRenderItem> outgoingLayers;
+    std::vector<LayerRenderItem> incomingLayers;
+    int shaderMode = 0;     // 0..10 matching `transition.frag`
+    float progress01 = 0.0f; // [0.0 .. 1.0]
+    float softness = 0.06f;
+    float blurRadius = 0.035f;
+    float zoomFactor = 1.6f;
 };
 
 struct RenderFrameDescriptor {
@@ -111,6 +178,16 @@ struct RenderFrameDescriptor {
     core::ColorRGBA clearColor{0.0f, 0.0f, 0.0f, 1.0f};
     core::ColorSpace outputColorSpace = core::ColorSpace::bt709Limited();
     std::vector<LayerRenderItem> layers; // Bottom-to-top compositing order
+};
+
+// Side-by-side (`leftFrame | rightFrame`) GPU Trim Monitor descriptor rendered on the exact same
+// `QRhi*` device and `TexturePool` during interactive Ripple / Roll / Slip / Slide drags.
+struct DualRenderFrameDescriptor {
+    std::uint32_t targetWidth = 1280;
+    std::uint32_t targetHeight = 360;
+    core::ColorRGBA clearColor{0.03f, 0.033f, 0.042f, 1.0f};
+    std::shared_ptr<const RenderFrameDescriptor> leftFrame;  // Nullable when at sequence START
+    std::shared_ptr<const RenderFrameDescriptor> rightFrame; // Nullable when at sequence END
 };
 
 } // namespace cutpro::render

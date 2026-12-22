@@ -161,6 +161,37 @@ public:
         }
     }
 
+    void setKeyframeInterpolation(std::size_t index, InterpolationMode mode) {
+        if (index >= keyframes_.size()) {
+            return;
+        }
+        keyframes_[index].interpolation = mode;
+        if (mode == InterpolationMode::Bezier &&
+            keyframes_[index].tangentMode == TangentMode::Smooth) {
+            recomputeSmoothTangentAt(index);
+        }
+    }
+
+    void setKeyframeTangentMode(std::size_t index, TangentMode mode) {
+        if (index >= keyframes_.size()) {
+            return;
+        }
+        Keyframe<T>& kf = keyframes_[index];
+        kf.tangentMode = mode;
+        if (mode == TangentMode::Smooth) {
+            kf.interpolation = InterpolationMode::Bezier;
+            recomputeSmoothTangentAt(index);
+        } else if (mode == TangentMode::Aligned) {
+            kf.interpolation = InterpolationMode::Bezier;
+            const float outLen = std::hypot(kf.outTangent.x, kf.outTangent.y);
+            const float inLen = std::hypot(kf.inTangent.x, kf.inTangent.y);
+            if (outLen > 1e-6f && inLen > 1e-6f) {
+                const float scale = inLen / outLen;
+                kf.inTangent = Vec2{-kf.outTangent.x * scale, -kf.outTangent.y * scale};
+            }
+        }
+    }
+
     [[nodiscard]] T evaluate(const RationalTime& localTime) const {
         if (keyframes_.empty()) {
             return staticValue_;
@@ -228,6 +259,63 @@ public:
         }
     }
 
+    // Evaluates instantaneous rate of change `dValue / dSeconds` for scalar `AnimatableProperty<T>`
+    // (returns `0.0` when static, outside `[first, last]` keyframe range, or on `Hold` segments).
+    [[nodiscard]] double evaluateDerivative(const RationalTime& localTime) const
+        requires std::is_floating_point_v<T>
+    {
+        if (keyframes_.size() < 2) {
+            return 0.0;
+        }
+        if (localTime < keyframes_.front().time || localTime > keyframes_.back().time) {
+            return 0.0;
+        }
+
+        std::size_t idx = 0;
+        if (localTime == keyframes_.back().time) {
+            idx = keyframes_.size() - 2;
+        } else {
+            const auto upper = std::upper_bound(
+                keyframes_.begin(),
+                keyframes_.end(),
+                localTime,
+                [](const RationalTime& t, const Keyframe<T>& kf) noexcept { return t < kf.time; });
+            idx = static_cast<std::size_t>(std::distance(keyframes_.begin(), upper) - 1);
+        }
+
+        const Keyframe<T>& k0 = keyframes_[idx];
+        const Keyframe<T>& k1 = keyframes_[idx + 1];
+        if (k0.interpolation == InterpolationMode::Hold) {
+            return 0.0;
+        }
+
+        const double t0 = k0.time.toSecondsDouble();
+        const double t1 = k1.time.toSecondsDouble();
+        const double dt = t1 - t0;
+        if (dt <= 1e-12) {
+            return 0.0;
+        }
+
+        const double v0 = static_cast<double>(k0.value);
+        const double v1 = static_cast<double>(k1.value);
+        if (k0.interpolation == InterpolationMode::Linear) {
+            return (v1 - v0) / dt;
+        }
+
+        const double c1x = std::clamp(t0 + static_cast<double>(k0.outTangent.x), t0, t1);
+        const double c1y = v0 + static_cast<double>(k0.outTangent.y);
+        const double c2x = std::clamp(t1 + static_cast<double>(k1.inTangent.x), t0, t1);
+        const double c2y = v1 + static_cast<double>(k1.inTangent.y);
+        const double tSec = std::clamp(localTime.toSecondsDouble(), t0, t1);
+        return CubicBezier::evaluateSegmentSlopeAtX(t0, v0, c1x, c1y, c2x, c2y, t1, v1, tSec);
+    }
+
+    [[nodiscard]] double evaluateSpeed(const RationalTime& localTime) const
+        requires std::is_floating_point_v<T>
+    {
+        return evaluateDerivative(localTime);
+    }
+
     [[nodiscard]] friend bool operator==(const AnimatableProperty& lhs,
                                          const AnimatableProperty& rhs) noexcept = default;
 
@@ -253,11 +341,18 @@ private:
                     static_cast<double>(kf.value) - static_cast<double>(keyframes_[index - 1].value);
                 const double dvNext =
                     static_cast<double>(keyframes_[index + 1].value) - static_cast<double>(kf.value);
-                // Auto-flatten at local extrema to avoid unexpected overshoot
-                if (dvPrev * dvNext > 0.0 && (dtPrev + dtNext) > 1e-9) {
-                    slope = (static_cast<double>(keyframes_[index + 1].value) -
-                             static_cast<double>(keyframes_[index - 1].value)) /
-                            (dtPrev + dtNext);
+                // Auto-flatten at local extrema AND apply Fritsch-Carlson monotonic clamp
+                // so `Auto-Smooth` curves never overshoot peaks, valleys, or flat plateaus.
+                if (dvPrev * dvNext > 0.0 && dtPrev > 1e-9 && dtNext > 1e-9) {
+                    const double secPrev = dvPrev / dtPrev;
+                    const double secNext = dvNext / dtNext;
+                    const double rawSlope =
+                        (static_cast<double>(keyframes_[index + 1].value) -
+                         static_cast<double>(keyframes_[index - 1].value)) /
+                        (dtPrev + dtNext);
+                    const double maxMag =
+                        3.0 * std::min(std::abs(secPrev), std::abs(secNext));
+                    slope = std::clamp(rawSlope, -maxMag, maxMag);
                 }
             }
 

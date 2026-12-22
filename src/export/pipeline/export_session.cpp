@@ -1,6 +1,8 @@
 #include <cutpro/export/pipeline/export_session.h>
 
+#include <cutpro/ai/segmentation/alpha_matte_cache.h>
 #include <cutpro/audio/mixer/multi_track_mixer.h>
+#include <cutpro/core/model/clip.h>
 #include <cutpro/export/encoders/hw_sw_encoder_selector.h>
 #include <cutpro/media/cache/frame_cache.h>
 #include <cutpro/media/decode/decoder_pool.h>
@@ -370,6 +372,7 @@ core::Result<ExportResult> ExportSession::run(const core::SequenceSnapshot& snap
     std::unique_ptr<render::Compositor> compositor;
     std::unique_ptr<media::DecoderPool> decoderPool;
     std::unique_ptr<media::FrameCache> exportFrameCache;
+    std::unique_ptr<ai::AlphaMatteCache> exportMatteCache;
 
     ExportSettings normalizedSettings = settings;
     normalizedSettings.width = outW;
@@ -436,6 +439,8 @@ core::Result<ExportResult> ExportSession::run(const core::SequenceSnapshot& snap
         compositor = std::make_unique<render::Compositor>(*rhiCtx, *texPool);
         decoderPool = std::make_unique<media::DecoderPool>(8);
         exportFrameCache = std::make_unique<media::FrameCache>(128ULL * 1024ULL * 1024ULL);
+        exportMatteCache = std::make_unique<ai::AlphaMatteCache>(
+            std::filesystem::path{}, 32ULL * 1024ULL * 1024ULL, 0ULL);
     }
 
     // Optional audio encoder & bounded-chunk offline mixer setup
@@ -638,21 +643,49 @@ core::Result<ExportResult> ExportSession::run(const core::SequenceSnapshot& snap
     if (doVideo) {
         auto lookupFullResVideoFrame =
             [&](const core::MediaAsset& asset,
-                const core::RationalTime& sourcePts) -> std::shared_ptr<const media::VideoFrame> {
-            if (const auto hit = exportFrameCache->getFrameAt(asset.id, sourcePts, "original")) {
-                return hit;
-            }
+                const core::RationalTime& sourcePts,
+                bool reversePlaybackHint) -> std::shared_ptr<const media::VideoFrame> {
             const std::filesystem::path fullResPath = resolveOriginalMediaPath(asset);
             media::VideoDecoderOptions decOpts;
             decOpts.hwMode = media::HwAccelMode::Auto;
             decOpts.allowSoftwareFallback = true;
 
-            auto decoded = decoderPool->decodeFrame(fullResPath, sourcePts, decOpts, stopToken);
+            auto decoded = decoderPool->decodeCachedFrame(*exportFrameCache,
+                                                          asset.id,
+                                                          fullResPath,
+                                                          "original",
+                                                          sourcePts,
+                                                          reversePlaybackHint,
+                                                          decOpts,
+                                                          stopToken);
             if (!decoded) {
                 return nullptr;
             }
-            (void)exportFrameCache->putFrame(asset.id, decoded.value(), "original");
             return decoded.value();
+        };
+
+        auto lookupAlphaMatte =
+            [&](const core::Clip& clip,
+                const core::MediaAsset& asset,
+                const core::RationalTime& sourcePts) -> std::shared_ptr<const render::R8MattePlane> {
+            if (!core::isMatteCacheValidForClip(clip, asset)) {
+                return nullptr;
+            }
+            const auto mf = exportMatteCache->lookupFrame(
+                clip.backgroundRemoval.matteCacheKey,
+                clip.backgroundRemoval.matteCachePath,
+                sourcePts);
+            if (!mf || mf->byteSize() == 0) {
+                return nullptr;
+            }
+            auto plane = std::make_shared<render::R8MattePlane>();
+            plane->width = mf->width;
+            plane->height = mf->height;
+            plane->strideBytes = mf->strideBytes;
+            plane->externalData = mf->r8Pixels.data();
+            plane->externalByteSize = mf->byteSize();
+            plane->ownerKeepAlive = mf;
+            return plane;
         };
 
         for (std::int64_t frameIdx = 0; frameIdx < totalVideoFrames; ++frameIdx) {
@@ -663,13 +696,15 @@ core::Result<ExportResult> ExportSession::run(const core::SequenceSnapshot& snap
             const core::RationalTime timelineTime =
                 exportStart + core::RationalTime{frameIdx, fps};
 
-            render::RenderFrameDescriptor renderDesc = render::RenderGraphCompiler::compile(
-                snapshot,
-                timelineTime,
-                render::PreviewScale::Full,
-                lookupFullResVideoFrame);
-            renderDesc.targetWidth = outW;
-            renderDesc.targetHeight = outH;
+            render::RenderFrameDescriptor renderDesc =
+                render::RenderGraphCompiler::compileForTargetSizeWithHints(
+                    snapshot,
+                    timelineTime,
+                    outW,
+                    outH,
+                    lookupFullResVideoFrame,
+                    core::ColorRGBA{0.0f, 0.0f, 0.0f, 1.0f},
+                    lookupAlphaMatte);
             renderDesc.outputColorSpace = settings.colorSpace;
 
             auto rgbaRes = compositor->renderToRgba8(renderDesc);

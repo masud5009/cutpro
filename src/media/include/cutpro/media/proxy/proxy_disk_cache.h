@@ -21,6 +21,17 @@ struct ProxyProfile {
     std::uint64_t targetBitrateBps = 2'500'000ULL;
     std::string containerExt = ".mp4";
 
+    [[nodiscard]] static ProxyProfile standard540p() { return ProxyProfile{}; }
+
+    // Short-GOP (`gopSize = 4`, zero B-frames) reverse-scrubbing proxy profile.
+    [[nodiscard]] static ProxyProfile reverseScrub540p() {
+        ProxyProfile p;
+        p.gopSize = 4;
+        p.maxBFrames = 0;
+        p.targetBitrateBps = 3'200'000ULL;
+        return p;
+    }
+
     [[nodiscard]] friend bool operator==(const ProxyProfile&,
                                          const ProxyProfile&) noexcept = default;
 };

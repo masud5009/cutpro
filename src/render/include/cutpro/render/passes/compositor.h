@@ -38,11 +38,24 @@ public:
         const RenderFrameDescriptor& desc,
         std::vector<PooledTexture>& outTransientTextures);
 
+    // Records a Dual-Up (`OUT | IN`) side-by-side Trim Monitor pass onto the exact same `QRhi*`
+    // command buffer & render target (reusing `TexturePool` intermediate `RGBA8` targets).
+    [[nodiscard]] core::Result<void> recordDualCompositePass(
+        QRhiCommandBuffer* cb,
+        QRhiRenderTarget* target,
+        QRhiRenderPassDescriptor* targetPassDesc,
+        const DualRenderFrameDescriptor& dualDesc,
+        std::vector<PooledTexture>& outTransientTextures);
+
     // Renders `desc` offscreen into a pooled `RGBA8` texture (`RenderTarget | UsedAsTransferSource`).
     [[nodiscard]] core::Result<PooledTexture> renderOffscreen(const RenderFrameDescriptor& desc);
 
     // Convenience helper rendering `desc` offscreen and reading back top-down `RGBA8` pixels.
     [[nodiscard]] core::Result<ReadbackRgbaFrame> renderToRgba8(const RenderFrameDescriptor& desc);
+
+    // Headless helper rendering a Dual-Up (`OUT | IN`) frame offscreen and reading back `RGBA8`.
+    [[nodiscard]] core::Result<ReadbackRgbaFrame> renderDualToRgba8(
+        const DualRenderFrameDescriptor& dualDesc);
 
     [[nodiscard]] bool usesNativeP010Textures() const noexcept;
 

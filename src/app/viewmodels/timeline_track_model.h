@@ -14,8 +14,8 @@ namespace cutpro::app {
 
 // Virtualized multi-track timeline viewmodel (`QAbstractListModel`).
 // Orders video/caption tracks top-down above audio tracks, and filters each track's
-// `VisibleClipsRole` strictly to the active horizontal viewport window `[viewportStartSec, viewportEndSec]`
-// (plus overscan & selected clip) so QML only instantiates visible clip/waveform/thumbnail delegates.
+// `VisibleClipsRole` and `VisibleTransitionsRole` strictly to `[viewportStartSec, viewportEndSec]`
+// (plus overscan & selected item) so QML only instantiates visible viewport items.
 class TimelineTrackModel : public QAbstractListModel {
     Q_OBJECT
 
@@ -34,6 +34,7 @@ public:
         MagneticRole,
         ClipCountRole,
         VisibleClipsRole,
+        VisibleTransitionsRole,
     };
     Q_ENUM(Roles)
 
@@ -47,6 +48,7 @@ public:
 
     void setViewportRange(double startSec, double endSec);
     void setSelectedClipId(const QString& clipId);
+    void setSelectedTransitionId(const QString& transitionId);
 
     [[nodiscard]] QString trackIdAtRow(int row) const;
 
@@ -64,6 +66,7 @@ private:
     double viewportStartSec_ = 0.0;
     double viewportEndSec_ = 60.0;
     QString selectedClipId_;
+    QString selectedTransitionId_;
 };
 
 } // namespace cutpro::app

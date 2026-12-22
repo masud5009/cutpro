@@ -87,6 +87,11 @@ public:
     [[nodiscard]] const MediaAsset* findAsset(const AssetId& assetId) const noexcept;
     [[nodiscard]] std::shared_ptr<const SequenceSnapshot> findNestedSequence(
         const SequenceId& nestedId) const noexcept;
+    [[nodiscard]] const TemplateManifest& templateManifest() const noexcept {
+        return *templateManifest_;
+    }
+    [[nodiscard]] const PlaceholderSlot* findUnfilledSlotForClip(
+        const ClipId& clipId) const noexcept;
 
 private:
     SequenceSnapshot() = default;
@@ -96,6 +101,7 @@ private:
         const SequenceId& sequenceId,
         std::uint64_t version,
         const std::shared_ptr<const AssetLibrary>& sharedAssets,
+        const std::shared_ptr<const TemplateManifest>& sharedManifest,
         std::unordered_map<SequenceId, std::shared_ptr<const SequenceSnapshot>>& builtCache);
 
     std::uint64_t version_ = 0;
@@ -112,6 +118,8 @@ private:
     std::vector<TrackSnapshot> tracks_;
     std::unordered_map<ClipId, std::pair<std::size_t, std::size_t>> clipIndexById_;
     std::shared_ptr<const AssetLibrary> assets_;
+    std::shared_ptr<const TemplateManifest> templateManifest_ =
+        std::make_shared<const TemplateManifest>();
     std::unordered_map<SequenceId, std::shared_ptr<const SequenceSnapshot>> nestedSequences_;
 };
 

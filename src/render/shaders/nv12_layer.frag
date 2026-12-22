@@ -12,27 +12,72 @@ layout(std140, binding = 0) uniform LayerUniforms {
     vec4 anchorAndRot;
     vec4 cropRect;         // x=left, y=top, z=right, w=bottom
     vec4 colorParams;      // x=layerMode(0=YUV,1=Solid), y=isP010(0/1), z=matrixId(0=601,1=709,2=2020), w=isFullRange(0/1)
-    vec4 opacityAndOrient; // x=opacity, y=sourceRotQuadrant, z=gradeSeam, w=maskSeam
+    vec4 opacityAndOrient; // x=opacity, y=sourceRotQuadrant, z=flipSampleY, w=hasAlphaMatte(0/1)
     vec4 solidColor;
+    vec4 extraParams0;     // x=matteFeather(0..1), y=matteEdgeExpand(-1..+1), z=matteInvW, w=matteInvH
+    vec4 extraParams1;     // x=matteInvert(0/1), yzw=Phase 4 ColorGrade/Mask seam
 } ubo;
 
 layout(binding = 1) uniform sampler2D uTexY;
 layout(binding = 2) uniform sampler2D uTexUV;
+layout(binding = 3) uniform sampler2D uTexMatte;
+
+float evaluateAlphaMatte(vec2 uv) {
+    float feather = clamp(ubo.extraParams0.x, 0.0, 1.0);
+    float edgeExpand = clamp(ubo.extraParams0.y, -1.0, 1.0);
+    vec2 texelStep = max(ubo.extraParams0.zw, vec2(1.0 / 4096.0));
+    bool invertMatte = (ubo.extraParams1.x > 0.5);
+
+    float matteA;
+    if (feather <= 0.0005 && abs(edgeExpand) <= 0.0005) {
+        matteA = texture(uTexMatte, uv).r;
+    } else {
+        // Spatial 5x5 tent-weighted neighborhood across `±spatialSpanPx` texels so both
+        // `edgeExpand` (choke/expand) and `feather` produce smooth multi-pixel edge ramps.
+        float spatialSpanPx = max(feather * 12.0, abs(edgeExpand) * 6.0);
+        vec2 stepUv = texelStep * (spatialSpanPx * 0.5);
+
+        const float w1d[5] = float[5](1.0, 2.0, 3.0, 2.0, 1.0);
+        float acc = 0.0;
+        float wSum = 0.0;
+        for (int dy = -2; dy <= 2; ++dy) {
+            float wy = w1d[dy + 2];
+            for (int dx = -2; dx <= 2; ++dx) {
+                float w = wy * w1d[dx + 2];
+                vec2 suv = clamp(uv + vec2(float(dx), float(dy)) * stepUv, 0.0, 1.0);
+                acc += texture(uTexMatte, suv).r * w;
+                wSum += w;
+            }
+        }
+        matteA = acc / wSum;
+
+        if (feather > 0.0005) {
+            float center = clamp(0.5 - 0.35 * edgeExpand, 0.08, 0.92);
+            float halfW = clamp(0.06 + 0.88 * feather, 0.06, 0.50);
+            matteA = smoothstep(max(0.0, center - halfW), min(1.0, center + halfW), matteA);
+        } else {
+            float center = clamp(0.5 - 0.40 * edgeExpand, 0.05, 0.95);
+            matteA = smoothstep(max(0.0, center - 0.08), min(1.0, center + 0.08), matteA);
+        }
+    }
+
+    if (invertMatte) {
+        matteA = 1.0 - matteA;
+    }
+    return clamp(matteA, 0.0, 1.0);
+}
 
 vec3 yuvToRgb(float y, float cb, float cr, int matrixId) {
     vec3 rgb;
     if (matrixId == 0) {
-        // ITU-R BT.601
         rgb.r = y + 1.402 * cr;
         rgb.g = y - 0.344136286 * cb - 0.714136286 * cr;
         rgb.b = y + 1.772 * cb;
     } else if (matrixId == 2) {
-        // ITU-R BT.2020 non-constant luminance
         rgb.r = y + 1.4746 * cr;
         rgb.g = y - 0.164553127 * cb - 0.571353127 * cr;
         rgb.b = y + 1.8814 * cb;
     } else {
-        // ITU-R BT.709 (default)
         rgb.r = y + 1.5748 * cr;
         rgb.g = y - 0.187324273 * cb - 0.468124273 * cr;
         rgb.b = y + 1.8556 * cb;
@@ -73,7 +118,6 @@ void main() {
         float crNorm;
 
         if (isP010) {
-            // P010LE: 10-bit code value stored in upper 10 bits (<< 6) of 16-bit UNORM [0..65535]
             float y16 = rawY * 65535.0;
             vec2 uv16 = rawUV * 65535.0;
             if (isFullRange) {
@@ -98,9 +142,11 @@ void main() {
         }
 
         rgb = yuvToRgb(yNorm, cbNorm, crNorm, matrixId);
+        if (ubo.opacityAndOrient.w > 0.5) {
+            baseAlpha *= evaluateAlphaMatte(uv);
+        }
     }
 
-    // Extension seam: ubo.opacityAndOrient.z (ColorGrade) & .w (Mask) hook in Phase 4
     float outAlpha = clamp(baseAlpha * ubo.opacityAndOrient.x, 0.0, 1.0);
     fragColor = vec4(rgb * outAlpha, outAlpha);
 }

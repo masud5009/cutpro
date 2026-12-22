@@ -5,6 +5,8 @@ add_library(cutpro_render STATIC
     rhi/readback_helper.cpp
     graph/render_graph_compiler.cpp
     passes/compositor.cpp
+    passes/text_rasterizer.cpp
+    passes/sticker_cache.cpp
 )
 add_library(cutpro::render ALIAS cutpro_render)
 
@@ -28,6 +30,9 @@ cutpro_add_rhi_shaders(cutpro_render "cutpro_render_shaders"
     FILES
         shaders/compositor.vert
         shaders/nv12_layer.frag
+        shaders/rgba_layer.frag
+        shaders/filter_layer.frag
+        shaders/transition.frag
 )
 
 cutpro_set_project_warnings(cutpro_render)

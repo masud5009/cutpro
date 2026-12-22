@@ -9,6 +9,15 @@ add_executable(cutpro_core_tests
     core/timeline_ops_test.cpp
     core/snap_and_snapshot_test.cpp
     core/jobs_test.cpp
+    core/text_sticker_and_gizmo_test.cpp
+    core/transitions_and_filters_test.cpp
+    core/speed_reverse_and_freeze_test.cpp
+    core/templates_test.cpp
+    core/subtitle_and_captions_test.cpp
+    core/background_removal_test.cpp
+    core/trim_tools_test.cpp
+    core/keyframe_editor_test.cpp
+    core/speed_ramp_test.cpp
 )
 
 target_link_libraries(cutpro_core_tests
@@ -58,6 +67,8 @@ endif()
 # Headless GPU RHI compositor tests (Qt6::Gui / QRhi ONLY — ZERO QtQuick/QtQml/QtWidgets)
 add_executable(cutpro_render_tests
     render/render_compositor_test.cpp
+    render/text_and_sticker_render_test.cpp
+    render/transitions_and_filters_render_test.cpp
 )
 
 target_link_libraries(cutpro_render_tests
@@ -106,6 +117,40 @@ if(WIN32)
     )
 endif()
 
+# Qt-free AI Auto Captions (`whisper.cpp`), Background Removal (`ONNX Runtime`) & EphemeralModelManager tests
+add_executable(cutpro_ai_tests
+    ai/whisper_captions_test.cpp
+    ai/background_removal_ai_test.cpp
+)
+
+target_include_directories(cutpro_ai_tests
+    PRIVATE
+        "${CMAKE_SOURCE_DIR}/src/media"
+)
+
+target_link_libraries(cutpro_ai_tests
+    PRIVATE
+        cutpro::ai
+        cutpro::audio
+        cutpro::media
+        cutpro::core
+        cutpro::ffmpeg
+        GTest::gtest_main
+)
+
+cutpro_set_project_warnings(cutpro_ai_tests)
+cutpro_verify_layering(cutpro_ai_tests FORBID_QT FORBID_UI_QT)
+cutpro_deploy_onnxruntime_dlls(cutpro_ai_tests)
+
+add_test(NAME cutpro_ai_tests COMMAND cutpro_ai_tests)
+
+if(WIN32)
+    set_tests_properties(cutpro_ai_tests PROPERTIES
+        ENVIRONMENT_MODIFICATION
+            "PATH=path_list_prepend:$<TARGET_FILE_DIR:cutpro_ai_tests>"
+    )
+endif()
+
 # Headless Export Pipeline & Presets tests (ZERO QtQuick/QtQml/QtWidgets)
 add_executable(cutpro_export_tests
     export/export_pipeline_test.cpp
@@ -119,6 +164,7 @@ target_include_directories(cutpro_export_tests
 target_link_libraries(cutpro_export_tests
     PRIVATE
         cutpro::export
+        cutpro::ai
         cutpro::render
         cutpro::audio
         cutpro::media
@@ -129,6 +175,7 @@ target_link_libraries(cutpro_export_tests
 
 cutpro_set_project_warnings(cutpro_export_tests)
 cutpro_verify_layering(cutpro_export_tests FORBID_UI_QT)
+cutpro_deploy_onnxruntime_dlls(cutpro_export_tests)
 
 add_test(NAME cutpro_export_tests COMMAND cutpro_export_tests)
 
@@ -157,6 +204,7 @@ target_link_libraries(cutpro_app_tests
 )
 
 cutpro_set_project_warnings(cutpro_app_tests)
+cutpro_deploy_onnxruntime_dlls(cutpro_app_tests)
 
 add_test(NAME cutpro_app_tests COMMAND cutpro_app_tests)
 

@@ -26,6 +26,15 @@ public:
         return 3.0 * om * om * (p1 - p0) + 6.0 * om * u * (p2 - p1) + 3.0 * u * u * (p3 - p2);
     }
 
+    [[nodiscard]] static constexpr double secondDerivative1D(double p0,
+                                                             double p1,
+                                                             double p2,
+                                                             double p3,
+                                                             double u) noexcept {
+        const double om = 1.0 - u;
+        return 6.0 * om * (p2 - 2.0 * p1 + p0) + 6.0 * u * (p3 - 2.0 * p2 + p1);
+    }
+
     [[nodiscard]] static constexpr Vec2 evaluate2D(const Vec2& p0,
                                                    const Vec2& p1,
                                                    const Vec2& p2,
@@ -56,12 +65,30 @@ public:
                                                    double y3,
                                                    double targetX) noexcept;
 
+    // Evaluates instantaneous slope dy/dx along the 2D cubic Bezier segment at targetX in [x0, x3].
+    [[nodiscard]] static double evaluateSegmentSlopeAtX(double x0,
+                                                        double y0,
+                                                        double c1x,
+                                                        double c1y,
+                                                        double c2x,
+                                                        double c2y,
+                                                        double x3,
+                                                        double y3,
+                                                        double targetX) noexcept;
+
     // Evaluates CSS/Premiere-style normalized easing curve (0,0)-(x1,y1)-(x2,y2)-(1,1) at x in [0, 1].
     [[nodiscard]] static double evaluateUnitEasing(double x1,
                                                    double y1,
                                                    double x2,
                                                    double y2,
                                                    double x) noexcept;
+
+    // Evaluates instantaneous slope dy/dx of normalized easing curve at x in [0, 1].
+    [[nodiscard]] static double evaluateUnitEasingSlope(double x1,
+                                                        double y1,
+                                                        double x2,
+                                                        double y2,
+                                                        double x) noexcept;
 };
 
 } // namespace cutpro::core

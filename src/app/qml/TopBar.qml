@@ -7,6 +7,7 @@ Rectangle {
     required property var workspace
     signal requestOpenProject()
     signal requestSaveProjectAs()
+    signal requestSaveAsTemplate()
     signal requestOpenExportDialog()
 
     height: 46
@@ -122,6 +123,26 @@ Rectangle {
             contentItem: Text {
                 text: parent.text
                 color: "#E5E7EB"
+                font.pixelSize: 12
+                horizontalAlignment: Text.AlignHCenter
+                verticalAlignment: Text.AlignVCenter
+            }
+        }
+
+        Button {
+            text: "Save Template..."
+            implicitHeight: 28
+            onClicked: bar.requestSaveAsTemplate()
+            background: Rectangle {
+                radius: 5
+                color: parent.down ? "#2A244D" : (parent.hovered ? "#231F3D" : "#19182C")
+                border.color: "#4338CA"
+            }
+            contentItem: Text {
+                leftPadding: 8
+                rightPadding: 8
+                text: parent.text
+                color: "#C7D2FE"
                 font.pixelSize: 12
                 horizontalAlignment: Text.AlignHCenter
                 verticalAlignment: Text.AlignVCenter

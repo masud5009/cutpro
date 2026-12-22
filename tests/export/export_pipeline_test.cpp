@@ -1,5 +1,14 @@
+#include <cutpro/ai/segmentation/alpha_matte_cache.h>
 #include <cutpro/audio/mixer/audio_clip_decoder.h>
+#include <cutpro/core/commands/caption_commands.h>
+#include <cutpro/core/commands/command_stack.h>
+#include <cutpro/core/commands/template_commands.h>
+#include <cutpro/core/commands/timeline_commands.h>
+#include <cutpro/core/model/filter_preset_catalog.h>
+#include <cutpro/core/model/speed_ramp_preset_catalog.h>
+#include <cutpro/core/serialization/template_serializer.h>
 #include <cutpro/core/model/project.h>
+#include <cutpro/core/model/transition_catalog.h>
 #include <cutpro/core/timeline/sequence_snapshot.h>
 #include <cutpro/export/encoders/hw_sw_encoder_selector.h>
 #include <cutpro/export/pipeline/export_session.h>
@@ -572,6 +581,909 @@ TEST_F(ExportPipelineTestFixture, VerticalPresetAudioOnlyFormatsUtf8PathAndCance
     const std::string preserved((std::istreambuf_iterator<char>(checkIn)),
                                 std::istreambuf_iterator<char>());
     EXPECT_EQ(preserved, sentinelBytes);
+}
+
+TEST_F(ExportPipelineTestFixture, ExportsVideoWithBakedStyledAnimatedTextAndStickerOverlaysToMp4) {
+    // 1. Dark blue base video fixture on V1
+    media::test::SyntheticVideoConfig cfg;
+    cfg.width = 640;
+    cfg.height = 360;
+    cfg.timeBase = AVRational{1, 30};
+    cfg.nominalFps = AVRational{30, 1};
+
+    const Yuv8 darkBlue = rgbToBt709Limited(15, 25, 95);
+    std::vector<media::test::SyntheticFrameSpec> frames;
+    for (int i = 0; i < 15; ++i) {
+        frames.push_back(media::test::SyntheticFrameSpec{i, 1, darkBlue.y, darkBlue.u, darkBlue.v});
+    }
+    const auto bgPath = tempDir_ / "bg_dark_blue.mkv";
+    ASSERT_TRUE(media::test::writeSyntheticFfv1Mkv(bgPath, cfg, frames));
+
+    const auto probedBg = media::MediaProber::probeFile(bgPath, core::AssetId{"asset_bg"});
+    ASSERT_TRUE(probedBg.hasValue());
+
+    core::Project proj;
+    proj.assets.emplace(probedBg->asset.id, probedBg->asset);
+
+    core::Sequence seq;
+    seq.id = core::SequenceId{"seq_text_export"};
+    seq.width = 640;
+    seq.height = 360;
+    seq.frameRate = core::kRate30;
+
+    // V1: Base video
+    core::Track v1;
+    v1.id = core::TrackId{"v1"};
+    v1.type = core::TrackType::Video;
+    core::Clip bgClip;
+    bgClip.id = core::ClipId{"c_bg"};
+    bgClip.source = core::MediaClipSource{probedBg->asset.id};
+    bgClip.timelineStart = core::RationalTime{0, core::kRate30};
+    bgClip.duration = core::RationalTime{15, core::kRate30};
+    v1.clips.push_back(bgClip);
+    seq.tracks.push_back(v1);
+
+    // V2: Bright yellow boxed title at upper half (posY = -0.22)
+    core::Track v2;
+    v2.id = core::TrackId{"v2"};
+    v2.type = core::TrackType::Video;
+    core::TextClipSource titleSrc;
+    titleSrc.text = "BAKED TITLE";
+    titleSrc.style.fontSize = 110.0f;
+    titleSrc.style.bold = true;
+    titleSrc.style.fillColor = core::ColorRGBA{1.0f, 0.95f, 0.1f, 1.0f};
+    titleSrc.style.backgroundBox = core::TextBoxStyle{
+        true, core::ColorRGBA{0.9f, 0.1f, 0.1f, 1.0f}, 30.0f, 18.0f, 10.0f};
+    titleSrc.inAnimation = core::TextInOutAnimation{
+        core::TextInOutAnimationType::Fade, core::RationalTime{3, core::kRate30}};
+
+    core::Clip txtClip;
+    txtClip.id = core::ClipId{"c_title"};
+    txtClip.source = titleSrc;
+    txtClip.timelineStart = core::RationalTime{0, core::kRate30};
+    txtClip.duration = core::RationalTime{15, core::kRate30};
+    txtClip.transform.position.setStaticValue(core::Vec2{0.0f, -0.22f});
+    v2.clips.push_back(txtClip);
+    seq.tracks.push_back(v2);
+
+    // V3: Built-in gold star sticker at lower half (posY = +0.24, scale = 1.6)
+    core::Track v3;
+    v3.id = core::TrackId{"v3"};
+    v3.type = core::TrackType::Video;
+    core::StickerClipSource stkSrc;
+    stkSrc.stickerId = "builtin:star_burst";
+    core::Clip stkClip;
+    stkClip.id = core::ClipId{"c_star"};
+    stkClip.source = stkSrc;
+    stkClip.timelineStart = core::RationalTime{0, core::kRate30};
+    stkClip.duration = core::RationalTime{15, core::kRate30};
+    stkClip.transform.position.setStaticValue(core::Vec2{0.0f, 0.24f});
+    stkClip.transform.scale.setStaticValue(core::Vec2{1.6f, 1.6f});
+    v3.clips.push_back(stkClip);
+    seq.tracks.push_back(v3);
+
+    proj.activeSequenceId = seq.id;
+    proj.sequences.emplace(seq.id, seq);
+
+    const auto snap = core::SequenceSnapshot::create(proj, seq.id, 1);
+    ASSERT_TRUE(snap.hasValue());
+
+    const auto outMp4 = tempDir_ / "baked_overlays.mp4";
+    ExportPresetRegistry registry;
+    auto settings = registry.makeSettingsFromPreset("draft_720p", outMp4).value();
+    settings.width = 640;
+    settings.height = 360;
+    settings.includeAudio = false;
+
+    const auto expRes = ExportSession::run(*snap.value(), settings);
+    ASSERT_TRUE(expRes.hasValue()) << expRes.error().message;
+    EXPECT_EQ(expRes->encodedVideoFrames, 15u);
+
+    // Decode mid-clip frame (frame 8) from exported MP4 and verify BOTH baked overlays exist!
+    const auto decodedMid =
+        decodeVideoFrameToRgba(outMp4, core::RationalTime{8, core::kRate30});
+    ASSERT_EQ(decodedMid.width, 640u);
+    ASSERT_EQ(decodedMid.height, 360u);
+
+    std::size_t upperOverlayWarmPixels = 0;
+    std::size_t lowerStickerGoldPixels = 0;
+    for (std::uint32_t y = 0; y < decodedMid.height; ++y) {
+        const std::uint8_t* row =
+            decodedMid.pixels.data() + static_cast<std::size_t>(y) * decodedMid.strideBytes;
+        for (std::uint32_t x = 0; x < decodedMid.width; ++x) {
+            const int r = row[x * 4U + 0];
+            const int g = row[x * 4U + 1];
+            const int b = row[x * 4U + 2];
+            // Base video has R ~ 15, B ~ 95; both red/yellow title box and gold star have high R (> 150)
+            if (y < 180 && r > 150 && b < 80) {
+                ++upperOverlayWarmPixels;
+            }
+            if (y >= 180 && r > 170 && g > 130 && b < 90) {
+                ++lowerStickerGoldPixels;
+            }
+        }
+    }
+
+    EXPECT_GT(upperOverlayWarmPixels, 400u) << "Expected baked red/yellow title overlay in upper half";
+    EXPECT_GT(lowerStickerGoldPixels, 250u) << "Expected baked gold star sticker in lower half";
+}
+
+TEST_F(ExportPipelineTestFixture, ExportsTwoClipSequenceWithCrossClipTransitionAndFilterBakedIntoMp4) {
+    // 1. Outgoing clip asset (45 frames = 1.5s pure Red) -> trimmed on timeline [0.0s, 1.0s)
+    //    so it has 15 frames (0.5s) of real post-cut tail media handle!
+    media::test::SyntheticVideoConfig cfg;
+    cfg.width = 640;
+    cfg.height = 360;
+    cfg.timeBase = AVRational{1, 30};
+    cfg.nominalFps = AVRational{30, 1};
+
+    const Yuv8 pureRed = rgbToBt709Limited(235, 20, 20);
+    std::vector<media::test::SyntheticFrameSpec> redFrames;
+    for (int i = 0; i < 45; ++i) {
+        redFrames.push_back({i, 1, pureRed.y, pureRed.u, pureRed.v});
+    }
+    const auto redPath = tempDir_ / "trans_clip_a_red.mkv";
+    ASSERT_TRUE(media::test::writeSyntheticFfv1Mkv(redPath, cfg, redFrames));
+
+    // 2. Incoming clip asset (60 frames = 2.0s vivid Cyan) -> trimmed on timeline [1.0s, 2.0s)
+    //    with `sourceIn = 15f` (0.5s pre-cut head media handle!) + `noir_bw` 1-click filter!
+    const Yuv8 vividCyan = rgbToBt709Limited(20, 200, 230);
+    std::vector<media::test::SyntheticFrameSpec> cyanFrames;
+    for (int i = 0; i < 60; ++i) {
+        cyanFrames.push_back({i, 1, vividCyan.y, vividCyan.u, vividCyan.v});
+    }
+    const auto cyanPath = tempDir_ / "trans_clip_b_cyan.mkv";
+    ASSERT_TRUE(media::test::writeSyntheticFfv1Mkv(cyanPath, cfg, cyanFrames));
+
+    const auto probedA = media::MediaProber::probeFile(redPath, core::AssetId{"asset_red"});
+    const auto probedB = media::MediaProber::probeFile(cyanPath, core::AssetId{"asset_cyan"});
+    ASSERT_TRUE(probedA.hasValue());
+    ASSERT_TRUE(probedB.hasValue());
+
+    core::Project proj;
+    proj.assets.emplace(probedA->asset.id, probedA->asset);
+    proj.assets.emplace(probedB->asset.id, probedB->asset);
+
+    core::Sequence seq;
+    seq.id = core::SequenceId{"seq_trans_flt_export"};
+    seq.width = 640;
+    seq.height = 360;
+    seq.frameRate = core::kRate30;
+
+    core::Track v1;
+    v1.id = core::TrackId{"v1"};
+    v1.type = core::TrackType::Video;
+
+    core::Clip clipA;
+    clipA.id = core::ClipId{"c_a"};
+    clipA.source = core::MediaClipSource{probedA->asset.id};
+    clipA.timelineStart = core::RationalTime{0, core::kRate30};
+    clipA.duration = core::RationalTime{30, core::kRate30}; // [0, 30) -> 15f tail handle
+    clipA.sourceIn = core::RationalTime{0, core::kRate30};
+
+    core::Clip clipB;
+    clipB.id = core::ClipId{"c_b"};
+    clipB.source = core::MediaClipSource{probedB->asset.id};
+    clipB.timelineStart = core::RationalTime{30, core::kRate30};
+    clipB.duration = core::RationalTime{30, core::kRate30}; // [30, 60)
+    clipB.sourceIn = core::RationalTime{15, core::kRate30}; // 15f head handle!
+    ASSERT_TRUE(core::FilterPresetCatalog::setOrUpdateClipFilter(clipB, "noir_bw", 1.0f, true));
+
+    v1.clips.push_back(clipA);
+    v1.clips.push_back(clipB);
+
+    // Centered 12-frame (0.4s) `cross_dissolve` spanning `[24, 36)` across the `frame 30` cut
+    core::Transition tr;
+    tr.id = core::TransitionId{"tr_dissolve"};
+    tr.fromClipId = clipA.id;
+    tr.toClipId = clipB.id;
+    tr.alignment = core::CutAlignment::Center;
+    tr.duration = core::RationalTime{12, core::kRate30};
+    tr.shaderId = "cutpro.transition.cross_dissolve";
+    v1.transitions.push_back(tr);
+
+    seq.tracks.push_back(v1);
+    proj.activeSequenceId = seq.id;
+    proj.sequences.emplace(seq.id, seq);
+
+    const auto snap = core::SequenceSnapshot::create(proj, seq.id, 1);
+    ASSERT_TRUE(snap.hasValue());
+
+    const auto outMp4 = tempDir_ / "baked_transition_and_filter.mp4";
+    ExportPresetRegistry registry;
+    auto settings = registry.makeSettingsFromPreset("draft_720p", outMp4).value();
+    settings.width = 640;
+    settings.height = 360;
+    settings.includeAudio = false;
+
+    const auto expRes = ExportSession::run(*snap.value(), settings);
+    ASSERT_TRUE(expRes.hasValue()) << expRes.error().message;
+    EXPECT_EQ(expRes->encodedVideoFrames, 60u);
+
+    // A. Pre-transition frame 6 (0.2s): pure Red (`R > 200, G < 45, B < 45`)
+    const auto preFrame = decodeVideoFrameToRgba(outMp4, core::RationalTime{6, core::kRate30});
+    const auto prePx = preFrame.pixelAt(320, 180);
+    EXPECT_GT(prePx[0], 200);
+    EXPECT_LT(prePx[1], 45);
+    EXPECT_LT(prePx[2], 45);
+
+    // B. Transition midpoint frame 30 (1.0s, u = 0.5): 50% Red (~235,20,20) + 50% Noir Gray (~160,160,160)
+    //    -> ~`(197, 90, 90)`: R is clearly below 225 and G/B are clearly elevated (> 65)!
+    const auto midFrame = decodeVideoFrameToRgba(outMp4, core::RationalTime{30, core::kRate30});
+    const auto midPx = midFrame.pixelAt(320, 180);
+    EXPECT_GT(midPx[0], 165);
+    EXPECT_LT(midPx[0], 220);
+    EXPECT_GT(midPx[1], 65);
+    EXPECT_LT(midPx[1], 130);
+    EXPECT_GT(midPx[2], 65);
+    EXPECT_LT(midPx[2], 130);
+
+    // C. Post-transition frame 48 (1.6s): Clip B with `noir_bw` -> neutral grayscale (`|R-G| <= 8, |G-B| <= 8`)
+    //    (whereas unfiltered Cyan was `(20, 200, 230)` with `B - R == 210`!)
+    const auto postFrame = decodeVideoFrameToRgba(outMp4, core::RationalTime{48, core::kRate30});
+    const auto postPx = postFrame.pixelAt(320, 180);
+    EXPECT_GT(postPx[0], 110);
+    EXPECT_LE(std::abs(static_cast<int>(postPx[0]) - static_cast<int>(postPx[1])), 8);
+    EXPECT_LE(std::abs(static_cast<int>(postPx[1]) - static_cast<int>(postPx[2])), 8);
+}
+
+TEST_F(ExportPipelineTestFixture, ExportsSequenceWith2xPitchPreservedReversedAndFreezeFrameClipsToMp4) {
+    // Build a 30-frame (1.0s) A/V source clip with 3 distinct color bands:
+    //   - Frames  0.. 9: Pure Red   (235, 25, 25)
+    //   - Frames 10..19: Pure Green (25, 225, 35)
+    //   - Frames 20..29: Pure Blue  (30, 45, 235)
+    // plus 1.0s of stereo 440 Hz audio (`synthetic_media_builder.h`)!
+    media::test::SyntheticVideoConfig cfg;
+    cfg.width = 640;
+    cfg.height = 360;
+    cfg.timeBase = AVRational{1, 30};
+    cfg.nominalFps = AVRational{30, 1};
+    cfg.includeStereoAudio = true;
+    cfg.audioSampleRate = 48000;
+    cfg.totalAudioSamples = 48000;
+
+    const Yuv8 redYuv = rgbToBt709Limited(235, 25, 25);
+    const Yuv8 greenYuv = rgbToBt709Limited(25, 225, 35);
+    const Yuv8 blueYuv = rgbToBt709Limited(30, 45, 235);
+
+    std::vector<media::test::SyntheticFrameSpec> frames;
+    for (int i = 0; i < 30; ++i) {
+        const Yuv8 c = (i < 10) ? redYuv : ((i < 20) ? greenYuv : blueYuv);
+        frames.push_back({i, 1, c.y, c.u, c.v});
+    }
+    const auto srcPath = tempDir_ / "rgb_bands_av.mkv";
+    ASSERT_TRUE(media::test::writeSyntheticFfv1Mkv(srcPath, cfg, frames));
+
+    const auto probed = media::MediaProber::probeFile(srcPath, core::AssetId{"asset_rgb"});
+    ASSERT_TRUE(probed.hasValue()) << probed.error().message;
+
+    core::Project proj;
+    proj.assets.emplace(probed->asset.id, probed->asset);
+
+    core::Sequence seq;
+    seq.id = core::SequenceId{"seq_speed_rev_freeze"};
+    seq.width = 640;
+    seq.height = 360;
+    seq.frameRate = core::kRate30;
+    seq.sampleRate = 48000;
+
+    core::Track v1;
+    v1.id = core::TrackId{"v1"};
+    v1.type = core::TrackType::Video;
+    core::Track a1;
+    a1.id = core::TrackId{"a1"};
+    a1.type = core::TrackType::Audio;
+
+    // Segment 1 [0..15f) (0.5s): 2.0x pitch-preserved clip covering all 30 source frames
+    core::Clip vFast;
+    vFast.id = core::ClipId{"v_fast"};
+    vFast.source = core::MediaClipSource{probed->asset.id};
+    vFast.timelineStart = core::RationalTime{0, core::kRate30};
+    vFast.duration = core::RationalTime{15, core::kRate30};
+    vFast.sourceIn = core::RationalTime{0, core::kRate30};
+    vFast.linkGroupId = core::LinkGroupId{"lg_fast"};
+    vFast.timeRemap.rate = 2.0;
+    vFast.timeRemap.preservePitch = true;
+    core::Clip aFast = vFast;
+    aFast.id = core::ClipId{"a_fast"};
+
+    // Segment 2 [15..45f) (1.0s): Reversed 1.0x clip -> plays Blue (frames 15..24) -> Green (25..34) -> Red (35..44)!
+    core::Clip vRev;
+    vRev.id = core::ClipId{"v_rev"};
+    vRev.source = core::MediaClipSource{probed->asset.id};
+    vRev.timelineStart = core::RationalTime{15, core::kRate30};
+    vRev.duration = core::RationalTime{30, core::kRate30};
+    vRev.sourceIn = core::RationalTime{0, core::kRate30};
+    vRev.linkGroupId = core::LinkGroupId{"lg_rev"};
+    vRev.timeRemap.rate = 1.0;
+    vRev.timeRemap.reverse = true;
+    core::Clip aRev = vRev;
+    aRev.id = core::ClipId{"a_rev"};
+
+    // Segment 3 [45..60f) (0.5s): Freeze-Frame hold at `frozenSourceTime = frame 15` (Pure Green), silent audio!
+    core::Clip vFreeze;
+    vFreeze.id = core::ClipId{"v_freeze"};
+    vFreeze.source = core::MediaClipSource{probed->asset.id};
+    vFreeze.timelineStart = core::RationalTime{45, core::kRate30};
+    vFreeze.duration = core::RationalTime{15, core::kRate30};
+    vFreeze.sourceIn = core::RationalTime{15, core::kRate30};
+    vFreeze.timeRemap.mode = core::TimeRemapMode::FreezeFrame;
+    vFreeze.timeRemap.freezeFrame = true;
+    vFreeze.timeRemap.rate = 0.0;
+    vFreeze.timeRemap.frozenSourceTime = core::RationalTime{15, core::kRate30};
+    vFreeze.audioSettings.muted = true;
+
+    v1.clips = {vFast, vRev, vFreeze};
+    a1.clips = {aFast, aRev};
+    seq.tracks = {v1, a1};
+    proj.activeSequenceId = seq.id;
+    proj.sequences.emplace(seq.id, seq);
+
+    const auto snap = core::SequenceSnapshot::create(proj, seq.id, 1);
+    ASSERT_TRUE(snap.hasValue());
+
+    const auto outMp4 = tempDir_ / "speed_reverse_freeze.mp4";
+    ExportPresetRegistry registry;
+    auto settings = registry.makeSettingsFromPreset("draft_720p", outMp4).value();
+    settings.width = 640;
+    settings.height = 360;
+    settings.includeAudio = true;
+
+    const auto expRes = ExportSession::run(*snap.value(), settings);
+    ASSERT_TRUE(expRes.hasValue()) << expRes.error().message;
+    EXPECT_EQ(expRes->encodedVideoFrames, 60u);
+
+    const auto outProbe = media::MediaProber::probeFile(outMp4);
+    ASSERT_TRUE(outProbe.hasValue());
+    ASSERT_TRUE(outProbe->asset.video.has_value());
+    ASSERT_TRUE(outProbe->asset.audio.has_value());
+    EXPECT_NEAR(outProbe->asset.duration.toSecondsDouble(), 2.0, 0.12);
+
+    // 1. Verify 2.0x clip reaches Blue band by frame 12 (`12 * 2 = source frame 24` = Blue!)
+    const auto fastEndPx =
+        decodeVideoFrameToRgba(outMp4, core::RationalTime{12, core::kRate30}).pixelAt(320, 180);
+    EXPECT_GT(fastEndPx[2], 180);
+    EXPECT_LT(fastEndPx[0], 70);
+
+    // 2. Verify Reversed clip `[15..45)` plays Blue -> Green -> Red!
+    const auto revStartPx =
+        decodeVideoFrameToRgba(outMp4, core::RationalTime{18, core::kRate30}).pixelAt(320, 180);
+    const auto revMidPx =
+        decodeVideoFrameToRgba(outMp4, core::RationalTime{30, core::kRate30}).pixelAt(320, 180);
+    const auto revEndPx =
+        decodeVideoFrameToRgba(outMp4, core::RationalTime{41, core::kRate30}).pixelAt(320, 180);
+
+    EXPECT_GT(revStartPx[2], 180); // Blue first!
+    EXPECT_GT(revMidPx[1], 175);   // Green middle!
+    EXPECT_GT(revEndPx[0], 185);   // Red last!
+
+    // 3. Verify Freeze-Frame `[45..60)` holds identical Green across frames 47 and 57!
+    const auto freezeEarlyPx =
+        decodeVideoFrameToRgba(outMp4, core::RationalTime{47, core::kRate30}).pixelAt(320, 180);
+    const auto freezeLatePx =
+        decodeVideoFrameToRgba(outMp4, core::RationalTime{57, core::kRate30}).pixelAt(320, 180);
+    EXPECT_GT(freezeEarlyPx[1], 175);
+    EXPECT_LE(std::abs(static_cast<int>(freezeEarlyPx[0]) - static_cast<int>(freezeLatePx[0])), 4);
+    EXPECT_LE(std::abs(static_cast<int>(freezeEarlyPx[1]) - static_cast<int>(freezeLatePx[1])), 4);
+    EXPECT_LE(std::abs(static_cast<int>(freezeEarlyPx[2]) - static_cast<int>(freezeLatePx[2])), 4);
+
+    // 4. Verify exported audio is active during `[0..1.5s)` and silent during freeze `[1.65s..1.95s)`
+    auto aDec = audio::AudioClipDecoder::open(outMp4, 48000);
+    ASSERT_TRUE(aDec.hasValue());
+    std::vector<float> exportedPcm(96000 * 2U, 0.0f);
+    ASSERT_TRUE(aDec.value()->readStereoFrames(0, 96000, exportedPcm.data()));
+    EXPECT_GT(computeStereoSliceRms(exportedPcm, 4000, 16000), 0.08);   // Active 2x WSOLA audio
+    EXPECT_GT(computeStereoSliceRms(exportedPcm, 30000, 30000), 0.08);  // Active reversed audio
+    EXPECT_LT(computeStereoSliceRms(exportedPcm, 80000, 12000), 0.005); // Silent freeze hold!
+}
+
+TEST_F(ExportPipelineTestFixture, InstantiatesStarterTemplateReplacesAllSlotsAndExportsCompleteMp4) {
+    const auto starters = core::buildBuiltInStarterTemplates();
+    ASSERT_EQ(starters.size(), 3u);
+    const core::TemplatePackage& promoPkg = starters[2]; // `promo_beat_cut_16x9` (3 slots, 4.5s)
+    ASSERT_EQ(promoPkg.manifest.templateId, "promo_beat_cut_16x9");
+
+    auto projRes = core::instantiateTemplate(promoPkg);
+    ASSERT_TRUE(projRes.hasValue()) << projRes.error().message;
+    core::Project proj = std::move(projRes.value());
+
+    // Generate 3 distinct 2.5s synthetic A/V clips (Red, Green, Blue) so cross-clip transitions have ample handles
+    auto makeColoredClip = [&](const std::string& filename,
+                               const std::string& assetIdStr,
+                               std::uint8_t r,
+                               std::uint8_t g,
+                               std::uint8_t b) {
+        media::test::SyntheticVideoConfig cfg;
+        cfg.width = 640;
+        cfg.height = 360;
+        cfg.timeBase = AVRational{1, 30};
+        cfg.nominalFps = AVRational{30, 1};
+        cfg.includeStereoAudio = true;
+        cfg.audioSampleRate = 48000;
+        cfg.totalAudioSamples = 120000; // 2.5s
+
+        const Yuv8 yuv = rgbToBt709Limited(r, g, b);
+        std::vector<media::test::SyntheticFrameSpec> frames;
+        for (int i = 0; i < 75; ++i) {
+            frames.push_back({i, 1, yuv.y, yuv.u, yuv.v});
+        }
+        const auto p = tempDir_ / filename;
+        EXPECT_TRUE(media::test::writeSyntheticFfv1Mkv(p, cfg, frames));
+        return media::MediaProber::probeFile(p, core::AssetId{assetIdStr}).value().asset;
+    };
+
+    const core::MediaAsset redAsset = makeColoredClip("slot1_red.mkv", "asset_slot_1", 235, 30, 30);
+    const core::MediaAsset greenAsset = makeColoredClip("slot2_green.mkv", "asset_slot_2", 25, 225, 35);
+    const core::MediaAsset blueAsset = makeColoredClip("slot3_blue.mkv", "asset_slot_3", 30, 60, 235);
+
+    core::CommandStack stack{32};
+    ASSERT_TRUE(stack
+                    .execute(std::make_unique<core::ReplacePlaceholderMediaCommand>(
+                                 core::PlaceholderId{"slot_beat_1"}, redAsset),
+                             proj)
+                    .hasValue());
+    ASSERT_TRUE(stack
+                    .execute(std::make_unique<core::ReplacePlaceholderMediaCommand>(
+                                 core::PlaceholderId{"slot_beat_2"}, greenAsset),
+                             proj)
+                    .hasValue());
+    ASSERT_TRUE(stack
+                    .execute(std::make_unique<core::ReplacePlaceholderMediaCommand>(
+                                 core::PlaceholderId{"slot_beat_3"}, blueAsset),
+                             proj)
+                    .hasValue());
+
+    for (const auto& s : proj.templateManifest.placeholders) {
+        EXPECT_TRUE(s.filled) << s.id.value();
+    }
+
+    const auto snap = core::SequenceSnapshot::create(proj, core::SequenceId{"seq_main"}, 1);
+    ASSERT_TRUE(snap.hasValue());
+
+    const auto outMp4 = tempDir_ / "promo_template_export.mp4";
+    ExportPresetRegistry registry;
+    auto settings = registry.makeSettingsFromPreset("draft_720p", outMp4).value();
+    settings.width = 640;
+    settings.height = 360;
+    settings.includeAudio = false;
+
+    const auto expRes = ExportSession::run(*snap.value(), settings);
+    ASSERT_TRUE(expRes.hasValue()) << expRes.error().message;
+    EXPECT_EQ(expRes->encodedVideoFrames, 135u); // 3 * 45 frames = 4.5s @ 30fps
+
+    const auto outProbe = media::MediaProber::probeFile(outMp4);
+    ASSERT_TRUE(outProbe.hasValue());
+    EXPECT_EQ(outProbe->asset.video->width, 640u);
+    EXPECT_EQ(outProbe->asset.video->height, 360u);
+    EXPECT_NEAR(outProbe->asset.duration.toSecondsDouble(), 4.5, 0.12);
+
+    // Sample lower half (`x = 320, y = 260`, away from upper `LIMITED LAUNCH` title overlay)
+    // across Slot 1 (frame 20), Slot 2 (frame 67), and Slot 3 (frame 115):
+    // Even with `teal_orange` grade, Red dominates Slot 1, Green dominates Slot 2, Blue/Teal dominates Slot 3!
+    const auto px1 =
+        decodeVideoFrameToRgba(outMp4, core::RationalTime{20, core::kRate30}).pixelAt(320, 260);
+    const auto px2 =
+        decodeVideoFrameToRgba(outMp4, core::RationalTime{67, core::kRate30}).pixelAt(320, 260);
+    const auto px3 =
+        decodeVideoFrameToRgba(outMp4, core::RationalTime{115, core::kRate30}).pixelAt(320, 260);
+
+    EXPECT_GT(px1[0], px1[1] + 70);
+    EXPECT_GT(px1[0], px1[2] + 70);
+
+    EXPECT_GT(px2[1], px2[0] + 60);
+    EXPECT_GT(px2[1], px2[2] + 60);
+
+    EXPECT_GT(px3[2], px3[0] + 60);
+}
+
+TEST_F(ExportPipelineTestFixture, ExportsSequenceWithWordHighlightedCaptionTrackToMp4) {
+    // Dark-navy video background (`20, 30, 70`) for 2.0s (60 frames @ 30fps)
+    media::test::SyntheticVideoConfig cfg;
+    cfg.width = 640;
+    cfg.height = 360;
+    cfg.timeBase = AVRational{1, 30};
+    cfg.nominalFps = AVRational{30, 1};
+    cfg.includeStereoAudio = false;
+
+    const Yuv8 navyYuv = rgbToBt709Limited(20, 30, 70);
+    std::vector<media::test::SyntheticFrameSpec> frames;
+    for (int i = 0; i < 60; ++i) {
+        frames.push_back({i, 1, navyYuv.y, navyYuv.u, navyYuv.v});
+    }
+    const auto bgPath = tempDir_ / "navy_bg.mkv";
+    ASSERT_TRUE(media::test::writeSyntheticFfv1Mkv(bgPath, cfg, frames));
+    const auto probed = media::MediaProber::probeFile(bgPath, core::AssetId{"asset_navy"});
+    ASSERT_TRUE(probed.hasValue());
+
+    core::Project proj;
+    proj.assets.emplace(probed->asset.id, probed->asset);
+
+    core::Sequence seq;
+    seq.id = core::SequenceId{"seq_cap_export"};
+    seq.width = 640;
+    seq.height = 360;
+    seq.frameRate = core::kRate30;
+    seq.sampleRate = 48000;
+
+    core::Track v1;
+    v1.id = core::TrackId{"v1"};
+    v1.type = core::TrackType::Video;
+    core::Clip bgClip;
+    bgClip.id = core::ClipId{"c_bg"};
+    bgClip.source = core::MediaClipSource{probed->asset.id};
+    bgClip.timelineStart = core::RationalTime{0, core::kRate30};
+    bgClip.duration = core::RationalTime{60, core::kRate30};
+    v1.clips.push_back(bgClip);
+    seq.tracks.push_back(v1);
+    proj.activeSequenceId = seq.id;
+    proj.sequences.emplace(seq.id, seq);
+
+    // Add a 2.0s caption cue with 2 words (`[0..1.0s)` left, `[1.0..2.0s)` right) and bright Red/Gold accent
+    core::CaptionStyle capStyle = core::CaptionStyle::defaultAutoCaptionStyle();
+    capStyle.fontSize = 84.0f;
+    capStyle.highlightColor = core::ColorRGBA{1.0f, 0.90f, 0.0f, 1.0f};
+    capStyle.wordHighlightEnabled = true;
+    capStyle.wordHighlightPillEnabled = true;
+    capStyle.wordHighlightPillColor = core::ColorRGBA{0.92f, 0.15f, 0.10f, 0.95f};
+
+    core::TimedCaptionCue cue;
+    cue.startTime = core::RationalTime{0, core::Rational{1000, 1}};
+    cue.duration = core::RationalTime{2000, core::Rational{1000, 1}};
+    cue.text = "FIRST   SECOND";
+    cue.words = {
+        core::TimedWord{"FIRST",
+                        core::RationalTime{0, core::Rational{1000, 1}},
+                        core::RationalTime{1000, core::Rational{1000, 1}},
+                        1.0f},
+        core::TimedWord{"SECOND",
+                        core::RationalTime{1000, core::Rational{1000, 1}},
+                        core::RationalTime{1000, core::Rational{1000, 1}},
+                        1.0f},
+    };
+
+    core::GenerateCaptionsCommand genCmd(seq.id, {cue}, capStyle);
+    ASSERT_TRUE(genCmd.execute(proj).hasValue());
+
+    const auto snap = core::SequenceSnapshot::create(proj, seq.id, 1);
+    ASSERT_TRUE(snap.hasValue());
+
+    const auto outMp4 = tempDir_ / "word_highlight_captions.mp4";
+    ExportPresetRegistry registry;
+    auto settings = registry.makeSettingsFromPreset("draft_720p", outMp4).value();
+    settings.width = 640;
+    settings.height = 360;
+    settings.includeAudio = false;
+
+    const auto expRes = ExportSession::run(*snap.value(), settings);
+    ASSERT_TRUE(expRes.hasValue()) << expRes.error().message;
+    EXPECT_EQ(expRes->encodedVideoFrames, 60u);
+
+    const auto earlyFrame = decodeVideoFrameToRgba(outMp4, core::RationalTime{10, core::kRate30});
+    const auto lateFrame = decodeVideoFrameToRgba(outMp4, core::RationalTime{42, core::kRate30});
+
+    auto countAccentPixelsInHalf = [](const render::ReadbackRgbaFrame& img,
+                                      std::uint32_t x0,
+                                      std::uint32_t x1) {
+        std::size_t hits = 0;
+        for (std::uint32_t y = img.height / 2U; y < img.height; ++y) {
+            for (std::uint32_t x = x0; x < x1; ++x) {
+                const auto p = img.pixelAt(x, y);
+                if (p[0] > 165 && (static_cast<int>(p[0]) - static_cast<int>(p[2])) > 80) {
+                    ++hits;
+                }
+            }
+        }
+        return hits;
+    };
+
+    EXPECT_GT(countAccentPixelsInHalf(earlyFrame, 0, 320),
+              countAccentPixelsInHalf(earlyFrame, 320, 640) + 80u);
+    EXPECT_GT(countAccentPixelsInHalf(lateFrame, 320, 640),
+              countAccentPixelsInHalf(lateFrame, 0, 320) + 80u);
+}
+
+TEST_F(ExportPipelineTestFixture, ExportsTwoTrackVideoWithCompressedCpmtR8AlphaMatteCutout) {
+    media::test::SyntheticVideoConfig cfg;
+    cfg.width = 640;
+    cfg.height = 360;
+    cfg.timeBase = AVRational{1, 30};
+    cfg.nominalFps = AVRational{30, 1};
+
+    const Yuv8 vividBlue = rgbToBt709Limited(25, 50, 230);
+    const Yuv8 vividGreen = rgbToBt709Limited(25, 225, 40);
+
+    std::vector<media::test::SyntheticFrameSpec> blueFrames;
+    std::vector<media::test::SyntheticFrameSpec> greenFrames;
+    for (int i = 0; i < 24; ++i) {
+        blueFrames.push_back({i, 1, vividBlue.y, vividBlue.u, vividBlue.v});
+        greenFrames.push_back({i, 1, vividGreen.y, vividGreen.u, vividGreen.v});
+    }
+
+    const auto bgPath = tempDir_ / "matte_export_bg_blue.mkv";
+    const auto fgPath = tempDir_ / "matte_export_fg_green.mkv";
+    ASSERT_TRUE(media::test::writeSyntheticFfv1Mkv(bgPath, cfg, blueFrames));
+    ASSERT_TRUE(media::test::writeSyntheticFfv1Mkv(fgPath, cfg, greenFrames));
+
+    const auto probedBg = media::MediaProber::probeFile(bgPath, core::AssetId{"asset_bg_blue"});
+    const auto probedFg = media::MediaProber::probeFile(fgPath, core::AssetId{"asset_fg_green"});
+    ASSERT_TRUE(probedBg.hasValue());
+    ASSERT_TRUE(probedFg.hasValue());
+
+    // Save a real compressed `.cpmt` center-box `R8` alpha matte covering all 24 frames of `fgPath`
+    ai::AlphaMatteCache matteCache(tempDir_ / "export_mattes");
+    std::vector<std::shared_ptr<const ai::AlphaMatteFrame>> matteFrames;
+    for (int i = 0; i < 24; ++i) {
+        auto mf = std::make_shared<ai::AlphaMatteFrame>();
+        mf->width = 320;
+        mf->height = 180;
+        mf->strideBytes = 320;
+        mf->pts = core::RationalTime{i, core::kRate30};
+        mf->duration = core::RationalTime{1, core::kRate30};
+        mf->r8Pixels.assign(320U * 180U, 0U);
+        for (std::uint32_t y = 45; y < 135; ++y) {
+            for (std::uint32_t x = 80; x < 240; ++x) {
+                mf->r8Pixels[y * 320U + x] = 255U;
+            }
+        }
+        matteFrames.push_back(std::move(mf));
+    }
+
+    const auto [fgSize, fgTicks] = core::captureMediaFileSignature(fgPath);
+    const core::TimeRange fullRange{core::RationalTime{0, core::kRate30},
+                                    core::RationalTime{24, core::kRate30}};
+    const std::string cacheKey =
+        ai::AlphaMatteCache::computeCacheKey(fgPath, fgSize, fgTicks, fullRange, "modnet-apache2");
+    const auto cpmtPath = matteCache.cacheFilePathForKey(cacheKey);
+    ASSERT_TRUE(matteCache
+                    .saveMatteFile(cpmtPath,
+                                   cacheKey,
+                                   "modnet-apache2",
+                                   fgSize,
+                                   fgTicks,
+                                   fullRange,
+                                   matteFrames)
+                    .hasValue());
+
+    core::Project proj;
+    proj.assets.emplace(probedBg->asset.id, probedBg->asset);
+    proj.assets.emplace(probedFg->asset.id, probedFg->asset);
+
+    core::Sequence seq;
+    seq.id = core::SequenceId{"seq_matte_export"};
+    seq.width = 640;
+    seq.height = 360;
+    seq.frameRate = core::kRate30;
+
+    core::Track v1;
+    v1.id = core::TrackId{"v1"};
+    v1.type = core::TrackType::Video;
+    core::Clip bgClip;
+    bgClip.id = core::ClipId{"c_bg"};
+    bgClip.source = core::MediaClipSource{probedBg->asset.id};
+    bgClip.timelineStart = core::RationalTime{0, core::kRate30};
+    bgClip.duration = core::RationalTime{24, core::kRate30};
+    v1.clips.push_back(bgClip);
+
+    core::Track v2;
+    v2.id = core::TrackId{"v2"};
+    v2.type = core::TrackType::Video;
+    core::Clip fgClip;
+    fgClip.id = core::ClipId{"c_fg"};
+    fgClip.source = core::MediaClipSource{probedFg->asset.id};
+    fgClip.timelineStart = core::RationalTime{0, core::kRate30};
+    fgClip.duration = core::RationalTime{24, core::kRate30};
+    fgClip.backgroundRemoval.enabled = true;
+    fgClip.backgroundRemoval.modelId = "modnet-apache2";
+    fgClip.backgroundRemoval.matteCachePath = cpmtPath;
+    fgClip.backgroundRemoval.matteCacheKey = cacheKey;
+    fgClip.backgroundRemoval.matteSourceIn = core::RationalTime{0, core::kRate30};
+    fgClip.backgroundRemoval.matteSourceDuration = core::RationalTime{24, core::kRate30};
+    fgClip.backgroundRemoval.sourceFileSizeSnapshot = fgSize;
+    fgClip.backgroundRemoval.sourceLastWriteTicksSnapshot = fgTicks;
+    fgClip.backgroundRemoval.feather = 0.04f;
+    v2.clips.push_back(fgClip);
+
+    seq.tracks.push_back(v1);
+    seq.tracks.push_back(v2);
+    proj.activeSequenceId = seq.id;
+    proj.sequences.emplace(seq.id, seq);
+
+    const auto snap = core::SequenceSnapshot::create(proj, seq.id, 1);
+    ASSERT_TRUE(snap.hasValue());
+
+    const auto outMp4 = tempDir_ / "matted_foreground_over_background.mp4";
+    ExportPresetRegistry registry;
+    auto settings = registry.makeSettingsFromPreset("draft_720p", outMp4).value();
+    settings.width = 640;
+    settings.height = 360;
+    settings.includeAudio = false;
+
+    const auto expRes = ExportSession::run(*snap.value(), settings);
+    ASSERT_TRUE(expRes.hasValue()) << expRes.error().message;
+    EXPECT_EQ(expRes->encodedVideoFrames, 24u);
+
+    const auto frame = decodeVideoFrameToRgba(outMp4, core::RationalTime{10, core::kRate30});
+    // Center `(320, 180)` = matted Green foreground (`G > 180, B < 75`)
+    const auto centerPx = frame.pixelAt(320, 180);
+    EXPECT_GT(centerPx[1], 180);
+    EXPECT_LT(centerPx[2], 75);
+
+    // Corners `(40, 40)` & `(600, 320)` = transparent matte -> reveals `V1` Blue (`B > 180, G < 80`)!
+    const auto tlPx = frame.pixelAt(40, 40);
+    const auto brPx = frame.pixelAt(600, 320);
+    EXPECT_GT(tlPx[2], 180);
+    EXPECT_LT(tlPx[1], 80);
+    EXPECT_GT(brPx[2], 180);
+    EXPECT_LT(brPx[1], 80);
+}
+
+TEST_F(ExportPipelineTestFixture,
+       ExportsSpeedRampedAvClipWithSynchronizedVideoColorBandsAndAudioImpulses) {
+    // 3.0s (`90` frames @ `30 fps`, `144,000` stereo samples @ `48 kHz`) source media:
+    //   - `[0.0s .. 1.0s)` (`0..29`): Vivid Red + audio impulse at `0.50s`
+    //   - `[1.0s .. 2.0s)` (`30..59`): Vivid Green + audio impulse at `1.50s`
+    //   - `[2.0s .. 3.0s)` (`60..89`): Vivid Blue + audio impulse at `2.50s`
+    media::test::SyntheticVideoConfig cfg;
+    cfg.width = 640;
+    cfg.height = 360;
+    cfg.timeBase = AVRational{1, 30};
+    cfg.nominalFps = AVRational{30, 1};
+    cfg.includeStereoAudio = true;
+    cfg.audioSampleRate = 48000;
+    cfg.totalAudioSamples = 144000;
+    cfg.audioImpulseTimesSec = {0.50, 1.50, 2.50};
+
+    const Yuv8 vividRed = rgbToBt709Limited(230, 25, 25);
+    const Yuv8 vividGreen = rgbToBt709Limited(25, 225, 40);
+    const Yuv8 vividBlue = rgbToBt709Limited(25, 55, 235);
+
+    std::vector<media::test::SyntheticFrameSpec> frames;
+    frames.reserve(90);
+    for (int i = 0; i < 90; ++i) {
+        const Yuv8 c = (i < 30) ? vividRed : ((i < 60) ? vividGreen : vividBlue);
+        frames.push_back({i, 1, c.y, c.u, c.v, false});
+    }
+
+    const auto srcPath = tempDir_ / "speed_ramp_rgb_impulses.mkv";
+    ASSERT_TRUE(media::test::writeSyntheticFfv1Mkv(srcPath, cfg, frames));
+
+    const auto probed = media::MediaProber::probeFile(srcPath, core::AssetId{"asset_ramp_av"});
+    ASSERT_TRUE(probed.hasValue()) << probed.error().message;
+
+    core::Project proj;
+    proj.assets.emplace(probed->asset.id, probed->asset);
+
+    core::Sequence seq;
+    seq.id = core::SequenceId{"seq_speed_ramp_export"};
+    seq.width = 640;
+    seq.height = 360;
+    seq.frameRate = core::kRate30;
+    seq.sampleRate = 48000;
+
+    core::Track v1;
+    v1.id = core::TrackId{"v1"};
+    v1.type = core::TrackType::Video;
+    core::Clip vClip;
+    vClip.id = core::ClipId{"v_ramp"};
+    vClip.source = core::MediaClipSource{probed->asset.id};
+    vClip.timelineStart = core::RationalTime{0, core::kRate30};
+    vClip.duration = core::RationalTime{90, core::kRate30};
+    vClip.audioSettings.muted = true; // Dedicated linked A1 track carries audio
+    vClip.linkGroupId = core::LinkGroupId{"lg_ramp"};
+    v1.clips.push_back(vClip);
+
+    core::Track a1;
+    a1.id = core::TrackId{"a1"};
+    a1.type = core::TrackType::Audio;
+    core::Clip aClip;
+    aClip.id = core::ClipId{"a_ramp"};
+    aClip.source = core::MediaClipSource{probed->asset.id};
+    aClip.timelineStart = core::RationalTime{0, core::kRate30};
+    aClip.duration = core::RationalTime{90, core::kRate30};
+    aClip.linkGroupId = core::LinkGroupId{"lg_ramp"};
+    a1.clips.push_back(aClip);
+
+    seq.tracks = {v1, a1};
+    proj.activeSequenceId = seq.id;
+    proj.sequences.emplace(seq.id, seq);
+
+    // Apply `ease_in_out` (`0.45x -> 2.20x -> 0.45x`) speed ramp across linked V1 + A1!
+    core::TimeRemap ramp;
+    ramp.mode = core::TimeRemapMode::SpeedRampCurve;
+    ramp.preservePitch = true;
+    ramp.speedCurve = core::SpeedRampPresetCatalog::buildSpeedCurve("ease_in_out").value();
+
+    core::CommandStack stack;
+    core::RationalTime syncedDur{0, core::kRate30};
+    ASSERT_TRUE(
+        stack
+            .execute(std::make_unique<core::SetTimeRemapRampCommand>(
+                         seq.id, core::ClipId{"v_ramp"}, ramp, core::SetTimeRemapOptions{}, "", &syncedDur),
+                     proj)
+            .hasValue());
+
+    const core::Clip& rampedVideoClip = proj.sequences.at(seq.id).tracks[0].clips[0];
+    const core::Clip& rampedAudioClip = proj.sequences.at(seq.id).tracks[1].clips[0];
+    ASSERT_EQ(rampedVideoClip.duration, syncedDur);
+    ASSERT_EQ(rampedAudioClip.duration, syncedDur);
+
+    const auto snap = core::SequenceSnapshot::create(proj, seq.id, 1);
+    ASSERT_TRUE(snap.hasValue());
+
+    const auto outMp4 = tempDir_ / "exported_speed_ramp_av.mp4";
+    ExportPresetRegistry registry;
+    auto settings = registry.makeSettingsFromPreset("draft_720p", outMp4).value();
+    settings.width = 640;
+    settings.height = 360;
+    settings.frameRate = core::kRate30;
+
+    const auto expRes = ExportSession::run(*snap.value(), settings);
+    ASSERT_TRUE(expRes.hasValue()) << expRes.error().message;
+    EXPECT_EQ(expRes->encodedVideoFrames, static_cast<std::uint64_t>(syncedDur.value()));
+
+    // Re-probe exported MP4 & verify total duration matches integrated speed-ramp duration
+    const auto outProbe = media::MediaProber::probeFile(outMp4);
+    ASSERT_TRUE(outProbe.hasValue()) << outProbe.error().message;
+    EXPECT_NEAR(outProbe->asset.duration.toSecondsDouble(), syncedDur.toSecondsDouble(), 0.08);
+
+    // Verify video color-band transitions occur at `mapSourceTimeToClipTime(0.5s, 1.5s, 2.5s)`!
+    const core::RationalTime tRedMid =
+        rampedVideoClip.mapSourceTimeToClipTime(core::RationalTime{15, core::kRate30})
+            .rescaledTo(core::kRate30, core::RoundingMode::Nearest);
+    const core::RationalTime tGreenMid =
+        rampedVideoClip.mapSourceTimeToClipTime(core::RationalTime{45, core::kRate30})
+            .rescaledTo(core::kRate30, core::RoundingMode::Nearest);
+    const core::RationalTime tBlueMid =
+        rampedVideoClip.mapSourceTimeToClipTime(core::RationalTime{75, core::kRate30})
+            .rescaledTo(core::kRate30, core::RoundingMode::Nearest);
+
+    const auto frameRed = decodeVideoFrameToRgba(outMp4, tRedMid);
+    EXPECT_GT(frameRed.pixelAt(320, 180)[0], 180);
+    EXPECT_LT(frameRed.pixelAt(320, 180)[1], 75);
+
+    const auto frameGreen = decodeVideoFrameToRgba(outMp4, tGreenMid);
+    EXPECT_GT(frameGreen.pixelAt(320, 180)[1], 180);
+    EXPECT_LT(frameGreen.pixelAt(320, 180)[0], 75);
+
+    const auto frameBlue = decodeVideoFrameToRgba(outMp4, tBlueMid);
+    EXPECT_GT(frameBlue.pixelAt(320, 180)[2], 180);
+    EXPECT_LT(frameBlue.pixelAt(320, 180)[1], 90);
+
+    // Decode exported AAC audio and verify all 3 impulse bursts align with `mapSourceTimeToClipTime`!
+    auto aDec = audio::AudioClipDecoder::open(outMp4, 48000);
+    ASSERT_TRUE(aDec.hasValue()) << aDec.error().message;
+    const auto totalPcmFrames =
+        static_cast<std::size_t>(std::llround(syncedDur.toSecondsDouble() * 48000.0));
+    std::vector<float> exportedPcm(totalPcmFrames * 2U, 0.0f);
+    ASSERT_TRUE(aDec.value()->readStereoFrames(0, totalPcmFrames, exportedPcm.data()));
+
+    for (const double srcMarkSec : cfg.audioImpulseTimesSec) {
+        const core::RationalTime srcT{
+            static_cast<std::int64_t>(std::llround(srcMarkSec * 48000.0)),
+            core::Rational{48000, 1}};
+        const double expectedClipSec =
+            rampedAudioClip.mapSourceTimeToClipTime(srcT).toSecondsDouble();
+        const auto centerSample =
+            static_cast<std::int64_t>(std::llround(expectedClipSec * 48000.0));
+        const std::size_t lo =
+            static_cast<std::size_t>(std::max<std::int64_t>(0, centerSample - 9600));
+        const std::size_t hi =
+            std::min<std::size_t>(totalPcmFrames, static_cast<std::size_t>(centerSample + 9600));
+
+        float peak = 0.0f;
+        std::size_t peakIdx = lo;
+        for (std::size_t f = lo; f < hi; ++f) {
+            const float a = std::abs(exportedPcm[f * 2U]);
+            if (a > peak) {
+                peak = a;
+                peakIdx = f;
+            }
+        }
+        const double measuredClipSec = static_cast<double>(peakIdx) / 48000.0;
+        EXPECT_GT(peak, 0.25f) << "Exported audio impulse attenuated/missing for src=" << srcMarkSec;
+        EXPECT_NEAR(measuredClipSec, expectedClipSec, 0.055)
+            << "Exported MP4 A/V impulse desync at src=" << srcMarkSec;
+    }
 }
 
 } // namespace

@@ -6,16 +6,24 @@ set(CMAKE_AUTORCC ON)
 add_library(cutpro_app_logic STATIC
     app_workspace.h
     app_workspace.cpp
+    controllers/background_removal_controller.h
+    controllers/background_removal_controller.cpp
+    controllers/caption_controller.h
+    controllers/caption_controller.cpp
     controllers/export_controller.h
     controllers/export_controller.cpp
     controllers/playback_controller.h
     controllers/playback_controller.cpp
     controllers/project_controller.h
     controllers/project_controller.cpp
+    controllers/template_controller.h
+    controllers/template_controller.cpp
     controllers/timeline_controller.h
     controllers/timeline_controller.cpp
     viewmodels/inspector_model.h
     viewmodels/inspector_model.cpp
+    viewmodels/keyframe_graph_model.h
+    viewmodels/keyframe_graph_model.cpp
     viewmodels/media_bin_model.h
     viewmodels/media_bin_model.cpp
     viewmodels/timeline_track_model.h
@@ -65,8 +73,10 @@ qt_add_qml_module(cutpro_app
         qml/MediaBinPanel.qml
         qml/ViewportPanel.qml
         qml/InspectorPanel.qml
+        qml/KeyframeGraphPanel.qml
         qml/TimelinePanel.qml
         qml/ExportDialog.qml
+        qml/SaveTemplateDialog.qml
 )
 
 target_link_libraries(cutpro_app
@@ -75,6 +85,15 @@ target_link_libraries(cutpro_app
 )
 
 cutpro_set_project_warnings(cutpro_app)
+cutpro_deploy_onnxruntime_dlls(cutpro_app)
+
+add_custom_command(TARGET cutpro_app POST_BUILD
+    COMMAND "${CMAKE_COMMAND}" -E copy_directory
+        "${CMAKE_SOURCE_DIR}/assets"
+        "$<TARGET_FILE_DIR:cutpro_app>/assets"
+    COMMENT "Copying built-in stickers and starter .cptpl templates alongside cutpro_app"
+    VERBATIM
+)
 
 if(WIN32 AND CUTPRO_WINDEPLOYQT_EXECUTABLE)
     add_custom_command(TARGET cutpro_app POST_BUILD
