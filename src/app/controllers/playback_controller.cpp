@@ -2,6 +2,7 @@
 
 #include <cutpro/core/model/clip.h>
 #include <cutpro/core/timeline/multicam_ops.h>
+#include <cutpro/core/timeline/preview_detail.h>
 #include <cutpro/render/graph/render_graph_compiler.h>
 
 #include <QMetaObject>
@@ -9,6 +10,9 @@
 
 #include <algorithm>
 #include <cmath>
+#include <string>
+#include <tuple>
+#include <unordered_map>
 #include <utility>
 
 namespace cutpro::app {
@@ -76,6 +80,12 @@ PlaybackController::PlaybackController(ProjectController& projectController,
             }
         }
         seekTime(core::RationalTime::fromSamples(0, 48000));
+    });
+
+    connect(this, &PlaybackController::frameReady, this, [this] {
+        if (frameWaiting_ && clock_.isPlaying()) {
+            requestPlaybackFrame();
+        }
     });
 
     updateSequenceMetadataFromSnapshot();
@@ -151,7 +161,91 @@ render::PreviewScale PlaybackController::effectivePreviewScale() const noexcept 
     if (!clock_.isPlaying() && sharpenOnPause_.load(std::memory_order_acquire)) {
         return render::PreviewScale::Full;
     }
-    return selected;
+    return std::max(selected, static_cast<render::PreviewScale>(adaptiveLevel_.load(std::memory_order_acquire)));
+}
+
+int PlaybackController::playingScaleIndex() const noexcept {
+    return std::max(previewScaleIndex(), adaptiveLevel_.load(std::memory_order_acquire));
+}
+
+void PlaybackController::setQualityChoice(int choice) {
+    choice = std::clamp(choice, 0, 3);
+    setPreviewScaleIndex(std::max(0, choice - 1));
+    setAutoQuality(choice == 0);
+}
+
+void PlaybackController::setMemoryLimits(std::size_t frameCacheBytes, std::size_t gpuTextureBytes) {
+    if (frameCache_.maxBytes() != frameCacheBytes) {
+        frameCache_.setMaxBytes(frameCacheBytes);
+    }
+    if (gpuTextureBudgetBytes_ != gpuTextureBytes) {
+        gpuTextureBudgetBytes_ = gpuTextureBytes;
+        Q_EMIT memoryLimitsChanged();
+    }
+}
+
+void PlaybackController::closeUnusedFiles(std::chrono::milliseconds unusedFor) {
+    decoderPool_.closeUnusedFor(unusedFor);
+}
+
+void PlaybackController::setRenderedSpans(RenderedSpans rendered) {
+    auto next = std::make_shared<const RenderedSpans>(std::move(rendered));
+    const std::scoped_lock lock(renderedMutex_);
+    rendered_ = std::move(next);
+}
+
+void PlaybackController::releaseRenderedFiles() {
+    {
+        const std::scoped_lock lock(renderedMutex_);
+        rendered_.reset();
+    }
+    decoderPool_.clear();
+}
+
+std::shared_ptr<const render::RenderFrameDescriptor> PlaybackController::renderedFrame(
+    const core::SequenceSnapshot& sequence, const core::ScrubRequest& request, render::PreviewScale scale) {
+    std::shared_ptr<const RenderedSpans> rendered;
+    {
+        const std::scoped_lock lock(renderedMutex_);
+        rendered = rendered_;
+    }
+    if (rendered == nullptr || rendered->version != sequence.version()) {
+        return nullptr;
+    }
+    const core::Rational fps = sequence.frameRate();
+    const std::int64_t frame = request.targetTime.toFrameIndex(fps, core::RoundingMode::Floor);
+    const auto it = std::find_if(rendered->spans.begin(), rendered->spans.end(), [&](const RenderedSpan& r) {
+        return frame >= r.span.first && frame < r.span.end();
+    });
+    if (it == rendered->spans.end()) {
+        return nullptr;
+    }
+    // Aims at the middle of the frame, so rounded time stamps do not lead to the one before
+    const core::RationalTime at{2 * (frame - it->span.first) + 1, core::Rational{fps.num * 2, fps.den}};
+    auto picture = decoderPool_.decodeCachedFrame(frameCache_, core::AssetId{"render:" + it->id}, it->file, "render", at,
+                                                  false, media::VideoDecoderOptions{}, request.stopToken);
+    if (!picture) {
+        return nullptr; // Then the clips are drawn as usual
+    }
+    auto out = std::make_shared<render::RenderFrameDescriptor>();
+    std::tie(out->targetWidth, out->targetHeight) =
+        render::computePreviewTargetSize(sequence.width(), sequence.height(), scale);
+    render::LayerRenderItem layer;
+    layer.videoFrame = std::move(picture.value());
+    layer.fitMode = render::SpatialFitMode::Stretch;
+    out->layers.push_back(std::move(layer));
+    return out;
+}
+
+void PlaybackController::setAutoQuality(bool enabled) {
+    if (autoQuality_ == enabled) {
+        return;
+    }
+    autoQuality_ = enabled;
+    adaptiveQuality_.forget();
+    adaptiveLevel_.store(0, std::memory_order_release);
+    Q_EMIT previewScaleChanged();
+    requestFrameRefresh();
 }
 
 void PlaybackController::setPreviewScaleIndex(int index) {
@@ -410,6 +504,9 @@ void PlaybackController::play() {
     lastWallTick_ = std::chrono::steady_clock::now();
     fractionalSampleCarry_ = 0.0;
     lastObservedHwFrames_ = audioDevice_ ? audioDevice_->renderedCallbackFrames() : 0ULL;
+    lastPlayedFrame_ = -1;
+    frameWaiting_ = false;
+    adaptiveQuality_.restart();
 
     clock_.play();
     if (audioPrefetchWorker_) {
@@ -556,9 +653,34 @@ void PlaybackController::onPlaybackTick() {
     }
 
     Q_EMIT playheadChanged();
-    if (!multicamFrameInWork_.load(std::memory_order_acquire)) {
-        requestFrameRefresh();
+    requestPlaybackFrame();
+}
+
+void PlaybackController::requestPlaybackFrame() {
+    if (frameInWork_.load(std::memory_order_acquire)) {
+        frameWaiting_ = true;
+        return;
     }
+    frameWaiting_ = false;
+    core::Rational fps = core::kRate30;
+    if (const auto snap = projectController_.snapshotPublisher().acquire()) {
+        fps = snap->frameRate();
+    }
+    // The export has one picture for each frame of the timeline, so the preview needs no more
+    const std::int64_t frame = clock_.currentTime().toFrameIndex(fps, core::RoundingMode::Floor);
+    if (frame == lastPlayedFrame_) {
+        return;
+    }
+    if (autoQuality_) {
+        const std::int64_t advanced = lastPlayedFrame_ < 0 ? 0 : frame - lastPlayedFrame_;
+        const double now = std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+        const int level = adaptiveQuality_.onFrame(advanced, now);
+        if (adaptiveLevel_.exchange(level, std::memory_order_acq_rel) != level) {
+            Q_EMIT previewScaleChanged();
+        }
+    }
+    lastPlayedFrame_ = frame;
+    requestFrameRefresh();
 }
 
 void PlaybackController::updateSequenceMetadataFromSnapshot() {
@@ -576,6 +698,8 @@ void PlaybackController::updateSequenceMetadataFromSnapshot() {
 
 void PlaybackController::videoDecodeWorkerLoop(std::stop_token stopToken) {
     QPointer<PlaybackController> self(this);
+    std::shared_ptr<const core::SequenceSnapshot> shrinksOf;
+    std::unordered_map<core::AssetId, int> shrinks;
 
     while (!stopToken.stop_requested()) {
         auto optReq = scrubCoalescer_.waitForLatest(stopToken);
@@ -584,6 +708,9 @@ void PlaybackController::videoDecodeWorkerLoop(std::stop_token stopToken) {
         }
 
         const core::ScrubRequest& req = *optReq;
+        frameInWork_.store(true, std::memory_order_release);
+        const auto idle = [this](void*) { frameInWork_.store(false, std::memory_order_release); };
+        const std::unique_ptr<void, decltype(idle)> whileWorking(this, idle);
         const auto snapshot = projectController_.snapshotPublisher().acquire();
         if (!snapshot) {
             continue;
@@ -607,6 +734,10 @@ void PlaybackController::videoDecodeWorkerLoop(std::stop_token stopToken) {
             cameras = multicamMonitor_;
         }
         bool cancelledMidFrame = false;
+        if (snapshot != shrinksOf) {
+            shrinks = core::previewShrinks(*snapshot);
+            shrinksOf = snapshot;
+        }
 
         auto decodePreviewFrame =
             [&](const core::MediaAsset& asset,
@@ -622,10 +753,18 @@ void PlaybackController::videoDecodeWorkerLoop(std::stop_token stopToken) {
 
             media::VideoDecoderOptions decodeOpts;
             decodeOpts.hwMode = media::HwAccelMode::Auto;
+            std::string variant = resolved.streamVariantTag;
+            if (!resolved.isProxy) {
+                // No more than the canvas can show: a 4K frame on a 1080p canvas needs a quarter of the memory
+                if (const auto it = shrinks.find(asset.id); it != shrinks.end()) {
+                    decodeOpts.shrink = it->second;
+                    variant += "/" + std::to_string(it->second);
+                }
+            }
             auto decodedRes = decoderPool_.decodeCachedFrame(frameCache_,
                                                              asset.id,
                                                              resolved.path,
-                                                             resolved.streamVariantTag,
+                                                             variant,
                                                              sourcePts,
                                                              reversePlaybackHint,
                                                              decodeOpts,
@@ -705,10 +844,6 @@ void PlaybackController::videoDecodeWorkerLoop(std::stop_token stopToken) {
                 latestDualFrameDesc_ = std::move(dual);
             }
         } else if (cameras.has_value()) {
-            multicamFrameInWork_.store(true, std::memory_order_release);
-            const auto idle = [this](void*) { multicamFrameInWork_.store(false, std::memory_order_release); };
-            const std::unique_ptr<void, decltype(idle)> whileWorking(this, idle);
-
             const render::PreviewScale paneScale =
                 (snapshot->height() > 720) ? render::PreviewScale::Half : scale;
             const auto [paneW, paneH] =
@@ -740,14 +875,19 @@ void PlaybackController::videoDecodeWorkerLoop(std::stop_token stopToken) {
             latestFrameDesc_ = program;
             latestDualFrameDesc_ = std::move(dual);
         } else {
-            const auto desc = std::make_shared<render::RenderFrameDescriptor>(
-                render::RenderGraphCompiler::compileWithHints(
-                    *snapshot,
-                    req.targetTime,
-                    scale,
-                    decodePreviewFrame,
-                    core::ColorRGBA{0.0f, 0.0f, 0.0f, 1.0f}, // Opaque black: the canvas background of the sequence
-                    lookupPreviewMatte));
+            // Only while it plays: a still picture is always drawn from the clips themselves
+            std::shared_ptr<const render::RenderFrameDescriptor> desc =
+                clock_.isPlaying() ? renderedFrame(*snapshot, req, scale) : nullptr;
+            if (desc == nullptr) {
+                desc = std::make_shared<render::RenderFrameDescriptor>(
+                    render::RenderGraphCompiler::compileWithHints(
+                        *snapshot,
+                        req.targetTime,
+                        scale,
+                        decodePreviewFrame,
+                        core::ColorRGBA{0.0f, 0.0f, 0.0f, 1.0f}, // Opaque black: the canvas background of the sequence
+                        lookupPreviewMatte));
+            }
 
             if (cancelledMidFrame || stopToken.stop_requested()) {
                 continue;
@@ -760,6 +900,7 @@ void PlaybackController::videoDecodeWorkerLoop(std::stop_token stopToken) {
             }
         }
 
+        frameInWork_.store(false, std::memory_order_release); // Before the news of it arrives
         QMetaObject::invokeMethod(
             this,
             [self]() {

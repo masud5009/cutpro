@@ -82,6 +82,8 @@ Window {
         case "view.scopes":          w.scopes.togglePanel(); break
         case "view.mixer":           w.audioMixer.togglePanel(); break
         case "view.cameras":         w.multicam.viewOpen = !w.multicam.viewOpen; break
+        case "render.slowParts":     w.renders.renderHeavyParts(); break
+        case "render.selection":     w.renders.renderSelection(); break
         case "app.shortcuts":        shortcutsDialog.open(); break
         case "app.multicam":
             w.multicam.prepare()
@@ -111,10 +113,18 @@ Window {
         onActivated: root.workspace.masks.finishPenPath(true)
     }
     Shortcut {
+        sequences: ["Return", "Enter"]
+        enabled: root.workspace.videoTools.marking > 0 && !root.isTextInputFocused
+        onActivated: root.workspace.videoTools.startMarked()
+    }
+    Shortcut {
         sequence: "Escape"
-        enabled: root.workspace.masks.isPenToolActive || root.workspace.vfx.eyedropperActive
+        enabled: root.workspace.masks.isPenToolActive || root.workspace.vfx.eyedropperActive ||
+                 root.workspace.videoTools.marking > 0
         onActivated: {
-            if (root.workspace.vfx.eyedropperActive) {
+            if (root.workspace.videoTools.marking > 0) {
+                root.workspace.videoTools.cancelMarking()
+            } else if (root.workspace.vfx.eyedropperActive) {
                 root.workspace.vfx.eyedropperActive = false
             } else if (root.workspace.masks.isPenToolActive) {
                 root.workspace.masks.finishPenPath(false)

@@ -1,5 +1,6 @@
 #include <cutpro/render/rhi/texture_pool.h>
 
+#include <algorithm>
 #include <utility>
 
 namespace cutpro::render {
@@ -15,7 +16,8 @@ struct PooledTexture::SharedPoolState {
     QRhi* rhi = nullptr;
     bool rhiAlive = false;
 
-    std::size_t maxBytes = 0;
+    std::size_t maxBytes = 0;  // Never more than this, also while a picture is drawn
+    std::size_t keepBytes = 0; // Unused textures go when there is more than this
     std::size_t activeBytes = 0;
     std::size_t idleBytes = 0;
     std::size_t activeCount = 0;
@@ -32,7 +34,7 @@ struct PooledTexture::SharedPoolState {
         bucketIndex;
 
     explicit SharedPoolState(QRhi* inRhi, std::size_t inMaxBytes)
-        : rhi(inRhi), rhiAlive(inRhi != nullptr), maxBytes(inMaxBytes) {
+        : rhi(inRhi), rhiAlive(inRhi != nullptr), maxBytes(inMaxBytes), keepBytes(inMaxBytes) {
         if (rhi != nullptr) {
             rhi->addCleanupCallback(this, [this](QRhi*) {
                 std::scoped_lock lock(mutex);
@@ -64,7 +66,7 @@ struct PooledTexture::SharedPoolState {
     }
 
     void evictIdleUntilFitsLocked(std::size_t neededBytes) {
-        while (!idleLru.empty() && (activeBytes + idleBytes + neededBytes) > maxBytes) {
+        while (!idleLru.empty() && (activeBytes + idleBytes + neededBytes) > keepBytes) {
             IdleNode victim = idleLru.back();
             auto backIt = std::prev(idleLru.end());
 
@@ -91,16 +93,16 @@ struct PooledTexture::SharedPoolState {
             --activeCount;
         }
 
-        if (!rhiAlive || rhi == nullptr || bytes > maxBytes) {
+        if (!rhiAlive || rhi == nullptr || bytes > keepBytes) {
             delete tex;
-            if (rhiAlive && bytes > maxBytes) {
+            if (rhiAlive && bytes > keepBytes) {
                 ++evictions;
             }
             return;
         }
 
         evictIdleUntilFitsLocked(bytes);
-        if ((activeBytes + idleBytes + bytes) > maxBytes) {
+        if ((activeBytes + idleBytes + bytes) > keepBytes) {
             delete tex;
             ++evictions;
             return;
@@ -234,7 +236,7 @@ core::Result<PooledTexture> TexturePool::acquire(std::uint32_t width,
         return PooledTexture(state_, reused, key, bytes);
     }
 
-    // 2. Evict LRU idle textures until new allocation fits within maxBytes
+    // 2. Evict LRU idle textures until the new allocation fits, if it can
     state_->evictIdleUntilFitsLocked(bytes);
     if ((state_->activeBytes + state_->idleBytes + bytes) > state_->maxBytes) {
         return core::Err(core::ErrorCode::OutOfRange,
@@ -256,6 +258,13 @@ core::Result<PooledTexture> TexturePool::acquire(std::uint32_t width,
 void TexturePool::setMaxBytes(std::size_t maxBytes) {
     std::scoped_lock lock(state_->mutex);
     state_->maxBytes = maxBytes;
+    state_->keepBytes = maxBytes;
+    state_->evictIdleUntilFitsLocked(0);
+}
+
+void TexturePool::setKeepBytes(std::size_t keepBytes) {
+    std::scoped_lock lock(state_->mutex);
+    state_->keepBytes = std::min(keepBytes, state_->maxBytes);
     state_->evictIdleUntilFitsLocked(0);
 }
 

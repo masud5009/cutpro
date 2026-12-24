@@ -411,7 +411,9 @@ Rectangle {
                 ToolTip.visible: statusDotHover.hovered
                 ToolTip.text: bar.workspace.project.isDirty
                               ? "Unsaved edits (periodic background autosave active)"
-                              : ("Saved  •  " + bar.workspace.project.memoryProfileText)
+                              : ("Saved  •  " + (bar.workspace.performance.memoryText.length > 0
+                                                 ? bar.workspace.performance.memoryText
+                                                 : bar.workspace.project.memoryProfileText))
                 HoverHandler { id: statusDotHover }
             }
 

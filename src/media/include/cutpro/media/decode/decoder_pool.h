@@ -4,6 +4,7 @@
 #include <cutpro/media/cache/frame_cache.h>
 #include <cutpro/media/decode/video_decoder.h>
 
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
@@ -61,16 +62,22 @@ public:
     [[nodiscard]] std::uint64_t evictionCount() const;
     [[nodiscard]] std::uint64_t reuseHitCount() const;
 
+    // Closes the decoders that were not used for this long
+    void closeUnusedFor(std::chrono::milliseconds time);
     void clear();
 
 private:
     struct IdleEntry {
         std::string key;
+        int shrink = 1;
         std::unique_ptr<VideoDecoder> decoder;
+        std::chrono::steady_clock::time_point usedAt = std::chrono::steady_clock::now();
     };
 
     [[nodiscard]] static std::string makeKey(const std::filesystem::path& filePath,
                                              HwAccelMode mode);
+    // Takes an idle decoder that fits, and closes one of the same file that makes another size
+    [[nodiscard]] std::unique_ptr<VideoDecoder> checkOut(const std::string& key, int shrink);
 
     std::size_t maxOpenDecoders_ = 8;
     mutable std::mutex mutex_;

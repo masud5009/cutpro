@@ -8,6 +8,8 @@
 #include <cutpro/audio/engine/audio_prefetch_worker.h>
 #include <cutpro/audio/engine/lock_free_pcm_ring_buffer.h>
 #include <cutpro/audio/engine/master_audio_clock.h>
+#include <cutpro/core/jobs/adaptive_quality.h>
+#include <cutpro/core/jobs/preview_load.h>
 #include <cutpro/core/jobs/scrub_coalescer.h>
 #include <cutpro/core/model/multicam.h>
 #include <cutpro/core/timeline/sequence_snapshot.h>
@@ -25,11 +27,14 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <filesystem>
 #include <memory>
 #include <mutex>
 #include <optional>
 #include <stop_token>
+#include <string>
 #include <thread>
+#include <vector>
 
 namespace cutpro::app {
 
@@ -44,6 +49,11 @@ class PlaybackController : public QObject {
     Q_PROPERTY(double playheadSeconds READ playheadSeconds NOTIFY playheadChanged)
     Q_PROPERTY(QString timecodeText READ timecodeText NOTIFY playheadChanged)
     Q_PROPERTY(int previewScaleIndex READ previewScaleIndex WRITE setPreviewScaleIndex NOTIFY previewScaleChanged)
+    // Draws coarser while frames are being lost. `previewScaleIndex` stays the finest that is used.
+    Q_PROPERTY(bool autoQuality READ autoQuality WRITE setAutoQuality NOTIFY previewScaleChanged)
+    // The menu over the picture: 0 = automatic, then full, half and quarter
+    Q_PROPERTY(int qualityChoice READ qualityChoice WRITE setQualityChoice NOTIFY previewScaleChanged)
+    Q_PROPERTY(int playingScaleIndex READ playingScaleIndex NOTIFY previewScaleChanged)
     Q_PROPERTY(bool sharpenOnPause READ sharpenOnPause WRITE setSharpenOnPause NOTIFY previewScaleChanged)
     Q_PROPERTY(bool proxiesEnabled READ proxiesEnabled WRITE setProxiesEnabled NOTIFY proxiesEnabledChanged)
     Q_PROPERTY(double masterVolume READ masterVolume WRITE setMasterVolume NOTIFY audioControlsChanged)
@@ -85,6 +95,13 @@ public:
     }
     [[nodiscard]] render::PreviewScale effectivePreviewScale() const noexcept;
 
+    [[nodiscard]] bool autoQuality() const noexcept { return autoQuality_; }
+    void setAutoQuality(bool enabled);
+    [[nodiscard]] int qualityChoice() const noexcept { return autoQuality_ ? 0 : previewScaleIndex() + 1; }
+    void setQualityChoice(int choice);
+    // What playback uses now: 0 full, 1 half, 2 quarter
+    [[nodiscard]] int playingScaleIndex() const noexcept;
+
     [[nodiscard]] bool sharpenOnPause() const noexcept {
         return sharpenOnPause_.load(std::memory_order_acquire);
     }
@@ -111,6 +128,26 @@ public:
     [[nodiscard]] std::shared_ptr<const render::RenderFrameDescriptor> latestFrameDescriptor() const;
     [[nodiscard]] std::shared_ptr<const render::DualRenderFrameDescriptor>
     latestDualFrameDescriptor() const;
+
+    // How much the pictures in memory may take from now on
+    void setMemoryLimits(std::size_t frameCacheBytes, std::size_t gpuTextureBytes);
+    // Closes files that nothing has read for this long
+    void closeUnusedFiles(std::chrono::milliseconds unusedFor);
+
+    // Finished renderings that take the place of the clips while the timeline plays. They only count
+    // for the version of the timeline that they were checked against.
+    struct RenderedSpan {
+        core::FrameSpan span;
+        std::string id;
+        std::filesystem::path file;
+    };
+    struct RenderedSpans {
+        std::uint64_t version = 0;
+        std::vector<RenderedSpan> spans;
+    };
+    void setRenderedSpans(RenderedSpans rendered);
+    // Closes their files, so that they can be deleted
+    void releaseRenderedFiles();
 
     void setAlphaMatteCache(std::shared_ptr<ai::AlphaMatteCache> cache);
 
@@ -161,9 +198,13 @@ Q_SIGNALS:
     void sequenceAspectChanged();
     void trimMonitorChanged();
     void frameReady();
+    void memoryLimitsChanged();
 
 private:
     void onPlaybackTick();
+    void requestPlaybackFrame();
+    [[nodiscard]] std::shared_ptr<const render::RenderFrameDescriptor> renderedFrame(
+        const core::SequenceSnapshot& sequence, const core::ScrubRequest& request, render::PreviewScale scale);
     void ensureAudioOutputStarted();
     void updateSequenceMetadataFromSnapshot();
     void videoDecodeWorkerLoop(std::stop_token stopToken);
@@ -181,6 +222,9 @@ private:
     std::atomic<bool> proxiesEnabled_{true};
     std::atomic<render::PreviewScale> previewScale_{render::PreviewScale::Full};
     std::atomic<bool> sharpenOnPause_{true};
+    bool autoQuality_ = true;
+    core::AdaptiveQuality adaptiveQuality_;
+    std::atomic<int> adaptiveLevel_{0};
 
     std::unique_ptr<audio::AudioPrefetchWorker> audioPrefetchWorker_;
     std::unique_ptr<audio::AudioOutputDevice> audioDevice_;
@@ -198,8 +242,13 @@ private:
 
     mutable std::mutex multicamMonitorMutex_;
     std::optional<MulticamMonitor> multicamMonitor_;
-    // Decoding all cameras can take longer than one tick, and a new request drops the frame in work
-    std::atomic<bool> multicamFrameInWork_{false};
+    // A frame can take longer than one tick, and a new request would drop the one in work
+    std::atomic<bool> frameInWork_{false};
+    bool frameWaiting_ = false;           // A tick came while a frame was in work
+    std::int64_t lastPlayedFrame_ = -1;
+
+    std::mutex renderedMutex_;
+    std::shared_ptr<const RenderedSpans> rendered_;
 
     mutable std::mutex matteCacheMutex_;
     std::shared_ptr<ai::AlphaMatteCache> alphaMatteCache_;

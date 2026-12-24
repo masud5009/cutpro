@@ -16,6 +16,8 @@ add_library(cutpro_app_logic STATIC
     controllers/caption_controller.cpp
     controllers/clip_tools_controller.h
     controllers/clip_tools_controller.cpp
+    controllers/color_preset_controller.h
+    controllers/color_preset_controller.cpp
     controllers/convert_controller.h
     controllers/convert_controller.cpp
     controllers/export_options_model.h
@@ -38,8 +40,12 @@ add_library(cutpro_app_logic STATIC
     controllers/mask_controller.cpp
     controllers/multicam_controller.h
     controllers/multicam_controller.cpp
+    controllers/performance_controller.h
+    controllers/performance_controller.cpp
     controllers/playback_controller.h
     controllers/playback_controller.cpp
+    controllers/preview_render_controller.h
+    controllers/preview_render_controller.cpp
     controllers/project_controller.h
     controllers/project_controller.cpp
     controllers/scopes_controller.h
@@ -60,6 +66,8 @@ add_library(cutpro_app_logic STATIC
     controllers/transition_preset_controller.cpp
     controllers/vfx_controller.h
     controllers/vfx_controller.cpp
+    controllers/video_tools_controller.h
+    controllers/video_tools_controller.cpp
     support/json_settings_file.h
     support/json_settings_file.cpp
     viewmodels/inspector_model.h
@@ -143,8 +151,13 @@ qt_add_qml_module(cutpro_app
         qml/inspector/InspectorAnimTab.qml
         qml/inspector/InspectorAudioTab.qml
         qml/inspector/InspectorBasicTab.qml
+        qml/inspector/InspectorColorPresets.qml
         qml/inspector/InspectorColorTab.qml
+        qml/inspector/InspectorCleanupCard.qml
+        qml/inspector/InspectorFollowCard.qml
         qml/inspector/InspectorFxTab.qml
+        qml/inspector/InspectorReframeCard.qml
+        qml/MarkObjectOverlay.qml
         qml/inspector/InspectorMaskTab.qml
         qml/inspector/InspectorSpeedTab.qml
         qml/inspector/InspectorTextTab.qml
@@ -175,6 +188,7 @@ qt_add_qml_module(cutpro_app
         qml/AudioMixerPanel.qml
         qml/TimelinePanel.qml
         qml/TimelineMarkers.qml
+        qml/TimelineRenderBar.qml
         qml/MulticamView.qml
         qml/MulticamDialog.qml
         qml/ReplaceClipDialog.qml

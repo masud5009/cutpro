@@ -438,10 +438,18 @@ Rectangle {
                         Layout.fillWidth: true
                     }
 
-                    StudioToggle {
-                        label: "Proxy"
-                        checked: panel.workspace.mediaBin.autoGenerateProxies
-                        onToggled: function(on) { panel.workspace.mediaBin.autoGenerateProxies = on }
+                    StudioComboBox {
+                        id: proxyCombo
+                        implicitWidth: 122
+                        implicitHeight: 26
+                        font.pixelSize: Theme.sizeSection
+                        model: ["Never", "Heavy clips", "All clips"]
+                        displayText: ["Proxies: off", "Proxies: heavy", "Proxies: all"][currentIndex]
+                        currentIndex: panel.workspace.mediaBin.proxyMode
+                        onActivated: function(idx) { panel.workspace.mediaBin.proxyMode = idx }
+                        ToolTip.visible: hovered && !popup.visible
+                        ToolTip.delay: 400
+                        ToolTip.text: "Which clips get a small copy that plays easily. Exports always use the original."
                     }
 
                     StudioButton {

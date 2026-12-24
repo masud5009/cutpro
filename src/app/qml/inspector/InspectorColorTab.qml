@@ -40,6 +40,10 @@ ColumnLayout {
         onAccepted: tab.insp.loadCubeLutUrl(selectedFile)
     }
 
+    InspectorColorPresets {
+        workspace: tab.workspace
+    }
+
     StudioSectionCard {
         title: "Color Grading"
         iconName: "color-wheels"

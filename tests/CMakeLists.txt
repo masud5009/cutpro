@@ -24,6 +24,7 @@ add_executable(cutpro_core_tests
     core/keyframe_editor_test.cpp
     core/speed_ramp_test.cpp
     core/color_grade_test.cpp
+    core/color_preset_test.cpp
     core/nest_adj_blend_test.cpp
     core/masks_and_tracking_test.cpp
     core/audio_mixer_core_test.cpp
@@ -33,6 +34,8 @@ add_executable(cutpro_core_tests
     core/video_fx_catalog_test.cpp
     core/clip_animation_and_3d_test.cpp
     core/editing_tools_test.cpp
+    core/smart_video_core_test.cpp
+    core/low_memory_test.cpp
 )
 
 target_link_libraries(cutpro_core_tests
@@ -52,6 +55,7 @@ add_executable(cutpro_media_tests
     media/ffmpeg_license_guard_test.cpp
     media/media_pipeline_test.cpp
     media/proxy_workflow_test.cpp
+    media/low_memory_media_test.cpp
 )
 
 target_include_directories(cutpro_media_tests
@@ -92,6 +96,7 @@ add_executable(cutpro_render_tests
     render/masks_render_test.cpp
     render/flip_and_canvas_bg_render_test.cpp
     render/vfx_render_test.cpp
+    render/smart_video_render_test.cpp
     render/video_fx_render_test.cpp
     render/clip_animation_3d_render_test.cpp
     render/stock_render_test.cpp
@@ -155,6 +160,7 @@ add_executable(cutpro_ai_tests
     ai/background_removal_ai_test.cpp
     ai/motion_tracker_test.cpp
     ai/scene_and_stabilizer_ai_test.cpp
+    ai/smart_video_ai_test.cpp
 )
 
 target_include_directories(cutpro_ai_tests
@@ -191,6 +197,7 @@ add_executable(cutpro_export_tests
     export/export_suite_test.cpp
     export/still_image_test.cpp
     export/stock_media_test.cpp
+    export/preview_render_test.cpp
 )
 
 target_include_directories(cutpro_export_tests
@@ -228,7 +235,10 @@ add_executable(cutpro_app_tests
     app/app_mvp_workflow_test.cpp
     app/image_studio_test.cpp
     app/export_studio_test.cpp
+    app/color_preset_app_test.cpp
     app/editing_studio_test.cpp
+    app/video_tools_test.cpp
+    app/low_memory_app_test.cpp
 )
 
 target_include_directories(cutpro_app_tests

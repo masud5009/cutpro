@@ -380,6 +380,9 @@ Result<TemplatePackage> exportProjectToTemplate(const Project& sourceProject,
                 c.stabilization.sourceLastWriteTicksSnapshot = 0;
                 c.stabilization.samples.clear();
                 c.stabilization.enabled = false;
+                c.reframe = c.reframe.choicesOnly();
+                c.cleanup = c.cleanup.choicesOnly();
+                c.follow.reset(); // The keyframes stay, the object they followed does not
                 if (c.colorGrade.lut.lutPath.is_absolute()) {
                     c.colorGrade.lut.lutPath.clear();
                     c.colorGrade.lut.enabled = false;

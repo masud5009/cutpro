@@ -1,3 +1,4 @@
+#include <cutpro/core/model/color_preset.h>
 #include <cutpro/core/model/filter_preset_catalog.h>
 #include <cutpro/core/model/transition_catalog.h>
 #include <cutpro/core/model/video_fx_catalog.h>
@@ -51,6 +52,9 @@ TEST_F(LibraryPreviewTest, EveryFilterEffectAndTransitionHasADifferentPicture) {
         EXPECT_TRUE(pictures.insert(frame->pixels).second) << id;
     };
     for (const auto& f : core::FilterPresetCatalog::builtInPresets()) add(f.id, renderer_->filter(f.id, 256, 144));
+    pictures.clear();
+    add("ungraded", renderer_->colorGrade({}, 256, 144));
+    for (const auto& p : core::ColorPresetCatalog::builtInPresets()) add(p.id, renderer_->colorGrade(p.grade, 256, 144));
     pictures.clear();
     for (const auto& f : core::VideoFxCatalog::builtInEffects()) add(f.id, renderer_->effect(f.id, 256, 144, 0.4));
     for (const auto& t : core::TransitionCatalog::builtInTransitions()) {

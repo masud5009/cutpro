@@ -4,6 +4,7 @@
 #include <cutpro/core/math/vec.h>
 #include <cutpro/core/model/color_grade_ops.h>
 #include <cutpro/core/model/filter_preset_catalog.h>
+#include <cutpro/core/model/smart_video.h>
 #include <cutpro/core/model/time_remap.h>
 #include <cutpro/core/model/transform.h>
 #include <cutpro/core/model/vfx_effects.h>
@@ -161,6 +162,17 @@ struct SubframeBlendParams {
     core::FrameBlendMode mode = core::FrameBlendMode::FrameBlend;
 };
 
+// Flicker and noise clean-up of a video frame. The frames around it are only there when noise is
+// taken out, and only where the media has them.
+struct VideoCleanupRenderParams {
+    float noiseReduction = 0.0f; // [0 .. 1]
+    std::shared_ptr<const media::VideoFrame> previousFrame;
+    std::shared_ptr<const media::VideoFrame> nextFrame;
+    core::FlickerGains gains{};
+    core::FlickerGains previousGains{};
+    core::FlickerGains nextGains{};
+};
+
 // Pre-packed 2D strip atlas (`width = N * N`, `height = N`) representing a `.cube` 3D LUT
 // (`x = ib * N + ir`, `y = ig`) in both `RGBA16F` and `RGBA8` layouts.
 struct PackedCubeLut2D {
@@ -245,6 +257,7 @@ struct LayerRenderItem {
     bool edgeMirrorPadding = false;
     float mirrorZoomRatio = 1.0f;
     std::optional<SubframeBlendParams> subframeBlend;
+    std::optional<VideoCleanupRenderParams> cleanup;
     std::optional<ChromaKeyRenderParams> chromaKey;
     std::optional<FilterRenderParams> filter;
     std::optional<ColorGradeRenderParams> colorGrade;

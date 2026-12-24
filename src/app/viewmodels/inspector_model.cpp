@@ -3170,6 +3170,9 @@ bool InspectorModel::seekNextChannelKeyframe(int channelId) {
 // ---- Interactive Viewport Gizmo (`ViewportGizmoMapper` integration) ----
 
 core::Vec2 InspectorModel::computeSelectedBaseNormSize(const core::Clip& clip) const {
+    if (clip.reframe.active()) {
+        return core::Vec2{1.0f, 1.0f}; // The camera fills the canvas
+    }
     const core::Sequence* seq = projectController_.activeSequence();
     const std::uint32_t seqW = (seq != nullptr && seq->width > 0) ? seq->width : 1920U;
     const std::uint32_t seqH = (seq != nullptr && seq->height > 0) ? seq->height : 1080U;

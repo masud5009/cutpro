@@ -73,7 +73,7 @@ namespace {
     mark(ClipAttribute::Transform, c.transform != fresh.transform);
     mark(ClipAttribute::Blend, c.opacity != fresh.opacity || c.blendMode != fresh.blendMode);
     mark(ClipAttribute::Color, c.colorGrade != fresh.colorGrade);
-    mark(ClipAttribute::Effects, !c.effects.empty());
+    mark(ClipAttribute::Effects, !c.effects.empty() || c.cleanup.noiseReduction > 0.0f);
     mark(ClipAttribute::Masks, !c.masks.empty());
     const auto* text = std::get_if<TextClipSource>(&c.source);
     mark(ClipAttribute::Animation,
@@ -165,6 +165,14 @@ std::vector<std::string> clearMediaMeasurements(Clip& clip) {
         clip.stabilization.maxAutoCrop = old.maxAutoCrop;
         clip.stabilization.edgeMirrorPadding = old.edgeMirrorPadding;
         dropped.emplace_back("stabilization");
+    }
+    if (clip.reframe.enabled || !clip.reframe.samples.empty()) {
+        clip.reframe = clip.reframe.choicesOnly();
+        dropped.emplace_back("auto reframe");
+    }
+    if (clip.cleanup.deflicker || clip.cleanup.flicker != nullptr) {
+        clip.cleanup = clip.cleanup.choicesOnly();
+        dropped.emplace_back("flicker removal");
     }
     if (clip.audioSettings.loudness.enabled) {
         clip.audioSettings.loudness = LoudnessSettings{};
@@ -372,13 +380,19 @@ Result<std::size_t> pasteClipAttributes(Project& project,
         const auto sound = soundClip(seq, *at);
         const ClipAttributeSet use = chosen & attributesOf(c, track.type, sound.has_value());
         const auto has = [use](ClipAttribute a) { return (use & bit(a)) != 0U; };
-        if (has(ClipAttribute::Transform)) c.transform = from.transform;
+        if (has(ClipAttribute::Transform)) {
+            c.transform = from.transform;
+            c.follow.reset();
+        }
         if (has(ClipAttribute::Blend)) {
             c.opacity = from.opacity;
             c.blendMode = from.blendMode;
         }
         if (has(ClipAttribute::Color)) c.colorGrade = from.colorGrade;
-        if (has(ClipAttribute::Effects)) c.effects = ids.effects(from.effects);
+        if (has(ClipAttribute::Effects)) {
+            c.effects = ids.effects(from.effects);
+            c.cleanup.noiseReduction = from.cleanup.noiseReduction;
+        }
         if (has(ClipAttribute::Masks)) c.masks = ids.masks(from.masks);
         auto* text = std::get_if<TextClipSource>(&c.source);
         const auto* fromText = std::get_if<TextClipSource>(&from.source);

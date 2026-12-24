@@ -65,6 +65,10 @@ struct ExportSettings {
     std::uint64_t maxFileBytes = 0; // Encodes again with less when the file comes out larger; 0: any size
 
     core::ColorSpace colorSpace = core::ColorSpace::bt709Limited();
+    // For a file that stands in for the preview: reads no more pixels than the picture has, like the
+    // preview does, and keeps little in memory. Never for a file that the user keeps.
+    bool forPreview = false;
+    bool previewFromProxies = false; // Only together with `forPreview`
     bool includeAudio = true;
     bool fastStart = true; // Relocates MP4/MOV/M4A moov atom to front for instant web/player start
 

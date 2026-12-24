@@ -31,6 +31,13 @@ target_link_libraries(cutpro_render
         Qt6::GuiPrivate
 )
 
+if(WIN32)
+    target_sources(cutpro_render PRIVATE rhi/gpu_memory_dxgi.cpp)
+    target_link_libraries(cutpro_render PRIVATE dxgi)
+else()
+    target_sources(cutpro_render PRIVATE rhi/gpu_memory_generic.cpp)
+endif()
+
 cutpro_add_rhi_shaders(cutpro_render "cutpro_render_shaders"
     PREFIX "/cutpro/shaders"
     BASE "shaders"
@@ -47,6 +54,7 @@ cutpro_add_rhi_shaders(cutpro_render "cutpro_render_shaders"
         shaders/chroma_key.frag
         shaders/motion_blur.frag
         shaders/optical_flow_blend.frag
+        shaders/video_cleanup.frag
         shaders/video_fx_stylize.frag
         shaders/video_fx_overlays.frag
         shaders/stock/stock_quad.vert

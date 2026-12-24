@@ -27,14 +27,20 @@ add_library(cutpro_core STATIC
     model/text_preset.cpp
     model/filter_preset_catalog.cpp
     model/color_grade_ops.cpp
+    model/color_preset.cpp
     model/keyframe_ops.cpp
     model/mask_ops.cpp
     model/vfx_effects.cpp
+    model/smart_video.cpp
+    model/clip_placement.cpp
     model/video_fx_catalog.cpp
     timeline/audio_ops.cpp
     timeline/caption_ops.cpp
     timeline/clip_edit_ops.cpp
+    timeline/follow_ops.cpp
     timeline/multicam_ops.cpp
+    timeline/preview_detail.cpp
+    timeline/span_fingerprint.cpp
     timeline/transcript_ops.cpp
     timeline/link_group.cpp
     timeline/timeline_ops.cpp
@@ -66,7 +72,11 @@ add_library(cutpro_core STATIC
     serialization/subtitle_io.cpp
     serialization/transition_preset_serializer.cpp
     serialization/text_preset_serializer.cpp
+    serialization/color_preset_serializer.cpp
+    jobs/adaptive_quality.cpp
     jobs/memory_budget_manager.cpp
+    jobs/memory_pressure.cpp
+    jobs/preview_load.cpp
     jobs/scrub_coalescer.cpp
 )
 add_library(cutpro::core ALIAS cutpro_core)

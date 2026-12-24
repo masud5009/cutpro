@@ -14,6 +14,9 @@ namespace cutpro::app {
 
 namespace {
 
+// One picture of many layers may need more for a moment than is worth keeping
+constexpr std::size_t kMostForAPicture = 384ULL * 1024ULL * 1024ULL;
+
 class VideoViewportItemRenderer final : public QQuickRhiItemRenderer {
 public:
     VideoViewportItemRenderer() = default;
@@ -41,7 +44,8 @@ public:
                 return;
             }
             rhiContext_ = std::move(ctxRes).value();
-            texturePool_ = std::make_unique<render::TexturePool>(activeRhi, gpuBudgetBytes_);
+            texturePool_ = std::make_unique<render::TexturePool>(activeRhi, std::max(gpuBudgetBytes_, kMostForAPicture));
+            texturePool_->setKeepBytes(gpuBudgetBytes_);
             compositor_ = std::make_unique<render::Compositor>(*rhiContext_, *texturePool_);
         }
     }
@@ -52,7 +56,7 @@ public:
         dualFrameDesc_ = viewportItem->currentDualFrameDescriptor();
         gpuBudgetBytes_ = viewportItem->gpuTextureBudgetBytes();
         if (texturePool_) {
-            texturePool_->setMaxBytes(gpuBudgetBytes_);
+            texturePool_->setKeepBytes(gpuBudgetBytes_);
         }
         if (QRhi* activeRhi = rhi()) {
             viewportItem->setMirrorVertically(activeRhi->isYUpInFramebuffer());
@@ -133,6 +137,10 @@ void VideoViewportItem::setPlayback(PlaybackController* controller) {
                 &PlaybackController::sequenceAspectChanged,
                 this,
                 &VideoViewportItem::syncSequenceAspect);
+        connect(playback_, &PlaybackController::memoryLimitsChanged, this, [this] {
+            gpuTextureBudgetBytes_ = playback_->gpuTextureBudgetBytes();
+            update();
+        });
         syncSequenceAspect();
         pullLatestFrame();
     }

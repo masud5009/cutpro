@@ -7,6 +7,7 @@ add_library(cutpro_export STATIC
     pipeline/export_session.cpp
     pipeline/file_converter.cpp
     pipeline/cover_frame_exporter.cpp
+    pipeline/preview_render.cpp
     pipeline/still_image_io.cpp
     pipeline/stock_media_writer.cpp
 )

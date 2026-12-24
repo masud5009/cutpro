@@ -1104,6 +1104,16 @@ Rectangle {
                     }
                 }
             }
+
+            // Marks the object that a text, a sticker or the camera follows
+            MarkObjectOverlay {
+                x: canvasFrame.x
+                y: canvasFrame.y
+                width: canvasFrame.width
+                height: canvasFrame.height
+                visible: panel.workspace.videoTools.marking > 0 && !stageContainer.dualActive
+                workspace: panel.workspace
+            }
         }
 
         // =========================================================
@@ -1221,16 +1231,20 @@ Rectangle {
 
                     StudioComboBox {
                         id: scaleCombo
-                        implicitWidth: 68
+                        implicitWidth: 100
                         implicitHeight: 24
                         font.pixelSize: Theme.sizeSection
-                        model: ["Full", "1/2", "1/4"]
-                        currentIndex: panel.workspace.playback.previewScaleIndex
-                        onActivated: function(idx) {
-                            panel.workspace.playback.previewScaleIndex = idx
+                        model: ["Auto", "Full", "1/2", "1/4"]
+                        displayText: {
+                            var now = panel.workspace.playback.playingScaleIndex
+                            return currentIndex === 0 && now > 0 ? (now === 1 ? "Auto 1/2" : "Auto 1/4") : currentText
                         }
-                        ToolTip.visible: hovered
-                        ToolTip.text: "Preview Resolution (auto-sharpens to Full on pause)"
+                        currentIndex: panel.workspace.playback.qualityChoice
+                        onActivated: function(idx) {
+                            panel.workspace.playback.qualityChoice = idx
+                        }
+                        ToolTip.visible: hovered && !popup.visible
+                        ToolTip.text: "How fine the picture is while it plays. Auto lowers it when playback falls behind. Always sharp on pause."
                     }
 
                     StudioIconButton {

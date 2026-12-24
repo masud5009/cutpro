@@ -310,6 +310,25 @@ TEST_F(HeadlessRhiTestFixture, InitializesHeadlessD3D11LoadsShadersAndSupportsEx
     EXPECT_TRUE(rhiCtx_->isFormatSupported(QRhiTexture::RGBA8));
 }
 
+TEST_F(HeadlessRhiTestFixture, KeepingFewTexturesNeverStopsAPictureFromBeingDrawn) {
+    TexturePool pool(rhiCtx_->rhi(), 300000U); // Four of 128x128
+    pool.setKeepBytes(70000U);                 // One
+    {
+        std::vector<PooledTexture> leased;
+        for (int i = 0; i < 4; ++i) {
+            auto lease = pool.acquire(128, 128, QRhiTexture::RGBA8);
+            ASSERT_TRUE(lease.hasValue()) << lease.error().message;
+            leased.push_back(std::move(lease.value()));
+        }
+        EXPECT_FALSE(pool.acquire(128, 128, QRhiTexture::RGBA8).hasValue()); // The limit still holds
+    }
+    EXPECT_EQ(pool.activeCount(), 0U);
+    EXPECT_EQ(pool.idleCount(), 1U);
+    pool.setKeepBytes(0U);
+    EXPECT_EQ(pool.idleCount(), 0U);
+    EXPECT_EQ(pool.maxBytes(), 300000U);
+}
+
 TEST_F(HeadlessRhiTestFixture, TexturePoolBucketReuseMemoryBudgetIntegrationAndStrictLruEviction) {
     const core::MemoryBudgetManager lowRamBudget(8ULL * 1024ULL * 1024ULL * 1024ULL);
     const core::MemoryBudgetManager stdRamBudget(16ULL * 1024ULL * 1024ULL * 1024ULL);

@@ -1,6 +1,7 @@
 add_library(cutpro_media STATIC
     ffmpeg_info.cpp
     probe/media_prober.cpp
+    decode/frame_shrink.cpp
     decode/video_decoder.cpp
     decode/decoder_pool.cpp
     cache/frame_cache.cpp

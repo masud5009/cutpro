@@ -23,11 +23,14 @@ AppWorkspace::AppWorkspace(std::filesystem::path appDataRoot, QObject* parent)
       templateController_(projectController_, mediaBinModel_),
       transitionPresetController_(projectController_, timelineController_),
       textPresetController_(projectController_, timelineController_, inspectorModel_),
+      colorPresetController_(
+          projectController_, timelineController_, [this]() { return playbackController_.currentTime(); }),
       fontController_(projectController_),
       captionController_(projectController_, playbackController_, timelineController_),
       bgRemovalController_(projectController_, playbackController_, timelineController_),
       maskController_(projectController_, mediaBinModel_, playbackController_, timelineController_),
       vfxController_(projectController_, mediaBinModel_, playbackController_, timelineController_),
+      videoToolsController_(projectController_, mediaBinModel_, playbackController_, timelineController_),
       audioMixerController_(projectController_, playbackController_),
       audioStudioController_(
           projectController_, mediaBinModel_, playbackController_, timelineController_),
@@ -44,12 +47,27 @@ AppWorkspace::AppWorkspace(std::filesystem::path appDataRoot, QObject* parent)
       markerController_(projectController_, playbackController_),
       multicamController_(projectController_, mediaBinModel_, playbackController_, timelineController_),
       shortcutController_(projectController_.appDataRoot()),
-      favoritesController_(projectController_.appDataRoot()) {
+      favoritesController_(projectController_.appDataRoot()),
+      performanceController_(projectController_, mediaBinModel_, playbackController_, bgRemovalController_.matteCache()),
+      previewRenderController_(projectController_, playbackController_, timelineController_) {
     playbackController_.setAlphaMatteCache(bgRemovalController_.matteCache());
     exportController_.setAlphaMatteCache(bgRemovalController_.matteCache());
     // One of them at a time gets the encoder and the memory
     exportController_.setBusyCheck([this]() { return convertController_.isConverting(); });
     convertController_.setBusyCheck([this]() { return exportController_.isExporting(); });
+    previewRenderController_.setBusyCheck(
+        [this]() { return exportController_.isExporting() || convertController_.isConverting(); });
+    connect(&exportController_, &ExportController::exportStateChanged, &previewRenderController_,
+            &PreviewRenderController::busyMayHaveChanged);
+    connect(&convertController_, &ConvertController::stateChanged, &previewRenderController_,
+            &PreviewRenderController::busyMayHaveChanged);
+    const auto makeRoom = [this]() {
+        performanceController_.setMakingRoom(exportController_.isExporting() || convertController_.isConverting() ||
+                                             previewRenderController_.working());
+    };
+    connect(&exportController_, &ExportController::exportStateChanged, this, makeRoom);
+    connect(&convertController_, &ConvertController::stateChanged, this, makeRoom);
+    connect(&previewRenderController_, &PreviewRenderController::stateChanged, this, makeRoom);
     convertController_.setBeforeStart([this]() { playbackController_.pause(); });
     timelineController_.setTrimMonitorSink(
         [this](const std::optional<core::TrimMonitorState>& st) {
@@ -67,6 +85,9 @@ AppWorkspace::AppWorkspace(std::filesystem::path appDataRoot, QObject* parent)
             &PlaybackController::playheadChanged,
             &inspectorModel_,
             &InspectorModel::notifyPlayheadMoved);
+    connect(&colorPresetController_, &ColorPresetController::previewsChanged, this, [this]() {
+        libraryController_.setColorPresets(colorPresetController_.presetsForPreview());
+    });
     // A newly loaded font can change titles that were drawn with a fallback
     connect(&fontController_, &FontController::familiesChanged, this, [this]() {
         playbackController_.requestFrameRefresh();
@@ -83,6 +104,8 @@ void AppWorkspace::shutdown() {
         return;
     }
     shutDown_ = true;
+    previewRenderController_.shutdown();
+    performanceController_.shutdown();
     favoritesController_.shutdown();
     shortcutController_.shutdown();
     multicamController_.shutdown();
@@ -92,12 +115,14 @@ void AppWorkspace::shutdown() {
     speechController_.shutdown();
     audioStudioController_.shutdown();
     audioMixerController_.shutdown();
+    videoToolsController_.shutdown();
     vfxController_.shutdown();
     maskController_.shutdown();
     bgRemovalController_.shutdown();
     captionController_.shutdown();
     transitionPresetController_.shutdown();
     textPresetController_.shutdown();
+    colorPresetController_.shutdown();
     fontController_.shutdown();
     convertController_.shutdown();
     exportController_.shutdown();

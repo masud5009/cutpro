@@ -97,6 +97,11 @@ void LibraryPreviews::setTemplates(std::vector<core::TemplatePackage> packages) 
     templates_ = std::move(packages);
 }
 
+void LibraryPreviews::setColorPresets(std::vector<core::ColorPreset> presets) {
+    std::scoped_lock lock(mutex_);
+    colorPresets_ = std::move(presets);
+}
+
 void LibraryPreviews::request(PreviewResponse* response) {
     {
         std::scoped_lock lock(mutex_);
@@ -164,6 +169,7 @@ void LibraryPreviews::run(std::stop_token stop) {
 
 QImage LibraryPreviews::draw(render::LibraryPreviewRenderer& renderer, const PreviewResponse& response) {
     std::optional<core::TemplatePackage> package;
+    std::optional<core::ColorGrade> grade;
     double still = 0.4;
     std::uint32_t width = kWide;
     if (response.kind == "template") {
@@ -186,12 +192,26 @@ QImage LibraryPreviews::draw(render::LibraryPreviewRenderer& renderer, const Pre
             return {};
         }
         width = templateWidth(package->templateProject);
+    } else if (response.kind == "color") {
+        if (const core::ColorPreset* builtIn = core::ColorPresetCatalog::find(response.id)) {
+            grade = builtIn->grade;
+        } else {
+            std::scoped_lock lock(mutex_);
+            const auto it = std::find_if(colorPresets_.begin(), colorPresets_.end(), [&](const core::ColorPreset& p) {
+                return p.id == response.id;
+            });
+            if (it == colorPresets_.end()) {
+                return {};
+            }
+            grade = it->grade;
+        }
     } else if (response.kind == "stock") {
         still = 0.0; // Counts from the item's own still
     }
 
     const auto frame = [&](double at) -> render::LibraryPreviewRenderer::Frame {
         if (package.has_value()) return renderer.videoTemplate(*package, width, at);
+        if (grade.has_value()) return renderer.colorGrade(*grade, kWide, kLow);
         if (response.kind == "stock") return renderer.stock(response.id, kWide, kLow, at);
         if (response.kind == "filter") return renderer.filter(response.id, kWide, kLow);
         if (response.kind == "effect") return renderer.effect(response.id, kWide, kLow, at);

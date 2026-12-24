@@ -7,6 +7,7 @@
 #include <cstddef>
 #include <optional>
 #include <string>
+#include <variant>
 #include <vector>
 
 namespace cutpro::core {
@@ -61,6 +62,33 @@ private:
     ClipId clipId_;
     StabilizationSettings nextSettings_;
     std::optional<StabilizationSettings> previousSettings_;
+    std::string mergeKey_;
+    std::string description_;
+};
+
+// Sets the camera (auto reframe) or the flicker and noise clean-up of one clip.
+class SetClipSmartVideoCommand final : public ICommand {
+public:
+    using Settings = std::variant<ReframeSettings, VideoCleanupSettings>;
+
+    SetClipSmartVideoCommand(SequenceId sequenceId,
+                             ClipId clipId,
+                             Settings settings,
+                             std::string mergeKey,
+                             std::string description);
+
+    [[nodiscard]] Result<void> execute(Project& project) override;
+    [[nodiscard]] Result<void> undo(Project& project) override;
+    [[nodiscard]] std::string description() const override { return description_; }
+    [[nodiscard]] bool tryMergeWith(const ICommand& incoming) override;
+
+private:
+    [[nodiscard]] Result<void> apply(Project& project, const Settings& settings);
+
+    SequenceId sequenceId_;
+    ClipId clipId_;
+    Settings next_;
+    std::optional<Settings> previous_;
     std::string mergeKey_;
     std::string description_;
 };

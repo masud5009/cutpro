@@ -11,6 +11,7 @@
 #include <cutpro/core/model/mask.h>
 #include <cutpro/core/model/media_asset.h>
 #include <cutpro/core/model/multicam.h>
+#include <cutpro/core/model/smart_video.h>
 #include <cutpro/core/model/time_remap.h>
 #include <cutpro/core/model/transform.h>
 #include <cutpro/core/model/vfx_effects.h>
@@ -119,6 +120,9 @@ struct Clip {
     AudioClipSettings audioSettings;
     BackgroundRemovalSettings backgroundRemoval{};
     StabilizationSettings stabilization{};
+    ReframeSettings reframe{};
+    VideoCleanupSettings cleanup{};
+    std::optional<ObjectFollow> follow;
     ClipAnimationSettings animation{};
     std::optional<MulticamClipRef> multicam;
 

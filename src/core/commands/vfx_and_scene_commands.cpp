@@ -188,4 +188,68 @@ bool SetClipStabilizationCommand::tryMergeWith(const ICommand& incoming) {
     return true;
 }
 
+SetClipSmartVideoCommand::SetClipSmartVideoCommand(SequenceId sequenceId,
+                                                   ClipId clipId,
+                                                   Settings settings,
+                                                   std::string mergeKey,
+                                                   std::string description)
+    : sequenceId_(std::move(sequenceId)),
+      clipId_(std::move(clipId)),
+      next_(std::move(settings)),
+      mergeKey_(std::move(mergeKey)),
+      description_(std::move(description)) {
+    if (auto* camera = std::get_if<ReframeSettings>(&next_)) {
+        camera->smoothness = std::clamp(camera->smoothness, 0.0f, 1.0f);
+        camera->zoom = std::clamp(camera->zoom, 1.0f, ReframeSettings::kMaxZoom);
+    } else if (auto* cleanup = std::get_if<VideoCleanupSettings>(&next_)) {
+        cleanup->noiseReduction = std::clamp(cleanup->noiseReduction, 0.0f, 1.0f);
+        cleanup->deflickerStrength = std::clamp(cleanup->deflickerStrength, 0.0f, 1.0f);
+    }
+}
+
+Result<void> SetClipSmartVideoCommand::apply(Project& project, const Settings& settings) {
+    const auto seqIt = project.sequences.find(sequenceId_);
+    if (seqIt == project.sequences.end()) {
+        return Err(ErrorCode::NotFound, "Sequence '" + sequenceId_.value() + "' not found");
+    }
+    const auto at = findClipInSequence(seqIt->second, clipId_);
+    if (!at.has_value()) {
+        return Err(ErrorCode::NotFound, "Clip '" + clipId_.value() + "' not found");
+    }
+    Track& track = seqIt->second.tracks[at->trackIndex];
+    if (track.locked) {
+        return Err(ErrorCode::InvalidState, "Track '" + track.name + "' is locked");
+    }
+    Clip& clip = track.clips[at->clipIndex];
+    if (const auto* camera = std::get_if<ReframeSettings>(&settings)) {
+        if (!previous_.has_value()) previous_ = clip.reframe;
+        clip.reframe = *camera;
+    } else if (const auto* cleanup = std::get_if<VideoCleanupSettings>(&settings)) {
+        if (!previous_.has_value()) previous_ = clip.cleanup;
+        clip.cleanup = *cleanup;
+    }
+    return Result<void>::ok();
+}
+
+Result<void> SetClipSmartVideoCommand::execute(Project& project) {
+    return apply(project, next_);
+}
+
+Result<void> SetClipSmartVideoCommand::undo(Project& project) {
+    if (!previous_.has_value()) {
+        return Err(ErrorCode::InvalidState, "Edit was not executed");
+    }
+    return apply(project, *previous_);
+}
+
+bool SetClipSmartVideoCommand::tryMergeWith(const ICommand& incoming) {
+    const auto* other = dynamic_cast<const SetClipSmartVideoCommand*>(&incoming);
+    if (mergeKey_.empty() || other == nullptr || other->mergeKey_ != mergeKey_ || other->clipId_ != clipId_ ||
+        other->sequenceId_ != sequenceId_ || other->next_.index() != next_.index()) {
+        return false;
+    }
+    next_ = other->next_;
+    return true;
+}
+
 } // namespace cutpro::core

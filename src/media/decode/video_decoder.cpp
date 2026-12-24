@@ -1,11 +1,16 @@
 #include <cutpro/media/decode/video_decoder.h>
 
+#include "decode/frame_shrink.h"
+#include "decode/hw_surface_count.h"
 #include "ffmpeg_raii.h"
 
 #include <algorithm>
 #include <array>
 #include <cstring>
+#include <memory>
+#include <mutex>
 #include <thread>
+#include <utility>
 #include <vector>
 
 namespace cutpro::media {
@@ -52,6 +57,49 @@ namespace {
     return opaque ? std::vector<std::uint8_t>{} : out;
 }
 
+// All decoders use one Direct3D device: a device of its own costs each of them tens of megabytes.
+// FFmpeg locks it while it is used. It is closed with the last decoder.
+[[nodiscard]] std::shared_ptr<AVBufferRef> openHwDevice(AVHWDeviceType type) {
+    const auto create = [type]() -> std::shared_ptr<AVBufferRef> {
+        AVBufferRef* raw = nullptr;
+        if (av_hwdevice_ctx_create(&raw, type, nullptr, nullptr, 0) < 0 || raw == nullptr) {
+            return nullptr;
+        }
+        return {raw, [](AVBufferRef* ref) { av_buffer_unref(&ref); }};
+    };
+    if (type != AV_HWDEVICE_TYPE_D3D11VA) {
+        return create();
+    }
+    static std::mutex mutex;
+    static std::weak_ptr<AVBufferRef> open;
+    const std::scoped_lock lock(mutex);
+    std::shared_ptr<AVBufferRef> device = open.lock();
+    if (device == nullptr) {
+        device = create();
+        open = device;
+    }
+    return device;
+}
+
+// Averages `n` x `n` blocks of an 8-bit plane
+[[nodiscard]] std::vector<std::uint8_t> shrinkAlpha(const std::vector<std::uint8_t>& plane, std::uint32_t width,
+                                                    std::uint32_t outWidth, std::uint32_t outHeight, std::uint32_t n) {
+    std::vector<std::uint8_t> out(static_cast<std::size_t>(outWidth) * outHeight);
+    for (std::uint32_t y = 0; y < outHeight; ++y) {
+        for (std::uint32_t x = 0; x < outWidth; ++x) {
+            std::uint32_t sum = 0;
+            for (std::uint32_t row = 0; row < n; ++row) {
+                const std::uint8_t* from = plane.data() + static_cast<std::size_t>(y * n + row) * width + x * n;
+                for (std::uint32_t column = 0; column < n; ++column) {
+                    sum += from[column];
+                }
+            }
+            out[static_cast<std::size_t>(y) * outWidth + x] = static_cast<std::uint8_t>((sum + n * n / 2U) / (n * n));
+        }
+    }
+    return out;
+}
+
 [[nodiscard]] int swsMatrix(core::MatrixCoefficients m) noexcept {
     switch (m) {
         case core::MatrixCoefficients::BT601: return SWS_CS_ITU601;
@@ -68,7 +116,9 @@ struct VideoDecoder::Impl {
 
     ffmpeg::FormatInputPtr fmtCtx;
     ffmpeg::CodecContextPtr codecCtx;
-    ffmpeg::BufferRefPtr hwDeviceCtx;
+    std::shared_ptr<AVBufferRef> hwDeviceCtx;
+    std::vector<std::uint8_t> halvedY; // Between the two steps of a quarter
+    std::vector<std::uint8_t> halvedUV;
     ffmpeg::SwsContextPtr swsCtx;
     const SwsContext* swsColorsSetOn = nullptr;
     core::ColorSpace swsColors;
@@ -86,13 +136,47 @@ struct VideoDecoder::Impl {
     std::int64_t lastGeneratedPts = -1;
     core::ColorSpace streamColorSpace = core::ColorSpace::bt709Limited();
 
-    std::shared_ptr<VideoFrame> lastDelivered;
-    std::shared_ptr<VideoFrame> lookahead;
+    std::shared_ptr<const VideoFrame> lastDelivered;
+    // A decoded picture that is still where the decoder put it. Copying a 4K picture out of the graphics
+    // chip costs far more than decoding it, so only those that somebody gets are copied.
+    struct Decoded {
+        ffmpeg::FramePtr raw;
+        std::shared_ptr<VideoFrame> ready;
+        core::RationalTime pts;
+        core::RationalTime duration;
+
+        [[nodiscard]] bool empty() const noexcept { return raw == nullptr && ready == nullptr; }
+    };
+    Decoded lookahead;
     bool demuxEof = false;
     bool codecEof = false;
 
     std::uint32_t fallbackCount = 0;
     std::uint64_t seekCount = 0;
+
+    // Takes no more graphics memory than the video needs. When this does not work out, FFmpeg makes its
+    // own, larger choice.
+    static void limitHwSurfaces(AVCodecContext* ctx, AVPixelFormat format) noexcept {
+        if (ctx->codec_id != AV_CODEC_ID_H264 || format != AV_PIX_FMT_D3D11 || ctx->hw_device_ctx == nullptr) {
+            return;
+        }
+        const int needed =
+            h264SurfacesNeeded(ctx->level, ctx->refs, ctx->coded_width, ctx->coded_height, ctx->extra_hw_frames);
+        AVBufferRef* frames = nullptr;
+        if (needed <= 0 || avcodec_get_hw_frames_parameters(ctx, ctx->hw_device_ctx, format, &frames) < 0) {
+            return;
+        }
+        auto* params = reinterpret_cast<AVHWFramesContext*>(frames->data);
+        if (needed < params->initial_pool_size) {
+            params->initial_pool_size = needed;
+            if (av_hwframe_ctx_init(frames) >= 0) {
+                av_buffer_unref(&ctx->hw_frames_ctx);
+                ctx->hw_frames_ctx = frames;
+                return;
+            }
+        }
+        av_buffer_unref(&frames);
+    }
 
     static AVPixelFormat selectHwFormatCallback(AVCodecContext* ctx,
                                                 const AVPixelFormat* pixFmts) noexcept {
@@ -100,6 +184,7 @@ struct VideoDecoder::Impl {
         if (self != nullptr && self->expectedHwPixFmt != AV_PIX_FMT_NONE) {
             for (const AVPixelFormat* p = pixFmts; *p != AV_PIX_FMT_NONE; ++p) {
                 if (*p == self->expectedHwPixFmt) {
+                    limitHwSurfaces(ctx, *p);
                     return *p;
                 }
             }
@@ -226,14 +311,12 @@ struct VideoDecoder::Impl {
             }
         }
 
-        ffmpeg::BufferRefPtr newHwDevice;
+        std::shared_ptr<AVBufferRef> newHwDevice;
         if (hwType != AV_HWDEVICE_TYPE_NONE) {
-            AVBufferRef* rawHwRef = nullptr;
-            if (av_hwdevice_ctx_create(&rawHwRef, hwType, nullptr, nullptr, 0) < 0 ||
-                rawHwRef == nullptr) {
+            newHwDevice = openHwDevice(hwType);
+            if (newHwDevice == nullptr) {
                 return false;
             }
-            newHwDevice.reset(rawHwRef);
         }
 
         ffmpeg::CodecContextPtr newCodecCtx(avcodec_alloc_context3(decoder));
@@ -249,6 +332,7 @@ struct VideoDecoder::Impl {
             expectedHwPixFmt = hwPixFmt;
             newCodecCtx->opaque = this;
             newCodecCtx->get_format = &Impl::selectHwFormatCallback;
+            newCodecCtx->extra_hw_frames = 2; // Held here while the next ones are decoded
             newCodecCtx->hw_device_ctx = av_buffer_ref(newHwDevice.get());
             if (newCodecCtx->hw_device_ctx == nullptr) {
                 return false;
@@ -357,8 +441,14 @@ struct VideoDecoder::Impl {
 
         auto out = std::make_shared<VideoFrame>();
         out->format = targetFormat;
-        out->width = static_cast<std::uint32_t>(src->width);
-        out->height = static_cast<std::uint32_t>(src->height);
+        const auto fullWidth = static_cast<std::uint32_t>(src->width);
+        const auto fullHeight = static_cast<std::uint32_t>(src->height);
+        const std::uint32_t shrink =
+            (options.shrink == 2 || options.shrink == 4) && std::min(fullWidth, fullHeight) >= 64U * static_cast<std::uint32_t>(options.shrink)
+                ? static_cast<std::uint32_t>(options.shrink)
+                : 1U;
+        out->width = shrink == 1U ? fullWidth : (fullWidth / shrink) & ~1U;
+        out->height = shrink == 1U ? fullHeight : (fullHeight / shrink) & ~1U;
         out->colorSpace = ffmpeg::mapColorSpace(
             src->color_primaries != AVCOL_PRI_UNSPECIFIED
                 ? src->color_primaries
@@ -397,7 +487,20 @@ struct VideoDecoder::Impl {
         out->planeY.resize(static_cast<std::size_t>(out->height) * out->strideY);
         out->planeUV.resize(static_cast<std::size_t>(uvRows) * out->strideUV);
 
-        if (srcFmt == targetAvFmt && src->data[0] != nullptr && src->data[1] != nullptr) {
+        if (shrink > 1U && srcFmt == targetAvFmt && src->data[0] != nullptr && src->data[1] != nullptr) {
+            const auto halve = targetFormat == VideoPixelFormat::P010LE ? halvePlane16 : halvePlane8;
+            if (shrink == 2U) {
+                halve(src->data[0], src->linesize[0], out->planeY.data(), out->strideY, out->width, out->height, 1);
+                halve(src->data[1], src->linesize[1], out->planeUV.data(), out->strideUV, uvCols, uvRows, 2);
+            } else {
+                halvedY.resize(out->planeY.size() * 4U);
+                halvedUV.resize(out->planeUV.size() * 4U);
+                halve(src->data[0], src->linesize[0], halvedY.data(), out->strideY * 2, out->width * 2U, out->height * 2U, 1);
+                halve(src->data[1], src->linesize[1], halvedUV.data(), out->strideUV * 2, uvCols * 2U, uvRows * 2U, 2);
+                halve(halvedY.data(), out->strideY * 2, out->planeY.data(), out->strideY, out->width, out->height, 1);
+                halve(halvedUV.data(), out->strideUV * 2, out->planeUV.data(), out->strideUV, uvCols, uvRows, 2);
+            }
+        } else if (srcFmt == targetAvFmt && src->data[0] != nullptr && src->data[1] != nullptr) {
             // Fast direct row-by-row copy from NV12 / P010LE planes
             for (std::uint32_t y = 0; y < out->height; ++y) {
                 std::memcpy(
@@ -417,8 +520,8 @@ struct VideoDecoder::Impl {
                 src->width,
                 src->height,
                 srcFmt,
-                src->width,
-                src->height,
+                static_cast<int>(out->width),
+                static_cast<int>(out->height),
                 targetAvFmt,
                 SWS_BILINEAR,
                 nullptr,
@@ -453,12 +556,22 @@ struct VideoDecoder::Impl {
 
         if (!usedHw) {
             out->planeA = extractAlpha(*src);
+            if (shrink > 1U && !out->planeA.empty()) {
+                out->planeA = shrinkAlpha(out->planeA, fullWidth, out->width, out->height, shrink);
+            }
         }
 
-        // Timestamp & VFR initial duration calculation
-        std::int64_t rawPts = (src->best_effort_timestamp != AV_NOPTS_VALUE)
-                                  ? src->best_effort_timestamp
-                                  : src->pts;
+        out->usedHardwareDecode = usedHw;
+        out->backend = usedHw ? activeBackend : ActiveDecodeBackend::Software;
+        return out;
+    }
+
+    // Sets the time stamp and, until the next frame is known, the duration
+    void stamp(Decoded& out) {
+        const AVFrame* src = out.raw.get();
+        const std::int64_t rawPts = (src->best_effort_timestamp != AV_NOPTS_VALUE)
+                                        ? src->best_effort_timestamp
+                                        : src->pts;
         std::int64_t relTicks = 0;
         if (rawPts != AV_NOPTS_VALUE) {
             relTicks = std::max<std::int64_t>(0, rawPts - streamStartPts);
@@ -470,25 +583,38 @@ struct VideoDecoder::Impl {
             relTicks = (lastGeneratedPts < 0) ? 0 : (lastGeneratedPts + stepTicks);
         }
         lastGeneratedPts = relTicks;
-        out->pts = core::RationalTime{relTicks, streamRate};
+        out.pts = core::RationalTime{relTicks, streamRate};
 
         if (src->duration > 0) {
-            out->duration = core::RationalTime{src->duration, streamRate};
+            out.duration = core::RationalTime{src->duration, streamRate};
         } else {
             const std::int64_t nomTicks =
                 std::max<std::int64_t>(1, core::RationalTime{1, nominalFps}
                                               .rescaledTo(streamRate, core::RoundingMode::Ceil)
                                               .value());
-            out->duration = core::RationalTime{nomTicks, streamRate};
+            out.duration = core::RationalTime{nomTicks, streamRate};
         }
-
-        out->usedHardwareDecode = usedHw;
-        out->backend = usedHw ? activeBackend : ActiveDecodeBackend::Software;
-        return out;
     }
 
-    // Returns nullptr when stream reaches clean EOF
-    [[nodiscard]] core::Result<std::shared_ptr<VideoFrame>> pullNextFrame(
+    // Copies the picture out of the decoder
+    [[nodiscard]] core::Result<std::shared_ptr<const VideoFrame>> finish(Decoded& picture, bool& outNeedsSoftwareFallback) {
+        if (picture.ready == nullptr) {
+            auto conv = convertAvFrame(picture.raw.get());
+            picture.raw.reset();
+            if (!conv) {
+                outNeedsSoftwareFallback =
+                    activeBackend != ActiveDecodeBackend::Software && options.allowSoftwareFallback;
+                return core::Err(conv.error().code, conv.error().message);
+            }
+            picture.ready = std::move(conv.value());
+        }
+        picture.ready->pts = picture.pts;
+        picture.ready->duration = picture.duration;
+        return std::shared_ptr<const VideoFrame>(picture.ready);
+    }
+
+    // Returns an empty one when the stream reaches its clean end
+    [[nodiscard]] core::Result<Decoded> pullNextFrame(
         std::stop_token stopToken,
         bool& outNeedsSoftwareFallback) {
         outNeedsSoftwareFallback = false;
@@ -501,21 +627,19 @@ struct VideoDecoder::Impl {
             av_frame_unref(scratchFrame.get());
             const int recvRc = avcodec_receive_frame(codecCtx.get(), scratchFrame.get());
             if (recvRc == 0) {
-                auto conv = convertAvFrame(scratchFrame.get());
-                av_frame_unref(scratchFrame.get());
-                if (!conv) {
-                    if (activeBackend != ActiveDecodeBackend::Software &&
-                        options.allowSoftwareFallback) {
-                        outNeedsSoftwareFallback = true;
-                    }
-                    return conv;
+                Decoded out;
+                out.raw = ffmpeg::makeFrame();
+                if (!out.raw) {
+                    return core::Err(core::ErrorCode::InvalidState, "Failed to allocate FFmpeg frame");
                 }
-                return conv;
+                av_frame_move_ref(out.raw.get(), scratchFrame.get());
+                stamp(out);
+                return out;
             }
 
             if (recvRc == AVERROR_EOF) {
                 codecEof = true;
-                return std::shared_ptr<VideoFrame>{nullptr};
+                return Decoded{};
             }
 
             if (recvRc != AVERROR(EAGAIN)) {
@@ -558,7 +682,7 @@ struct VideoDecoder::Impl {
             }
         }
 
-        return std::shared_ptr<VideoFrame>{nullptr};
+        return Decoded{};
     }
 
     [[nodiscard]] bool isStill() const noexcept {
@@ -579,7 +703,7 @@ struct VideoDecoder::Impl {
         avcodec_flush_buffers(codecCtx.get());
 
         lastDelivered.reset();
-        lookahead.reset();
+        lookahead = {};
         demuxEof = false;
         codecEof = false;
         lastGeneratedPts = -1;
@@ -596,7 +720,7 @@ struct VideoDecoder::Impl {
         }
         ++fallbackCount;
         lastDelivered.reset();
-        lookahead.reset();
+        lookahead = {};
         demuxEof = false;
         codecEof = false;
         lastGeneratedPts = -1;
@@ -637,24 +761,25 @@ struct VideoDecoder::Impl {
 
         // 3. Advance with 1-frame lookahead so VFR frame durations (next.pts - curr.pts) are exact
         bool needsSwFallback = false;
-        std::shared_ptr<VideoFrame> curr;
-        if (lookahead != nullptr) {
-            curr = std::move(lookahead);
-        } else {
-            auto firstRes = pullNextFrame(stopToken, needsSwFallback);
-            if (!firstRes) {
-                if (needsSwFallback && allowFallbackRetry) {
-                    if (const auto fb = fallbackToSoftwareAtRuntime(); !fb) {
-                        return core::Err(fb.error().code, fb.error().message);
-                    }
-                    return decodeFrameInternal(targetPts, stopToken, /*allowFallbackRetry=*/false);
+        const auto failed = [&](const core::Error& error) -> core::Result<std::shared_ptr<const VideoFrame>> {
+            if (needsSwFallback && allowFallbackRetry) {
+                if (const auto fb = fallbackToSoftwareAtRuntime(); !fb) {
+                    return core::Err(fb.error().code, fb.error().message);
                 }
-                return core::Err(firstRes.error().code, firstRes.error().message);
+                return decodeFrameInternal(targetPts, stopToken, /*allowFallbackRetry=*/false);
             }
-            curr = std::move(firstRes.value());
+            return core::Err(error.code, error.message);
+        };
+        Decoded curr = std::exchange(lookahead, {});
+        if (curr.empty()) {
+            auto first = pullNextFrame(stopToken, needsSwFallback);
+            if (!first) {
+                return failed(first.error());
+            }
+            curr = std::move(first.value());
         }
 
-        if (curr == nullptr) {
+        if (curr.empty()) {
             if (lastDelivered != nullptr) {
                 return lastDelivered;
             }
@@ -668,34 +793,24 @@ struct VideoDecoder::Impl {
                                  "Video decode cancelled via stop_token");
             }
 
-            auto nextRes = pullNextFrame(stopToken, needsSwFallback);
-            if (!nextRes) {
-                if (needsSwFallback && allowFallbackRetry) {
-                    if (const auto fb = fallbackToSoftwareAtRuntime(); !fb) {
-                        return core::Err(fb.error().code, fb.error().message);
-                    }
-                    return decodeFrameInternal(targetPts, stopToken, /*allowFallbackRetry=*/false);
+            auto pulled = pullNextFrame(stopToken, needsSwFallback);
+            if (!pulled) {
+                return failed(pulled.error());
+            }
+            Decoded next = std::move(pulled.value());
+            const bool atEnd = next.empty(); // `curr` is the final frame in the stream
+            if (!atEnd && next.pts > curr.pts) {
+                curr.duration = (next.pts - curr.pts).rescaledTo(streamRate);
+            }
+            if (atEnd || queryPts < next.pts) {
+                auto done = finish(curr, needsSwFallback);
+                if (!done) {
+                    return failed(done.error());
                 }
-                return core::Err(nextRes.error().code, nextRes.error().message);
-            }
-
-            std::shared_ptr<VideoFrame> next = std::move(nextRes.value());
-            if (next == nullptr) {
-                // Reached EOF: `curr` is the final frame in the stream
-                lastDelivered = curr;
-                return curr;
-            }
-
-            if (next->pts > curr->pts) {
-                curr->duration = (next->pts - curr->pts).rescaledTo(streamRate);
-            }
-
-            if (queryPts < next->pts) {
-                lastDelivered = curr;
+                lastDelivered = done.value();
                 lookahead = std::move(next);
-                return curr;
+                return lastDelivered;
             }
-
             curr = std::move(next);
         }
     }
@@ -729,28 +844,32 @@ struct VideoDecoder::Impl {
         }
 
         bool needsSwFallback = false;
-        std::shared_ptr<VideoFrame> curr;
-        if (lookahead != nullptr) {
-            curr = std::move(lookahead);
-        } else if (canContinueFromCurrent && lastDelivered != nullptr &&
-                   startPts < (lastDelivered->pts + lastDelivered->duration)) {
-            curr = std::make_shared<VideoFrame>(*lastDelivered);
-        } else {
-            auto firstRes = pullNextFrame(stopToken, needsSwFallback);
-            if (!firstRes) {
-                if (needsSwFallback && allowFallbackRetry) {
-                    if (const auto fb = fallbackToSoftwareAtRuntime(); !fb) {
-                        return core::Err(fb.error().code, fb.error().message);
-                    }
-                    return decodeRangeInternal(
-                        windowStartPts, windowEndPts, maxFrames, stopToken, /*allowFallbackRetry=*/false);
+        const auto failed =
+            [&](const core::Error& error) -> core::Result<std::vector<std::shared_ptr<const VideoFrame>>> {
+            if (needsSwFallback && allowFallbackRetry) {
+                if (const auto fb = fallbackToSoftwareAtRuntime(); !fb) {
+                    return core::Err(fb.error().code, fb.error().message);
                 }
-                return core::Err(firstRes.error().code, firstRes.error().message);
+                return decodeRangeInternal(
+                    windowStartPts, windowEndPts, maxFrames, stopToken, /*allowFallbackRetry=*/false);
             }
-            curr = std::move(firstRes.value());
+            return core::Err(error.code, error.message);
+        };
+        // What was given out last may be a part of the window, too
+        std::shared_ptr<const VideoFrame> before;
+        if (canContinueFromCurrent && startPts < (lastDelivered->pts + lastDelivered->duration)) {
+            before = lastDelivered;
+        }
+        Decoded curr = std::exchange(lookahead, {});
+        if (curr.empty()) {
+            auto first = pullNextFrame(stopToken, needsSwFallback);
+            if (!first) {
+                return failed(first.error());
+            }
+            curr = std::move(first.value());
         }
 
-        if (curr == nullptr) {
+        if (curr.empty()) {
             if (lastDelivered != nullptr) {
                 return std::vector<std::shared_ptr<const VideoFrame>>{lastDelivered};
             }
@@ -758,11 +877,24 @@ struct VideoDecoder::Impl {
                              "Video stream yielded zero decodable frames in decodeRange");
         }
 
-        // Keep a rolling bounded deque/vector of the latest `boundedCap` frames inside `[startPts, endPts]`
+        // Keep a rolling bounded list of the latest `boundedCap` frames inside `[startPts, endPts]`
         // so `endPts` (the immediate reverse target!) is guaranteed to be included even if `[startPts, endPts]`
         // spans slightly more than `boundedCap` frames!
         std::vector<std::shared_ptr<const VideoFrame>> collected;
         collected.reserve(std::min<std::size_t>(boundedCap, 64));
+        const auto collect = [&](std::shared_ptr<const VideoFrame> frame) {
+            if (collected.size() >= boundedCap) {
+                collected.erase(collected.begin());
+            }
+            collected.push_back(std::move(frame));
+        };
+        if (before != nullptr) {
+            collect(before);
+            if (endPts < curr.pts) { // Nothing more is needed
+                lookahead = std::move(curr);
+                return collected;
+            }
+        }
 
         for (;;) {
             if (stopToken.stop_requested()) {
@@ -770,52 +902,30 @@ struct VideoDecoder::Impl {
                                  "Video decodeRange cancelled via stop_token");
             }
 
-            auto nextRes = pullNextFrame(stopToken, needsSwFallback);
-            if (!nextRes) {
-                if (needsSwFallback && allowFallbackRetry) {
-                    if (const auto fb = fallbackToSoftwareAtRuntime(); !fb) {
-                        return core::Err(fb.error().code, fb.error().message);
-                    }
-                    return decodeRangeInternal(
-                        windowStartPts, windowEndPts, maxFrames, stopToken, /*allowFallbackRetry=*/false);
+            auto pulled = pullNextFrame(stopToken, needsSwFallback);
+            if (!pulled) {
+                return failed(pulled.error());
+            }
+            Decoded next = std::move(pulled.value());
+            const bool last = next.empty() || endPts < next.pts;
+            if (!next.empty() && next.pts > curr.pts) {
+                curr.duration = (next.pts - curr.pts).rescaledTo(streamRate);
+            }
+            const bool overlapsWindow = (curr.pts <= endPts) && ((curr.pts + curr.duration) > startPts);
+            if (overlapsWindow || last) {
+                auto done = finish(curr, needsSwFallback);
+                if (!done) {
+                    return failed(done.error());
                 }
-                return core::Err(nextRes.error().code, nextRes.error().message);
-            }
-
-            std::shared_ptr<VideoFrame> next = std::move(nextRes.value());
-            if (next == nullptr) {
-                lastDelivered = curr;
-                if ((curr->pts + curr->duration) > startPts || collected.empty()) {
-                    if (collected.size() >= boundedCap) {
-                        collected.erase(collected.begin());
-                    }
-                    collected.push_back(curr);
+                if (overlapsWindow || collected.empty()) {
+                    collect(done.value());
                 }
-                break;
-            }
-
-            if (next->pts > curr->pts) {
-                curr->duration = (next->pts - curr->pts).rescaledTo(streamRate);
-            }
-
-            const bool overlapsWindow =
-                (curr->pts <= endPts) && ((curr->pts + curr->duration) > startPts);
-            if (overlapsWindow) {
-                if (collected.size() >= boundedCap) {
-                    collected.erase(collected.begin());
+                if (last) {
+                    lastDelivered = done.value();
+                    lookahead = std::move(next);
+                    break;
                 }
-                collected.push_back(curr);
             }
-
-            if (endPts < next->pts) {
-                lastDelivered = curr;
-                lookahead = std::move(next);
-                if (collected.empty()) {
-                    collected.push_back(curr);
-                }
-                break;
-            }
-
             curr = std::move(next);
         }
 

@@ -456,6 +456,10 @@ QVariant TimelineTrackModel::data(const QModelIndex& index, int role) const {
                 m.insert(QStringLiteral("isStabilized"),
                          isVisTrack && clip.stabilization.enabled &&
                              clip.stabilization.hasTrajectory());
+                m.insert(QStringLiteral("isReframed"), isVisTrack && clip.reframe.active());
+                m.insert(QStringLiteral("isCleanedUp"), isVisTrack && clip.cleanup.active());
+                m.insert(QStringLiteral("isFollowing"),
+                         isVisTrack && clip.follow.has_value() && clip.transform.positionX.isAnimated());
                 m.insert(QStringLiteral("hasOpticalFlow"),
                          isVisTrack && !isFreeze &&
                              clip.timeRemap.frameBlend == core::FrameBlendMode::OpticalFlow);

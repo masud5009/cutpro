@@ -23,6 +23,8 @@ ColumnLayout {
     Layout.fillWidth: true
     spacing: Theme.sp8
 
+    InspectorFollowCard { workspace: tab.workspace }
+
     StudioSegmentedControl {
         Layout.fillWidth: true
         currentValue: tab.animSubTab

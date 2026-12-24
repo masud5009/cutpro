@@ -25,6 +25,7 @@ public:
     using Frame = core::Result<ReadbackRgbaFrame>;
     [[nodiscard]] Frame stock(std::string_view id, std::uint32_t width, std::uint32_t height, double position);
     [[nodiscard]] Frame filter(std::string_view id, std::uint32_t width, std::uint32_t height);
+    [[nodiscard]] Frame colorGrade(const core::ColorGrade& grade, std::uint32_t width, std::uint32_t height);
     [[nodiscard]] Frame effect(std::string_view id, std::uint32_t width, std::uint32_t height, double position);
     [[nodiscard]] Frame transition(std::string_view id, std::uint32_t width, std::uint32_t height, double position);
     // Every slot of the template shows a stock picture. `height` follows from the template's shape.

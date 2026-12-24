@@ -2,6 +2,7 @@
 
 #include <cutpro/core/math/clip_animation_evaluator.h>
 #include <cutpro/core/math/text_animation_evaluator.h>
+#include <cutpro/core/model/clip_placement.h>
 #include <cutpro/core/model/color_grade_ops.h>
 #include <cutpro/core/model/filter_preset_catalog.h>
 #include <cutpro/core/model/mask_ops.h>
@@ -95,6 +96,37 @@ void appendSequenceLayers(const core::SequenceSnapshot& seq,
                           const MatteLookupCallback& matteLookup,
                           std::vector<LayerRenderItem>& outLayers,
                           int depth);
+
+// The user's transform on top of what the clip's camera shows.
+[[nodiscard]] EvaluatedTransform2D reframedTransform(const EvaluatedTransform2D& user,
+                                                     const core::Clip& clip,
+                                                     const core::RationalTime& sourcePts,
+                                                     core::Vec2 pictureSize,
+                                                     core::Vec2 canvasSize,
+                                                     const core::EvaluatedStabilizationTransform& stab) {
+    core::ClipPlacement p;
+    p.position = user.position;
+    p.scale = user.scale;
+    p.rotationDegrees = user.rotationDegrees;
+    p.anchor = user.anchor;
+    p.flipHorizontal = user.flipHorizontal;
+    p.flipVertical = user.flipVertical;
+    p.cropLeft = user.cropLeft;
+    p.cropTop = user.cropTop;
+    p.cropRight = user.cropRight;
+    p.cropBottom = user.cropBottom;
+    core::applyReframe(p, clip, sourcePts, pictureSize, canvasSize, stab);
+    EvaluatedTransform2D out = user;
+    out.position = p.position;
+    out.scale = p.scale;
+    out.rotationDegrees = p.rotationDegrees;
+    out.anchor = p.anchor;
+    out.cropLeft = p.cropLeft;
+    out.cropTop = p.cropTop;
+    out.cropRight = p.cropRight;
+    out.cropBottom = p.cropBottom;
+    return out;
+}
 
 void compileSingleClipLayers(const core::SequenceSnapshot& seq,
                              const core::Clip& clip,
@@ -330,6 +362,17 @@ void compileSingleClipLayers(const core::SequenceSnapshot& seq,
                 : (wantsSubframeBlend ? clip.mapToExactSourceTime(clampedLocalTime)
                                       : clip.mapToSourceTime(clampedLocalTime));
         const bool reverseHint = !clip.timeRemap.isFreezeFrame() && clip.timeRemap.reverse;
+        // Noise reduction also looks at the frames around. The one before is asked for first, so a
+        // file that is read forwards is not wound back.
+        const bool isStill = asset->kind == core::MediaKind::Image;
+        const bool wantsNeighbours = clip.cleanup.noiseReduction > 0.001f && !isStill;
+        const core::Rational mediaRate = asset->video.has_value() && asset->video->nominalFps.num > 0
+                                             ? asset->video->nominalFps
+                                             : seq.frameRate();
+        const core::RationalTime oneFrame = core::RationalTime{1, mediaRate}.rescaledTo(sourcePts.rate());
+        if (wantsNeighbours && !reverseHint && sourcePts > oneFrame) {
+            (void)frameLookup(*asset, sourcePts - oneFrame, reverseHint);
+        }
         auto decodedFrame = frameLookup(*asset, sourcePts, reverseHint);
         if (!decodedFrame) {
             return;
@@ -366,9 +409,48 @@ void compileSingleClipLayers(const core::SequenceSnapshot& seq,
             }
         }
 
+        if (clip.cleanup.active() && !isStill) {
+            VideoCleanupRenderParams cleanup;
+            cleanup.noiseReduction = clip.cleanup.noiseReduction;
+            const core::RationalTime pts = item.videoFrame->pts;
+            const auto neighbour = [&](const core::RationalTime& at) -> std::shared_ptr<const media::VideoFrame> {
+                if (at.isNegative() || (asset->duration.value() > 0 && at >= asset->duration)) {
+                    return nullptr;
+                }
+                auto frame = frameLookup(*asset, at, reverseHint);
+                return frame != nullptr && frame->pts != pts ? frame : nullptr;
+            };
+            const core::RationalTime length =
+                item.videoFrame->duration.value() > 0 ? item.videoFrame->duration : core::RationalTime{1, mediaRate};
+            // Aims at the middle of the frames, so rounded time stamps do not lead to this one again
+            const core::RationalTime half{length.value(), core::Rational{length.rate().num * 2, length.rate().den}};
+            if (wantsNeighbours) {
+                cleanup.previousFrame = neighbour(pts - half);
+            }
+            if (item.subframeBlend.has_value()) {
+                cleanup.nextFrame = item.subframeBlend->nextVideoFrame;
+            } else if (wantsNeighbours) {
+                cleanup.nextFrame = neighbour(pts + length + half);
+            }
+            cleanup.gains = core::evaluateFlickerGains(clip.cleanup, pts);
+            cleanup.previousGains = cleanup.previousFrame != nullptr
+                                        ? core::evaluateFlickerGains(clip.cleanup, cleanup.previousFrame->pts)
+                                        : cleanup.gains;
+            cleanup.nextGains = cleanup.nextFrame != nullptr
+                                    ? core::evaluateFlickerGains(clip.cleanup, cleanup.nextFrame->pts)
+                                    : cleanup.gains;
+            item.cleanup = std::move(cleanup);
+        }
+
         // Video Stabilization (`PlanarPointMotionTracker` 4-DOF trajectory + auto-zoom padding)
         EvaluatedTransform2D effectiveXf = evalTransform;
-        if (clip.stabilization.enabled && clip.stabilization.hasTrajectory()) {
+        const bool reframed = clip.reframe.active() && asset->video.has_value();
+        if (reframed) {
+            const core::Vec2 canvas{static_cast<float>(targetWidth), static_cast<float>(targetHeight)};
+            const core::EvaluatedStabilizationTransform stab = core::VfxEffectCatalog::evaluateClipStabilization(
+                clip, sourcePts, canvas.x / std::max(1.0f, canvas.y));
+            effectiveXf = reframedTransform(evalTransform, clip, sourcePts, core::uprightSize(*asset->video), canvas, stab);
+        } else if (clip.stabilization.enabled && clip.stabilization.hasTrajectory()) {
             const float canvasAspect =
                 (targetHeight > 0U)
                     ? (static_cast<float>(targetWidth) / static_cast<float>(targetHeight))
@@ -423,7 +505,7 @@ void compileSingleClipLayers(const core::SequenceSnapshot& seq,
         item.videoFxPasses = std::move(evalVideoFx);
         item.motionBlur = std::move(evalMotionBlur);
         item.transform = effectiveXf;
-        item.fitMode = (seq.defaultScalingMode() == core::CanvasFitMode::Fill)
+        item.fitMode = (reframed || seq.defaultScalingMode() == core::CanvasFitMode::Fill)
                            ? SpatialFitMode::Fill
                            : SpatialFitMode::Fit;
         item.opacity = effectiveOpacity;
@@ -786,6 +868,9 @@ RenderFrameDescriptor RenderGraphCompiler::compileForTargetSizeWithHints(
                 leaf.chromaKey.reset();
                 leaf.videoFxPasses.clear();
                 leaf.motionBlur.reset();
+                if (leaf.cleanup.has_value()) { // Noise does not survive the blur, flicker does
+                    leaf.cleanup->noiseReduction = 0.0f;
+                }
                 leaf.opacity = 1.0f;
                 leaf.blendMode = core::BlendMode::Normal;
             };

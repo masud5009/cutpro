@@ -89,7 +89,15 @@ MediaBinModel::MediaBinModel(ProjectController& projectController, QObject* pare
     std::filesystem::create_directories(thumbDir_, ec);
     std::filesystem::create_directories(waveformDir_, ec);
 
-    connect(&projectController_, &ProjectController::projectReset, this, &MediaBinModel::syncFromProject);
+    fileChecks_.setMaxThreadCount(1);
+    connect(&projectController_, &ProjectController::projectReset, this, [this] {
+        proxyGenerator_->cancelAllJobs(); // Of the project before
+        for (auto& [_, extras] : extrasById_) {
+            extras.activeProxyJobId = 0;
+        }
+        syncFromProject();
+        makeWantedProxies();
+    });
     connect(&projectController_, &ProjectController::projectMutated, this, &MediaBinModel::syncFromProject);
 }
 
@@ -99,6 +107,8 @@ MediaBinModel::~MediaBinModel() {
     if (proxyGenerator_) {
         proxyGenerator_->cancelAllJobs();
     }
+    fileChecks_.clear();
+    fileChecks_.waitForDone();
 }
 
 int MediaBinModel::rowCount(const QModelIndex& parent) const {
@@ -195,11 +205,77 @@ QHash<int, QByteArray> MediaBinModel::roleNames() const {
     };
 }
 
-void MediaBinModel::setAutoGenerateProxies(bool enabled) {
-    if (autoGenerateProxies_ != enabled) {
-        autoGenerateProxies_ = enabled;
-        Q_EMIT autoGenerateProxiesChanged();
+void MediaBinModel::setProxyMode(int mode) {
+    const auto wanted = static_cast<core::ProxyMode>(std::clamp(mode, 0, 2));
+    if (proxyMode_ != wanted) {
+        proxyMode_ = wanted;
+        Q_EMIT proxyModeChanged();
+        makeWantedProxies();
     }
+}
+
+void MediaBinModel::makeWantedProxies() {
+    struct Check {
+        core::AssetId id;
+        std::filesystem::path file;
+        std::filesystem::path proxy; // Empty: none yet
+        bool wanted = false;
+    };
+    const bool small =
+        projectController_.memoryBudgetManager().currentBudgets().profile == core::MemoryProfile::Low8GB;
+    std::vector<Check> checks;
+    for (const auto& [id, asset] : projectController_.project().assets) {
+        const auto extras = extrasById_.find(id);
+        if (extras != extrasById_.end() && extras->second.activeProxyJobId != 0) {
+            continue;
+        }
+        const bool ready = asset.proxy.status == core::ProxyStatus::Ready;
+        const bool interrupted =
+            asset.proxy.status == core::ProxyStatus::Generating || asset.proxy.status == core::ProxyStatus::Queued;
+        const bool wanted = core::wantsProxy(asset, proxyMode_, small);
+        if (wanted || ready || interrupted) {
+            checks.push_back({id, asset.filePath, ready ? asset.proxy.proxyPath : std::filesystem::path{}, wanted});
+        }
+    }
+    if (checks.empty()) {
+        return;
+    }
+    QPointer<MediaBinModel> self(this);
+    fileChecks_.start([this, self, checks = std::move(checks)] {
+        struct Finding {
+            Check check;
+            bool sourceThere = false;
+        };
+        std::vector<Finding> outdated;
+        for (const Check& check : checks) {
+            if (check.proxy.empty() || !media::ProxyDiskCache::isProxyFileCurrentForSource(check.file, check.proxy)) {
+                std::error_code ec;
+                outdated.push_back({check, std::filesystem::exists(check.file, ec)});
+            }
+        }
+        QMetaObject::invokeMethod(
+            this,
+            [self, outdated = std::move(outdated)] {
+                if (!self) {
+                    return;
+                }
+                const auto& assets = self->projectController_.project().assets;
+                for (const auto& [check, sourceThere] : outdated) {
+                    const auto it = assets.find(check.id);
+                    if (it == assets.end() || it->second.filePath != check.file ||
+                        self->extrasById_[check.id].activeProxyJobId != 0) {
+                        continue; // Changed meanwhile
+                    }
+                    if (it->second.proxy.status != core::ProxyStatus::None) {
+                        self->projectController_.updateAssetProxyInfo(check.id, core::ProxyInfo{});
+                    }
+                    if (check.wanted && sourceThere) {
+                        self->generateProxy(QString::fromStdString(check.id.value()));
+                    }
+                }
+            },
+            Qt::QueuedConnection);
+    });
 }
 
 void MediaBinModel::setSelectedAssetId(const QString& assetId) {
@@ -391,8 +467,9 @@ void MediaBinModel::onBackgroundImportFinished(CompletedImportJob completed) {
 
     const core::AssetId id = completed.asset.id;
     const QString nameQ = QString::fromStdString(completed.asset.name);
-    const bool highResVideo = completed.asset.kind != core::MediaKind::Image &&
-                              completed.asset.video.has_value() && completed.asset.video->height > 540;
+    const bool wantsProxy = core::wantsProxy(
+        completed.asset, proxyMode_,
+        projectController_.memoryBudgetManager().currentBudgets().profile == core::MemoryProfile::Low8GB);
 
     UiAssetExtras extras;
     extras.thumbnailUrl = std::move(completed.thumbnailUrl);
@@ -422,7 +499,7 @@ void MediaBinModel::onBackgroundImportFinished(CompletedImportJob completed) {
         projectController_.setStatusMessage(QStringLiteral("Imported ") + nameQ);
         Q_EMIT assetImported(QString::fromStdString(id.value()), nameQ);
 
-        if (autoGenerateProxies_ && highResVideo) {
+        if (wantsProxy) {
             generateProxy(QString::fromStdString(id.value()));
         }
     } else {
@@ -451,10 +528,15 @@ void MediaBinModel::generateProxy(const QString& assetId) {
     QPointer<MediaBinModel> weakSelf(this);
     const std::filesystem::path srcPath = it->second.filePath;
 
+    media::ProxyJobOptions options;
+    if (it->second.video->height > it->second.video->width) {
+        options.profile.maxHeight = 960; // 540 across, like the wide ones have 540 down
+    }
+
     const std::uint64_t jobId = proxyGenerator_->enqueueJob(
         id,
         srcPath,
-        media::ProxyJobOptions{},
+        options,
         [weakSelf, id](std::uint64_t, double prog) {
             if (!weakSelf) return;
             QMetaObject::invokeMethod(

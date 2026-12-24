@@ -71,6 +71,7 @@ public:
     Q_INVOKABLE void clearStatus() { setStatus({}, false); }
 
     [[nodiscard]] QQuickImageProvider* createImageProvider() const;
+    void setColorPresets(std::vector<core::ColorPreset> presets) { previews_->setColorPresets(std::move(presets)); }
     void shutdown();
 
 Q_SIGNALS:

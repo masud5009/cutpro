@@ -4,7 +4,7 @@ import CutPro.App
 // Picture of a library item, drawn by the same code as the program monitor. It moves while `playing`.
 Item {
     id: root
-    required property string kind // template, stock, filter, effect or transition
+    required property string kind // template, stock, filter, color, effect or transition
     required property string itemId
     property real aspect: 16 / 9
     property bool playing: false

@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cutpro/core/model/color_preset.h>
 #include <cutpro/core/serialization/template_serializer.h>
 
 #include <QImage>
@@ -37,6 +38,8 @@ public:
 
     // Templates that are not part of the built-in catalog
     void setTemplates(std::vector<core::TemplatePackage> packages);
+    // The user's own color presets, with the ids that the cards use
+    void setColorPresets(std::vector<core::ColorPreset> presets);
     void request(PreviewResponse* response);
     void shutdown();
 
@@ -51,6 +54,7 @@ private:
     std::condition_variable_any wake_;
     std::deque<PreviewResponse*> waiting_; // Each stays alive until it reports that it is finished
     std::vector<core::TemplatePackage> templates_;
+    std::vector<core::ColorPreset> colorPresets_;
     bool stopped_ = false;
     std::jthread thread_;
 };

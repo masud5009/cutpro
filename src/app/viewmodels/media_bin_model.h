@@ -2,6 +2,7 @@
 
 #include "controllers/project_controller.h"
 
+#include <cutpro/core/jobs/preview_load.h>
 #include <cutpro/media/cache/thumbnail_cache.h>
 #include <cutpro/media/proxy/proxy_disk_cache.h>
 #include <cutpro/media/proxy/proxy_generator.h>
@@ -10,6 +11,7 @@
 #include <QHash>
 #include <QList>
 #include <QString>
+#include <QThreadPool>
 #include <QUrl>
 #include <QVariantList>
 
@@ -32,13 +34,14 @@ namespace cutpro::app {
 // - Runs `MediaProber`, `ThumbnailCache` extraction, and `WaveformPeakBuilder` `.pkf` generation
 //   strictly on background worker threads.
 // - Manages `ProxyDiskCache` and `ProxyGenerator` (with live progress, manual generate/cancel,
-//   optional auto-proxy for >540p clips, and automatic playback-active pause throttling).
+//   small copies of heavy clips without being asked, and a pause while something plays).
 class MediaBinModel : public QAbstractListModel {
     Q_OBJECT
 
     Q_PROPERTY(int count READ rowCount NOTIFY countChanged)
     Q_PROPERTY(bool busyImporting READ busyImporting NOTIFY busyImportingChanged)
-    Q_PROPERTY(bool autoGenerateProxies READ autoGenerateProxies WRITE setAutoGenerateProxies NOTIFY autoGenerateProxiesChanged)
+    // When small copies are made without being asked: 0 = never, 1 = heavy clips, 2 = all clips
+    Q_PROPERTY(int proxyMode READ proxyMode WRITE setProxyMode NOTIFY proxyModeChanged)
     Q_PROPERTY(QString selectedAssetId READ selectedAssetId WRITE setSelectedAssetId NOTIFY selectedAssetChanged)
 
 public:
@@ -78,8 +81,8 @@ public:
     [[nodiscard]] QHash<int, QByteArray> roleNames() const override;
 
     [[nodiscard]] bool busyImporting() const noexcept { return pendingImports_ > 0; }
-    [[nodiscard]] bool autoGenerateProxies() const noexcept { return autoGenerateProxies_; }
-    void setAutoGenerateProxies(bool enabled);
+    [[nodiscard]] int proxyMode() const noexcept { return static_cast<int>(proxyMode_); }
+    void setProxyMode(int mode);
 
     [[nodiscard]] QString selectedAssetId() const { return selectedAssetId_; }
     void setSelectedAssetId(const QString& assetId);
@@ -107,7 +110,7 @@ public Q_SLOTS:
 Q_SIGNALS:
     void countChanged();
     void busyImportingChanged();
-    void autoGenerateProxiesChanged();
+    void proxyModeChanged();
     void selectedAssetChanged();
     void assetImported(const QString& assetId, const QString& assetName);
     void importFailed(const QString& filePath, const QString& errorMessage);
@@ -130,6 +133,8 @@ private:
     void enqueueImports(std::vector<ImportRequest> requests);
     void importWorkerLoop(std::stop_token stopToken);
     void onBackgroundImportFinished(CompletedImportJob completed);
+    // For the clips that want a copy and have none. Copies that are gone or out of date are made again.
+    void makeWantedProxies();
     static QString formatDurationShort(const core::RationalTime& dur);
 
     ProjectController& projectController_;
@@ -142,7 +147,8 @@ private:
     std::vector<core::AssetId> orderedAssetIds_;
     std::unordered_map<core::AssetId, UiAssetExtras> extrasById_;
 
-    bool autoGenerateProxies_ = false;
+    core::ProxyMode proxyMode_ = core::ProxyMode::HeavyOnly;
+    QThreadPool fileChecks_;
     int pendingImports_ = 0;
     QString selectedAssetId_;
 

@@ -14,36 +14,40 @@ std::string DecoderPool::makeKey(const std::filesystem::path& filePath, HwAccelM
            std::to_string(static_cast<int>(mode));
 }
 
+std::unique_ptr<VideoDecoder> DecoderPool::checkOut(const std::string& key, int shrink) {
+    std::scoped_lock lock(mutex_);
+    std::unique_ptr<VideoDecoder> found;
+    for (auto it = idleList_.begin(); it != idleList_.end();) {
+        if (it->key != key) {
+            ++it;
+        } else if (it->shrink != shrink) {
+            it = idleList_.erase(it);
+            ++evictions_;
+        } else {
+            found = std::move(it->decoder);
+            idleList_.erase(it);
+            ++reuseHits_;
+            break;
+        }
+    }
+    if (!found) {
+        // Evict LRU idle decoders if opening one more would exceed maxOpenDecoders_
+        while (!idleList_.empty() && (idleList_.size() + activeLeases_ + 1) > maxOpenDecoders_) {
+            idleList_.pop_back();
+            ++evictions_;
+        }
+    }
+    ++activeLeases_;
+    return found;
+}
+
 core::Result<std::shared_ptr<const VideoFrame>> DecoderPool::decodeFrame(
     const std::filesystem::path& filePath,
     const core::RationalTime& targetPts,
     const VideoDecoderOptions& options,
     std::stop_token stopToken) {
     const std::string key = makeKey(filePath, options.hwMode);
-    std::unique_ptr<VideoDecoder> checkedOut;
-
-    {
-        std::scoped_lock lock(mutex_);
-        for (auto it = idleList_.begin(); it != idleList_.end(); ++it) {
-            if (it->key == key) {
-                checkedOut = std::move(it->decoder);
-                idleList_.erase(it);
-                ++activeLeases_;
-                ++reuseHits_;
-                break;
-            }
-        }
-
-        if (!checkedOut) {
-            // Evict LRU idle decoders if opening one more would exceed maxOpenDecoders_
-            while (!idleList_.empty() &&
-                   (idleList_.size() + activeLeases_ + 1) > maxOpenDecoders_) {
-                idleList_.pop_back();
-                ++evictions_;
-            }
-            ++activeLeases_;
-        }
-    }
+    std::unique_ptr<VideoDecoder> checkedOut = checkOut(key, options.shrink);
 
     // RAII guard ensures activeLeases_ and checkedOut decoder return cleanly even on errors
     auto returnGuard = [&](VideoDecoder* dec) {
@@ -57,7 +61,7 @@ core::Result<std::shared_ptr<const VideoFrame>> DecoderPool::decodeFrame(
                 ++evictions_;
             }
             if ((idleList_.size() + activeLeases_) < maxOpenDecoders_) {
-                idleList_.push_front(IdleEntry{key, std::move(owned)});
+                idleList_.push_front(IdleEntry{key, options.shrink, std::move(owned)});
             } else {
                 ++evictions_;
             }
@@ -86,29 +90,7 @@ core::Result<std::vector<std::shared_ptr<const VideoFrame>>> DecoderPool::decode
     const VideoDecoderOptions& options,
     std::stop_token stopToken) {
     const std::string key = makeKey(filePath, options.hwMode);
-    std::unique_ptr<VideoDecoder> checkedOut;
-
-    {
-        std::scoped_lock lock(mutex_);
-        for (auto it = idleList_.begin(); it != idleList_.end(); ++it) {
-            if (it->key == key) {
-                checkedOut = std::move(it->decoder);
-                idleList_.erase(it);
-                ++activeLeases_;
-                ++reuseHits_;
-                break;
-            }
-        }
-
-        if (!checkedOut) {
-            while (!idleList_.empty() &&
-                   (idleList_.size() + activeLeases_ + 1) > maxOpenDecoders_) {
-                idleList_.pop_back();
-                ++evictions_;
-            }
-            ++activeLeases_;
-        }
-    }
+    std::unique_ptr<VideoDecoder> checkedOut = checkOut(key, options.shrink);
 
     auto returnGuard = [&](VideoDecoder* dec) {
         std::scoped_lock lock(mutex_);
@@ -121,7 +103,7 @@ core::Result<std::vector<std::shared_ptr<const VideoFrame>>> DecoderPool::decode
                 ++evictions_;
             }
             if ((idleList_.size() + activeLeases_) < maxOpenDecoders_) {
-                idleList_.push_front(IdleEntry{key, std::move(owned)});
+                idleList_.push_front(IdleEntry{key, options.shrink, std::move(owned)});
             } else {
                 ++evictions_;
             }
@@ -225,6 +207,15 @@ std::uint64_t DecoderPool::evictionCount() const {
 std::uint64_t DecoderPool::reuseHitCount() const {
     std::scoped_lock lock(mutex_);
     return reuseHits_;
+}
+
+void DecoderPool::closeUnusedFor(std::chrono::milliseconds time) {
+    const auto limit = std::chrono::steady_clock::now() - time;
+    std::scoped_lock lock(mutex_);
+    while (!idleList_.empty() && idleList_.back().usedAt <= limit) { // The newest are in front
+        idleList_.pop_back();
+        ++evictions_;
+    }
 }
 
 void DecoderPool::clear() {

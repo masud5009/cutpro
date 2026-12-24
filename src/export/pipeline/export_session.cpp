@@ -3,6 +3,7 @@
 #include <cutpro/ai/segmentation/alpha_matte_cache.h>
 #include <cutpro/audio/mixer/multi_track_mixer.h>
 #include <cutpro/core/model/clip.h>
+#include <cutpro/core/timeline/preview_detail.h>
 #include <cutpro/export/encoders/hw_sw_encoder_selector.h>
 #include <cutpro/export/presets/export_options.h>
 #include <cutpro/media/cache/frame_cache.h>
@@ -20,6 +21,7 @@
 #include <chrono>
 #include <cstring>
 #include <system_error>
+#include <unordered_map>
 #include <vector>
 
 extern "C" {
@@ -292,10 +294,14 @@ core::Result<ExportResult> ExportSession::runOnce(const core::SequenceSnapshot& 
             return core::Err(rhiRes.error().code, rhiRes.error().message);
         }
         rhiCtx = std::move(rhiRes.value());
-        texPool = std::make_unique<render::TexturePool>(rhiCtx->rhi(), 128ULL * 1024ULL * 1024ULL);
+        constexpr std::size_t kTextureBytes = 128ULL * 1024ULL * 1024ULL;
+        const std::size_t cacheBytes = (settings.forPreview ? 64ULL : 128ULL) * 1024ULL * 1024ULL;
+        // Several 4K layers with noise reduction need more at once than is worth keeping
+        texPool = std::make_unique<render::TexturePool>(rhiCtx->rhi(), 768ULL * 1024ULL * 1024ULL);
+        texPool->setKeepBytes(kTextureBytes);
         compositor = std::make_unique<render::Compositor>(*rhiCtx, *texPool);
         decoderPool = std::make_unique<media::DecoderPool>(8);
-        exportFrameCache = std::make_unique<media::FrameCache>(128ULL * 1024ULL * 1024ULL);
+        exportFrameCache = std::make_unique<media::FrameCache>(cacheBytes);
         exportMatteCache = std::make_unique<ai::AlphaMatteCache>(
             std::filesystem::path{}, 32ULL * 1024ULL * 1024ULL, 0ULL);
     }
@@ -498,19 +504,26 @@ core::Result<ExportResult> ExportSession::runOnce(const core::SequenceSnapshot& 
 
     // Main export encoding loop
     if (doVideo) {
+        const auto shrinks = settings.forPreview ? core::previewShrinks(snapshot) : std::unordered_map<core::AssetId, int>{};
         auto lookupFullResVideoFrame =
             [&](const core::MediaAsset& asset,
                 const core::RationalTime& sourcePts,
                 bool reversePlaybackHint) -> std::shared_ptr<const media::VideoFrame> {
-            const std::filesystem::path fullResPath = resolveOriginalMediaPath(asset);
+            const auto small = settings.forPreview && settings.previewFromProxies
+                                   ? mediaResolver.resolve(asset, media::ResolveMode::Preview, /*proxiesEnabled=*/true)
+                                   : media::ResolvedMediaSource{};
+            const std::filesystem::path path = small.isProxy ? small.path : resolveOriginalMediaPath(asset);
             media::VideoDecoderOptions decOpts;
             decOpts.hwMode = media::HwAccelMode::Auto;
             decOpts.allowSoftwareFallback = true;
+            if (const auto it = shrinks.find(asset.id); it != shrinks.end() && !small.isProxy) {
+                decOpts.shrink = it->second;
+            }
 
             auto decoded = decoderPool->decodeCachedFrame(*exportFrameCache,
                                                           asset.id,
-                                                          fullResPath,
-                                                          "original",
+                                                          path,
+                                                          small.isProxy ? "proxy" : "original",
                                                           sourcePts,
                                                           reversePlaybackHint,
                                                           decOpts,

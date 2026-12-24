@@ -212,6 +212,14 @@ LibraryPreviewRenderer::Frame LibraryPreviewRenderer::filter(std::string_view id
     return impl_->composeTrack({asset}, std::move(track), 0, width, height);
 }
 
+LibraryPreviewRenderer::Frame LibraryPreviewRenderer::colorGrade(const core::ColorGrade& grade, std::uint32_t width, std::uint32_t height) {
+    const core::MediaAsset asset = sampleAsset(kSampleA, width, height);
+    core::Track track;
+    track.clips.push_back(sampleClip("a", asset, 0, kEffectFrames));
+    track.clips.front().colorGrade = grade;
+    return impl_->composeTrack({asset}, std::move(track), 0, width, height);
+}
+
 LibraryPreviewRenderer::Frame LibraryPreviewRenderer::effect(std::string_view id, std::uint32_t width, std::uint32_t height, double position) {
     const core::MediaAsset asset = sampleAsset(kSampleB, width, height);
     core::Track track;

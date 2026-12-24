@@ -31,6 +31,10 @@ layout(binding = 1) uniform sampler2D uTexRgba;
 layout(binding = 2) uniform sampler2D uTexUnusedUV;
 layout(binding = 3) uniform sampler2D uTexMask;
 
+vec2 mirrored(vec2 uv) {
+    return clamp(1.0 - abs(1.0 - mod(abs(uv), 2.0)), 0.0, 1.0);
+}
+
 void main() {
     float minU = clamp(ubo.cropRect.x, 0.0, 1.0);
     float minV = clamp(ubo.cropRect.y, 0.0, 1.0);
@@ -43,7 +47,10 @@ void main() {
         return;
     }
 
-    vec2 uv = clamp(vSampleUV, 0.0, 1.0);
+    // Mirrored borders of a stabilized clip, as in nv12_layer.frag
+    vec2 uv = (ubo.extraParams1.z > 1.0005)
+                  ? mirrored(vec2(0.5) + (vSampleUV - vec2(0.5)) * ubo.extraParams1.z)
+                  : clamp(vSampleUV, 0.0, 1.0);
     vec4 premul = texture(uTexRgba, uv);
 
     float op = clamp(ubo.opacityAndOrient.x, 0.0, 1.0);

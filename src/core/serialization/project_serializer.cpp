@@ -2501,6 +2501,144 @@ constexpr std::pair<CaptionLanguages, std::string_view> kCaptionLanguagesNames[]
     return fx;
 }
 
+constexpr std::pair<ReframeTarget, std::string_view> kReframeTargetNames[] = {
+    {ReframeTarget::Subject, "subject"},
+    {ReframeTarget::Face, "face"},
+    {ReframeTarget::Object, "object"},
+};
+
+// Measured samples can be many, so they are kept as plain numbers with one common time rate
+[[nodiscard]] Json toJson(const ReframeSettings& r) {
+    Json out{{"enabled", r.enabled},
+             {"smoothness", r.smoothness},
+             {"zoom", r.zoom},
+             {"keepSize", r.keepSize},
+             {"referenceSize", r.referenceSize},
+             {"fileSize", r.sourceFileSizeSnapshot},
+             {"fileTime", r.sourceLastWriteTicksSnapshot}};
+    for (const auto& [value, name] : kReframeTargetNames) {
+        if (value == r.target) out["target"] = name;
+    }
+    if (!r.samples.empty()) {
+        const Rational rate = r.samples.front().sourcePts.rate();
+        Json list = Json::array();
+        for (const ReframeSample& s : r.samples) {
+            list.push_back(Json::array({s.sourcePts.rescaledTo(rate).value(), s.center.x, s.center.y, s.size,
+                                        s.confidence, s.cut ? 1 : 0}));
+        }
+        out["rate"] = toJson(rate);
+        out["samples"] = std::move(list);
+    }
+    return out;
+}
+
+[[nodiscard]] Json toJson(const VideoCleanupSettings& c) {
+    Json out{{"noiseReduction", c.noiseReduction},
+             {"deflicker", c.deflicker},
+             {"deflickerStrength", c.deflickerStrength},
+             {"fileSize", c.sourceFileSizeSnapshot},
+             {"fileTime", c.sourceLastWriteTicksSnapshot}};
+    if (c.flicker != nullptr && !c.flicker->samples.empty()) {
+        const Rational rate = c.flicker->samples.front().sourcePts.rate();
+        Json list = Json::array();
+        for (const FlickerCurve::Sample& s : c.flicker->samples) {
+            Json row = Json::array({s.sourcePts.rescaledTo(rate).value(), s.cut ? 1 : 0});
+            for (const std::int16_t v : s.level) {
+                row.push_back(v);
+            }
+            list.push_back(std::move(row));
+        }
+        out["rate"] = toJson(rate);
+        out["flicker"] = std::move(list);
+    }
+    return out;
+}
+
+void readFileSignature(const Json& j, std::uint64_t& size, std::int64_t& time) {
+    if (const auto it = j.find("fileSize"); it != j.end() && it->is_number_integer()) {
+        size = it->get<std::uint64_t>();
+    }
+    if (const auto it = j.find("fileTime"); it != j.end() && it->is_number_integer()) {
+        time = it->get<std::int64_t>();
+    }
+}
+
+// Calls `add(time, row)` for each row of `count` numbers in `j[key]`.
+template <typename Add>
+[[nodiscard]] Result<void> readSampleRows(const Json& j, const char* key, std::size_t count, Add add) {
+    const auto it = j.find(key);
+    if (it == j.end() || it->is_null()) {
+        return Result<void>::ok();
+    }
+    const auto rateField = requireField(j, "rate", key);
+    if (!rateField) return Err(rateField.error().code, rateField.error().message);
+    const auto rate = rationalFromJson(**rateField);
+    if (!rate) return Err(rate.error().code, rate.error().message);
+    if (!it->is_array()) {
+        return Err(ErrorCode::ParseError, std::string(key) + " must be an array");
+    }
+    for (const Json& row : *it) {
+        if (!row.is_array() || row.size() != count || !row[0].is_number_integer() ||
+            !std::all_of(row.begin(), row.end(), [](const Json& v) { return v.is_number(); })) {
+            return Err(ErrorCode::ParseError, std::string(key) + " has a broken row");
+        }
+        add(RationalTime{row[0].get<std::int64_t>(), rate.value()}, row);
+    }
+    return Result<void>::ok();
+}
+
+[[nodiscard]] Result<void> readReframe(const Json& clip, ReframeSettings& out) {
+    const auto read = OptionalFieldReader(clip, "reframe", "Clip.")
+                          .boolean("enabled", out.enabled)
+                          .name("target", kReframeTargetNames, out.target)
+                          .number("smoothness", 0.0f, 1.0f, out.smoothness)
+                          .number("zoom", 1.0f, ReframeSettings::kMaxZoom, out.zoom)
+                          .boolean("keepSize", out.keepSize)
+                          .number("referenceSize", 0.0f, 1.0f, out.referenceSize)
+                          .result();
+    const auto it = clip.find("reframe");
+    if (!read || it == clip.end() || it->is_null()) {
+        return read;
+    }
+    readFileSignature(*it, out.sourceFileSizeSnapshot, out.sourceLastWriteTicksSnapshot);
+    const auto rows = readSampleRows(*it, "samples", 6, [&](const RationalTime& time, const Json& row) {
+        const auto unit = [&row](std::size_t i) { return std::clamp(row[i].get<float>(), 0.0f, 1.0f); };
+        out.samples.push_back(ReframeSample{time, Vec2{unit(1), unit(2)}, unit(3), unit(4), row[5].get<float>() != 0.0f});
+    });
+    std::stable_sort(out.samples.begin(), out.samples.end(),
+                     [](const ReframeSample& a, const ReframeSample& b) { return a.sourcePts < b.sourcePts; });
+    return rows;
+}
+
+[[nodiscard]] Result<void> readCleanup(const Json& clip, VideoCleanupSettings& out) {
+    const auto read = OptionalFieldReader(clip, "cleanup", "Clip.")
+                          .number("noiseReduction", 0.0f, 1.0f, out.noiseReduction)
+                          .boolean("deflicker", out.deflicker)
+                          .number("deflickerStrength", 0.0f, 1.0f, out.deflickerStrength)
+                          .result();
+    const auto it = clip.find("cleanup");
+    if (!read || it == clip.end() || it->is_null()) {
+        return read;
+    }
+    readFileSignature(*it, out.sourceFileSizeSnapshot, out.sourceLastWriteTicksSnapshot);
+    auto curve = std::make_shared<FlickerCurve>();
+    const auto rows = readSampleRows(*it, "flicker", 2 + FlickerCurve::kBands, [&](const RationalTime& time, const Json& row) {
+        FlickerCurve::Sample s;
+        s.sourcePts = time;
+        s.cut = row[1].get<float>() != 0.0f;
+        for (std::size_t b = 0; b < s.level.size(); ++b) {
+            s.level[b] = static_cast<std::int16_t>(std::clamp(row[2 + b].get<double>(), -32767.0, 32767.0));
+        }
+        curve->samples.push_back(s);
+    });
+    std::stable_sort(curve->samples.begin(), curve->samples.end(),
+                     [](const FlickerCurve::Sample& a, const FlickerCurve::Sample& b) { return a.sourcePts < b.sourcePts; });
+    if (!curve->samples.empty()) {
+        out.flicker = std::move(curve);
+    }
+    return rows;
+}
+
 [[nodiscard]] Json toJson(const Clip& clip) {
     Json masks = Json::array();
     for (const Mask& m : clip.masks) {
@@ -2574,6 +2712,17 @@ constexpr std::pair<CaptionLanguages, std::string_view> kCaptionLanguagesNames[]
          }()},
     };
     writeClipVoiceSettings(clip.audioSettings, out["audioSettings"]);
+    if (clip.reframe != ReframeSettings{}) {
+        out["reframe"] = toJson(clip.reframe);
+    }
+    if (clip.cleanup != VideoCleanupSettings{}) {
+        out["cleanup"] = toJson(clip.cleanup);
+    }
+    if (clip.follow.has_value()) {
+        out["follow"] = Json{{"videoClip", clip.follow->videoClipId.value()},
+                             {"size", clip.follow->size},
+                             {"rotation", clip.follow->rotation}};
+    }
     if (clip.multicam.has_value()) {
         out["multicam"] = Json{{"group", clip.multicam->groupId.value()}, {"angle", clip.multicam->angle}};
     }
@@ -2932,6 +3081,21 @@ constexpr std::pair<CaptionLanguages, std::string_view> kCaptionLanguagesNames[]
             }
         }
         clip.animation = std::move(anim);
+    }
+    if (const auto read = readReframe(j, clip.reframe); !read) return Err(read.error().code, read.error().message);
+    if (const auto read = readCleanup(j, clip.cleanup); !read) return Err(read.error().code, read.error().message);
+    if (const auto it = j.find("follow"); it != j.end() && !it->is_null()) {
+        const auto video = requireString(*it, "videoClip", "Clip.follow");
+        if (!video) return Err(video.error().code, video.error().message);
+        ObjectFollow follow{ClipId(video.value())};
+        if (const auto read = OptionalFieldReader(j, "follow", "Clip.")
+                                  .boolean("size", follow.size)
+                                  .boolean("rotation", follow.rotation)
+                                  .result();
+            !read) {
+            return Err(read.error().code, read.error().message);
+        }
+        clip.follow = std::move(follow);
     }
     if (const auto it = j.find("multicam"); it != j.end() && !it->is_null()) {
         const auto group = requireString(*it, "group", "Clip.multicam");
@@ -4095,6 +4259,22 @@ Result<std::string> serializeClipToJson(const Clip& clip, int indent) {
         return toJson(clip).dump(indent);
     } catch (const Json::exception& ex) {
         return Err(ErrorCode::ParseError, std::string("JSON serialization error: ") + ex.what());
+    }
+}
+
+Result<std::string> serializeColorGradeToJson(const ColorGrade& grade, int indent) {
+    try {
+        return toJson(grade).dump(indent);
+    } catch (const Json::exception& ex) {
+        return Err(ErrorCode::ParseError, std::string("JSON serialization error: ") + ex.what());
+    }
+}
+
+Result<ColorGrade> deserializeColorGradeFromJson(std::string_view jsonText) {
+    try {
+        return colorGradeFromJson(Json::parse(jsonText.begin(), jsonText.end()));
+    } catch (const Json::exception& ex) {
+        return Err(ErrorCode::ParseError, std::string("Malformed color grade JSON: ") + ex.what());
     }
 }
 

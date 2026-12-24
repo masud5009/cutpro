@@ -94,6 +94,9 @@ public:
                                                       QRhiTexture::Flags flags = {});
 
     void setMaxBytes(std::size_t maxBytes);
+    // Keeps fewer textures for later than `maxBytes`, which still holds for what one picture needs
+    // while it is drawn. So little memory makes drawing slower, but never fails it.
+    void setKeepBytes(std::size_t keepBytes);
     void clearIdle();
 
     [[nodiscard]] std::size_t maxBytes() const;

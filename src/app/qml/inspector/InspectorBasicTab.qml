@@ -235,6 +235,8 @@ ColumnLayout {
         }
     }
 
+    InspectorReframeCard { workspace: tab.workspace }
+
     // Edge Crop (collapsed by default unless active to keep Basic clean)
     StudioSectionCard {
         title: "Crop"

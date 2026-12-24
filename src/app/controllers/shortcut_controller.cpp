@@ -42,6 +42,9 @@ std::vector<ShortcutController::Action> ShortcutController::makeCatalog() {
     add(group, "play.start", "Go to the start", {"Home"});
     add(group, "play.end", "Go to the end", {"End"});
 
+    add(group, "render.slowParts", "Render the slow parts", {"Shift+Return"});
+    add(group, "render.selection", "Render the selected clips", {});
+
     group = "Editing";
     add(group, "edit.split", "Split at the playhead", {"S", "Ctrl+B"});
     add(group, "edit.copy", "Copy clips", {"Ctrl+C"});

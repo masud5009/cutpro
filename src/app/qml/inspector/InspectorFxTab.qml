@@ -547,6 +547,8 @@ ColumnLayout {
         }
     }
 
+    InspectorCleanupCard { workspace: tab.workspace }
+
     // 4. Video Stabilization & Scene Cut Detection
     StudioSectionCard {
         visible: tab.vfx.canStabilizeClip || tab.vfx.isStabilizing ||

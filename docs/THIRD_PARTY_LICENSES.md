@@ -75,7 +75,7 @@ Music that a user imports stays the user's responsibility; the project stores an
 ## 2f. Picture Editing and Generation
 
 - Enhancing, denoising, upscaling, object and text removal, retouching, cutouts, collages and design templates are **first-party C++ code without model files**. Stock pictures are described in 2g.
-- **Faces** are found with `Windows.Media.FaceAnalysis` and **text** with `Windows.Media.Ocr`. Both are part of the user's Windows and run on the computer itself.
+- **Faces** are found with `Windows.Media.FaceAnalysis` and **text** with `Windows.Media.Ocr`. Both are part of the user's Windows and run on the computer itself. Auto reframe and the face camera for video use the same face finder; object following, camera paths, flicker removal and video noise reduction are first-party code without a model.
 - Optional ONNX models are placed by the user. CutPro **ships and downloads none**. Licenses as stated on the model pages (December 2026); verify again before bundling or recommending one:
 
 | Model | Folder | Used for | Stated license |
@@ -97,6 +97,7 @@ CutPro ships **no third-party footage, photos, stickers or templates**, and down
 - **Stickers** (`assets/stickers`, `src/render/passes/sticker_cache.cpp`) are first-party SVG and QPainter drawings. They contain no brand logos.
 - **Video templates** (`src/core/model/video_template_catalog.cpp`) are first-party layouts that use the built-in titles, stickers, filters, transitions and music. Media that a user puts into a template keeps its own licence.
 - **Filters, effects and transitions** are first-party GLSL. No third-party LUT files are included.
+- **Color presets** (`src/core/model/color_preset.cpp`) are first-party settings of the Color tab. A LUT that a user saves or imports with a preset keeps its own licence.
 
 ---
 

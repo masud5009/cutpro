@@ -231,6 +231,7 @@ struct Compositor::Impl {
     QShader chromaKeyFragShader;
     QShader motionBlurFragShader;
     QShader opticalFlowBlendFragShader;
+    QShader videoCleanupFragShader;
     QShader videoFxStylizeFragShader;
     QShader videoFxOverlaysFragShader;
 
@@ -255,6 +256,7 @@ struct Compositor::Impl {
     std::unique_ptr<QRhiGraphicsPipeline> offscreenChromaKeyPipeline;
     std::unique_ptr<QRhiGraphicsPipeline> offscreenMotionBlurPipeline;
     std::unique_ptr<QRhiGraphicsPipeline> offscreenOpticalFlowPipeline;
+    std::unique_ptr<QRhiGraphicsPipeline> offscreenVideoCleanupPipeline;
     std::unique_ptr<QRhiGraphicsPipeline> offscreenVideoFxStylizePipeline;
     std::unique_ptr<QRhiGraphicsPipeline> offscreenVideoFxOverlaysPipeline;
 
@@ -312,6 +314,7 @@ struct Compositor::Impl {
         offscreenVideoFxOverlaysPipeline.reset();
         offscreenVideoFxStylizePipeline.reset();
         offscreenOpticalFlowPipeline.reset();
+        offscreenVideoCleanupPipeline.reset();
         offscreenMotionBlurPipeline.reset();
         offscreenChromaKeyPipeline.reset();
         offscreenBlurBackdropPipeline.reset();
@@ -416,6 +419,10 @@ struct Compositor::Impl {
             if (!optFlowFsRes) {
                 return core::Err(optFlowFsRes.error().code, optFlowFsRes.error().message);
             }
+            auto cleanupFsRes = loadEmbeddedShader(":/cutpro/shaders/video_cleanup.frag.qsb");
+            if (!cleanupFsRes) {
+                return core::Err(cleanupFsRes.error().code, cleanupFsRes.error().message);
+            }
             auto vfxStylizeFsRes =
                 loadEmbeddedShader(":/cutpro/shaders/video_fx_stylize.frag.qsb");
             if (!vfxStylizeFsRes) {
@@ -439,6 +446,7 @@ struct Compositor::Impl {
             chromaKeyFragShader = std::move(chromaKeyFsRes.value());
             motionBlurFragShader = std::move(motionBlurFsRes.value());
             opticalFlowBlendFragShader = std::move(optFlowFsRes.value());
+            videoCleanupFragShader = std::move(cleanupFsRes.value());
             videoFxStylizeFragShader = std::move(vfxStylizeFsRes.value());
             videoFxOverlaysFragShader = std::move(vfxOverlaysFsRes.value());
 
@@ -547,6 +555,8 @@ struct Compositor::Impl {
                 buildLayerPipeline(rhi, motionBlurFragShader, offscreenPassDesc.get(), false);
             offscreenOpticalFlowPipeline =
                 buildLayerPipeline(rhi, opticalFlowBlendFragShader, offscreenPassDesc.get(), false);
+            offscreenVideoCleanupPipeline =
+                buildLayerPipeline(rhi, videoCleanupFragShader, offscreenPassDesc.get(), false);
             offscreenVideoFxStylizePipeline =
                 buildLayerPipeline(rhi, videoFxStylizeFragShader, offscreenPassDesc.get(), false);
             offscreenVideoFxOverlaysPipeline =
@@ -558,6 +568,7 @@ struct Compositor::Impl {
                 !offscreenColorGradePipeline || !offscreenBlendPipeline ||
                 !offscreenBlurBackdropPipeline || !offscreenChromaKeyPipeline ||
                 !offscreenMotionBlurPipeline || !offscreenOpticalFlowPipeline ||
+                !offscreenVideoCleanupPipeline ||
                 !offscreenVideoFxStylizePipeline || !offscreenVideoFxOverlaysPipeline) {
                 return core::Err(core::ErrorCode::InvalidState,
                                  "Failed to create offscreen compositor graphics pipelines");
@@ -775,6 +786,9 @@ struct Compositor::Impl {
         uboData.opacityAndOrient[1] = static_cast<float>(rotQuad);
         uboData.opacityAndOrient[2] = flipSampleY ? 1.0f : 0.0f;
         uboData.opacityAndOrient[3] = hasUserMask ? 1.0f : 0.0f;
+        if (layer.edgeMirrorPadding && layer.mirrorZoomRatio > 1.0005f) {
+            uboData.extraParams1[2] = layer.mirrorZoomRatio;
+        }
 
         auto slotRes = acquireLayerSlot(ioSlotIdx++, srcTex, dummyTexUV.get(), maskTex);
         if (!slotRes) {
@@ -783,6 +797,177 @@ struct Compositor::Impl {
         batch->updateDynamicBuffer(
             slotRes.value()->ubo.get(), 0, sizeof(LayerUniformBlock), &uboData);
         return PreparedDraw{targetRgbaPipe, slotRes.value()->srb.get()};
+    }
+
+    // A pass that fills a new `width` x `height` texture with what `draw` prepares.
+    template <typename Prepare>
+    [[nodiscard]] core::Result<QRhiTexture*> recordTexturePass(std::uint32_t width,
+                                                               std::uint32_t height,
+                                                               std::vector<RecordedSubPass>& outSubPasses,
+                                                               std::vector<PooledTexture>& outTransientTextures,
+                                                               Prepare prepare) {
+        core::Result<std::optional<PreparedDraw>> draw = prepare();
+        if (!draw) return core::Err(draw.error().code, draw.error().message);
+        if (!draw->has_value()) {
+            return core::Err(core::ErrorCode::InvalidState, "Nothing to draw for a source frame");
+        }
+        auto tex = pool.acquire(width, height, QRhiTexture::RGBA8, QRhiTexture::RenderTarget);
+        if (!tex) return core::Err(tex.error().code, tex.error().message);
+        auto rt = createTransientSubRt(tex->get());
+        if (!rt) return core::Err(rt.error().code, rt.error().message);
+        RecordedSubPass pass;
+        pass.rt = rt.value();
+        pass.clearColor = QColor(0, 0, 0, 0);
+        pass.viewW = static_cast<float>(width);
+        pass.viewH = static_cast<float>(height);
+        pass.draws.push_back(**draw);
+        outSubPasses.push_back(std::move(pass));
+        QRhiTexture* out = tex->get();
+        outTransientTextures.push_back(std::move(tex.value()));
+        return out;
+    }
+
+    // Cleans up a video frame (`video_cleanup.frag`) and/or blends it with the next one
+    // (`optical_flow_blend.frag`) before it is placed on the canvas.
+    [[nodiscard]] core::Result<std::optional<PreparedDraw>> prepareSourceSpaceDraw(
+        const LayerRenderItem& layer,
+        bool blendsFrames,
+        std::uint32_t targetW,
+        std::uint32_t targetH,
+        float opacity,
+        QRhiGraphicsPipeline* targetRgbaPipe,
+        QRhiResourceUpdateBatch* batch,
+        std::size_t& ioSlotIdx,
+        std::vector<RecordedSubPass>& outSubPasses,
+        std::vector<PooledTexture>& outTransientTextures,
+        int nestingDepth) {
+        QRhi* rhi = rhiCtx.rhi();
+        const media::VideoFrame& vf = *layer.videoFrame;
+        std::uint32_t srcW = vf.width;
+        std::uint32_t srcH = vf.height;
+        if (layer.cleanup.has_value()) {
+            // No finer than it will be seen. In steps, so a slow zoom does not need new textures.
+            const int quad = normalizeRotationQuadrant(layer.sourceRotationDegrees);
+            const auto w = static_cast<float>(quad % 2 == 1 ? srcH : srcW);
+            const auto h = static_cast<float>(quad % 2 == 1 ? srcW : srcH);
+            const auto tw = static_cast<float>(targetW);
+            const auto th = static_cast<float>(targetH);
+            const auto [baseW, baseH] = computeBaseQuadSize(layer.fitMode, w, h, tw, th, tw, th);
+            const float shown = std::max(baseW * std::abs(layer.transform.scale.x) / w,
+                                         baseH * std::abs(layer.transform.scale.y) / h);
+            for (const float step : {0.25f, 0.375f, 0.5f, 0.75f}) {
+                if (shown <= step * 1.02f) {
+                    srcW = std::max<std::uint32_t>(2U, static_cast<std::uint32_t>(static_cast<float>(srcW) * step) & ~1U);
+                    srcH = std::max<std::uint32_t>(2U, static_cast<std::uint32_t>(static_cast<float>(srcH) * step) & ~1U);
+                    break;
+                }
+            }
+        }
+
+        const auto sourceFrame = [&](const std::shared_ptr<const media::VideoFrame>& frame,
+                                     bool withMatte) -> core::Result<QRhiTexture*> {
+            LayerRenderItem plain;
+            plain.videoFrame = frame;
+            plain.fitMode = SpatialFitMode::Stretch;
+            if (withMatte) {
+                plain.alphaMatte = layer.alphaMatte;
+                plain.matteParams = layer.matteParams;
+            }
+            return recordTexturePass(srcW, srcH, outSubPasses, outTransientTextures, [&] {
+                return prepareLeafLayerDraw(plain, srcW, srcH, offscreenYuvPipeline.get(), offscreenRgbaPipeline.get(),
+                                            batch, ioSlotIdx, outSubPasses, outTransientTextures, nestingDepth);
+            });
+        };
+        const auto fullPass = [&](QRhiGraphicsPipeline* pipeline, QRhiTexture* a, QRhiTexture* b, QRhiTexture* c,
+                                  const auto& fill) -> core::Result<QRhiTexture*> {
+            return recordTexturePass(srcW, srcH, outSubPasses, outTransientTextures,
+                                     [&]() -> core::Result<std::optional<PreparedDraw>> {
+                LayerUniformBlock ubo{};
+                initIdentityFullScreenUbo(ubo, rhi->clipSpaceCorrMatrix(), static_cast<float>(srcW),
+                                          static_cast<float>(srcH), 1.0f, rhi->isYUpInFramebuffer());
+                ubo.colorParams[2] = 1.0f / static_cast<float>(srcW);
+                ubo.colorParams[3] = 1.0f / static_cast<float>(srcH);
+                fill(ubo);
+                auto slot = acquireLayerSlot(ioSlotIdx++, a, b, c);
+                if (!slot) return core::Err(slot.error().code, slot.error().message);
+                batch->updateDynamicBuffer(slot.value()->ubo.get(), 0, sizeof(LayerUniformBlock), &ubo);
+                return std::optional<PreparedDraw>{PreparedDraw{pipeline, slot.value()->srb.get()}};
+            });
+        };
+        const auto cleaned = [&](QRhiTexture* frame, const core::FlickerGains& gains,
+                                 QRhiTexture* before, const core::FlickerGains& beforeGains,
+                                 QRhiTexture* after, const core::FlickerGains& afterGains) {
+            return fullPass(offscreenVideoCleanupPipeline.get(), frame,
+                            before != nullptr ? before : dummyTexUV.get(), after != nullptr ? after : dummyTexMatte.get(),
+                            [&](LayerUniformBlock& ubo) {
+                ubo.colorParams[0] = std::clamp(layer.cleanup->noiseReduction, 0.0f, 1.0f);
+                ubo.solidColor[0] = before != nullptr ? 1.0f : 0.0f;
+                ubo.solidColor[1] = after != nullptr ? 1.0f : 0.0f;
+                for (std::size_t i = 0; i < gains.size(); ++i) {
+                    ubo.gradeHsl[i / 4][i % 4] = gains[i];
+                    ubo.gradeHsl[2 + i / 4][i % 4] = beforeGains[i];
+                    ubo.gradeHsl[4 + i / 4][i % 4] = afterGains[i];
+                }
+            });
+        };
+
+        auto current = sourceFrame(layer.videoFrame, false);
+        if (!current) return core::Err(current.error().code, current.error().message);
+        QRhiTexture* picture = current.value();
+        QRhiTexture* next = nullptr;
+        if (blendsFrames) {
+            auto tex = sourceFrame(layer.subframeBlend->nextVideoFrame, false);
+            if (!tex) return core::Err(tex.error().code, tex.error().message);
+            next = tex.value();
+        }
+        if (layer.cleanup.has_value()) {
+            const VideoCleanupRenderParams& c = *layer.cleanup;
+            const auto usable = [&](const std::shared_ptr<const media::VideoFrame>& f) {
+                return c.noiseReduction > 0.001f && f != nullptr && f->width == vf.width && f->height == vf.height;
+            };
+            QRhiTexture* before = nullptr;
+            QRhiTexture* after = next;
+            if (usable(c.previousFrame)) {
+                auto tex = sourceFrame(c.previousFrame, false);
+                if (!tex) return core::Err(tex.error().code, tex.error().message);
+                before = tex.value();
+            }
+            if (after == nullptr && usable(c.nextFrame)) {
+                auto tex = sourceFrame(c.nextFrame, false);
+                if (!tex) return core::Err(tex.error().code, tex.error().message);
+                after = tex.value();
+            }
+            auto tex = cleaned(picture, c.gains, before, c.previousGains, after, c.nextGains);
+            if (!tex) return core::Err(tex.error().code, tex.error().message);
+            if (blendsFrames) {
+                auto cleanNext = cleaned(next, c.nextGains, picture, c.gains, nullptr, c.gains);
+                if (!cleanNext) return core::Err(cleanNext.error().code, cleanNext.error().message);
+                next = cleanNext.value();
+            }
+            picture = tex.value();
+        }
+        if (blendsFrames) {
+            auto tex = fullPass(offscreenOpticalFlowPipeline.get(), picture, next, nullptr, [&](LayerUniformBlock& ubo) {
+                ubo.colorParams[0] = std::clamp(layer.subframeBlend->alpha01, 0.0f, 1.0f);
+                ubo.colorParams[1] = layer.subframeBlend->mode == core::FrameBlendMode::OpticalFlow ? 1.0f : 0.0f;
+            });
+            if (!tex) return core::Err(tex.error().code, tex.error().message);
+            picture = tex.value();
+        }
+        if (layer.alphaMatte != nullptr && layer.alphaMatte->byteSize() > 0 && layer.matteParams.has_value()) {
+            auto cut = sourceFrame(layer.videoFrame, true);
+            if (!cut) return core::Err(cut.error().code, cut.error().message);
+            auto tex = fullPass(offscreenVideoCleanupPipeline.get(), picture, cut.value(), nullptr,
+                                [](LayerUniformBlock& ubo) { ubo.colorParams[1] = 1.0f; });
+            if (!tex) return core::Err(tex.error().code, tex.error().message);
+            picture = tex.value();
+        }
+
+        auto draw = prepareTransformedGpuRgbaDraw(picture, vf.width, vf.height, layer, targetW, targetH, opacity,
+                                                  rhi->isYUpInFramebuffer(), targetRgbaPipe, batch, ioSlotIdx,
+                                                  outTransientTextures);
+        if (!draw) return core::Err(draw.error().code, draw.error().message);
+        return std::optional<PreparedDraw>{draw.value()};
     }
 
     // Prepares an atomic leaf layer draw (uploading NV12/P010/RGBA8 planes or evaluating a
@@ -849,139 +1034,15 @@ struct Compositor::Impl {
 
         const bool hasVideo = (layer.videoFrame != nullptr && layer.videoFrame->byteSize() > 0);
 
-        // Smooth Slow Motion (`FrameBlend` & `OpticalFlow` sub-frame interpolation in source space)
-        if (hasVideo && layer.subframeBlend.has_value() &&
-            layer.subframeBlend->nextVideoFrame != nullptr &&
-            layer.subframeBlend->nextVideoFrame->byteSize() > 0) {
-            const media::VideoFrame& vfA = *layer.videoFrame;
-            const std::uint32_t srcW = vfA.width;
-            const std::uint32_t srcH = vfA.height;
-            if (srcW >= 2U && srcH >= 2U) {
-                auto renderRawSourceFrame = [&](const std::shared_ptr<const media::VideoFrame>& vf)
-                    -> core::Result<QRhiTexture*> {
-                    LayerRenderItem srcOnly;
-                    srcOnly.videoFrame = vf;
-                    srcOnly.fitMode = SpatialFitMode::Stretch;
-                    srcOnly.opacity = 1.0f;
-
-                    auto dRes = prepareLeafLayerDraw(srcOnly,
-                                                     srcW,
-                                                     srcH,
-                                                     offscreenYuvPipeline.get(),
-                                                     offscreenRgbaPipeline.get(),
-                                                     batch,
-                                                     ioSlotIdx,
-                                                     outSubPasses,
-                                                     outTransientTextures,
-                                                     nestingDepth);
-                    if (!dRes) return core::Err(dRes.error().code, dRes.error().message);
-                    if (!dRes->has_value()) {
-                        return core::Err(core::ErrorCode::InvalidState,
-                                         "Empty source draw during subframe blend");
-                    }
-
-                    auto texRes = pool.acquire(
-                        srcW, srcH, QRhiTexture::RGBA8, QRhiTexture::RenderTarget);
-                    if (!texRes) return core::Err(texRes.error().code, texRes.error().message);
-                    auto rtRes = createTransientSubRt(texRes->get());
-                    if (!rtRes) return core::Err(rtRes.error().code, rtRes.error().message);
-
-                    RecordedSubPass sp;
-                    sp.rt = rtRes.value();
-                    sp.clearColor = QColor(0, 0, 0, 0);
-                    sp.viewW = static_cast<float>(srcW);
-                    sp.viewH = static_cast<float>(srcH);
-                    sp.draws.push_back(**dRes);
-                    outSubPasses.push_back(std::move(sp));
-
-                    QRhiTexture* ptr = texRes->get();
-                    outTransientTextures.push_back(std::move(texRes.value()));
-                    return ptr;
-                };
-
-                auto texARes = renderRawSourceFrame(layer.videoFrame);
-                if (!texARes) return core::Err(texARes.error().code, texARes.error().message);
-                auto texBRes = renderRawSourceFrame(layer.subframeBlend->nextVideoFrame);
-                if (!texBRes) return core::Err(texBRes.error().code, texBRes.error().message);
-
-                auto blendTexRes = pool.acquire(
-                    srcW, srcH, QRhiTexture::RGBA8, QRhiTexture::RenderTarget);
-                if (!blendTexRes) {
-                    return core::Err(blendTexRes.error().code, blendTexRes.error().message);
-                }
-                auto blendRtRes = createTransientSubRt(blendTexRes->get());
-                if (!blendRtRes) {
-                    return core::Err(blendRtRes.error().code, blendRtRes.error().message);
-                }
-
-                LayerUniformBlock flowUbo{};
-                initIdentityFullScreenUbo(flowUbo,
-                                          rhi->clipSpaceCorrMatrix(),
-                                          static_cast<float>(srcW),
-                                          static_cast<float>(srcH),
-                                          1.0f,
-                                          rhi->isYUpInFramebuffer());
-                flowUbo.colorParams[0] = std::clamp(layer.subframeBlend->alpha01, 0.0f, 1.0f);
-                flowUbo.colorParams[1] =
-                    (layer.subframeBlend->mode == core::FrameBlendMode::OpticalFlow) ? 1.0f : 0.0f;
-                flowUbo.colorParams[2] = 1.0f / static_cast<float>(srcW);
-                flowUbo.colorParams[3] = 1.0f / static_cast<float>(srcH);
-
-                auto flowSlotRes = acquireLayerSlot(ioSlotIdx++, texARes.value(), texBRes.value());
-                if (!flowSlotRes) {
-                    return core::Err(flowSlotRes.error().code, flowSlotRes.error().message);
-                }
-                batch->updateDynamicBuffer(
-                    flowSlotRes.value()->ubo.get(), 0, sizeof(LayerUniformBlock), &flowUbo);
-
-                RecordedSubPass flowPass;
-                flowPass.rt = blendRtRes.value();
-                flowPass.clearColor = QColor(0, 0, 0, 0);
-                flowPass.viewW = static_cast<float>(srcW);
-                flowPass.viewH = static_cast<float>(srcH);
-                flowPass.draws.push_back(PreparedDraw{offscreenOpticalFlowPipeline.get(),
-                                                      flowSlotRes.value()->srb.get()});
-                outSubPasses.push_back(std::move(flowPass));
-
-                QRhiTexture* blendedSrcPtr = blendTexRes->get();
-                outTransientTextures.push_back(std::move(blendTexRes.value()));
-
-                // If AI alpha matte is ALSO active on this slow-motion clip, multiply AI matte first
-                if (layer.alphaMatte != nullptr && layer.alphaMatte->byteSize() > 0 &&
-                    layer.matteParams.has_value()) {
-                    LayerRenderItem withUserMask = layer;
-                    withUserMask.subframeBlend.reset();
-                    auto mDraw = prepareTransformedGpuRgbaDraw(blendedSrcPtr,
-                                                               srcW,
-                                                               srcH,
-                                                               withUserMask,
-                                                               targetW,
-                                                               targetH,
-                                                               clampedOpacity,
-                                                               rhi->isYUpInFramebuffer(),
-                                                               targetRgbaPipe,
-                                                               batch,
-                                                               ioSlotIdx,
-                                                               outTransientTextures);
-                    if (!mDraw) return core::Err(mDraw.error().code, mDraw.error().message);
-                    return std::optional<PreparedDraw>{mDraw.value()};
-                }
-
-                auto xformDraw = prepareTransformedGpuRgbaDraw(blendedSrcPtr,
-                                                               srcW,
-                                                               srcH,
-                                                               layer,
-                                                               targetW,
-                                                               targetH,
-                                                               clampedOpacity,
-                                                               rhi->isYUpInFramebuffer(),
-                                                               targetRgbaPipe,
-                                                               batch,
-                                                               ioSlotIdx,
-                                                               outTransientTextures);
-                if (!xformDraw) return core::Err(xformDraw.error().code, xformDraw.error().message);
-                return std::optional<PreparedDraw>{xformDraw.value()};
-            }
+        // Frames that are cleaned up or blended with the next one are prepared in the layout of the
+        // file first, and drawn onto the canvas from there
+        const bool blendsFrames = hasVideo && layer.subframeBlend.has_value() &&
+                                  layer.subframeBlend->nextVideoFrame != nullptr &&
+                                  layer.subframeBlend->nextVideoFrame->byteSize() > 0;
+        if (hasVideo && (blendsFrames || layer.cleanup.has_value()) && layer.videoFrame->width >= 2U &&
+            layer.videoFrame->height >= 2U) {
+            return prepareSourceSpaceDraw(layer, blendsFrames, targetW, targetH, clampedOpacity, targetRgbaPipe,
+                                          batch, ioSlotIdx, outSubPasses, outTransientTextures, nestingDepth);
         }
 
         const bool hasAiMatte =

@@ -1,6 +1,8 @@
 #include <cutpro/ai/imaging/finders.h>
 
 #pragma warning(push, 0)
+#include <combaseapi.h>
+#undef small // Defined by the Windows headers
 #include <winrt/Windows.Foundation.Collections.h>
 #include <winrt/Windows.Foundation.h>
 #include <winrt/Windows.Graphics.Imaging.h>
@@ -75,6 +77,15 @@ template <typename Work>
 
 class FaceFinder final : public IFaceFinder {
 public:
+    // Keeps COM running between the calls, so that the detector can be used for a whole video
+    FaceFinder() { keeps_ = SUCCEEDED(CoIncrementMTAUsage(&com_)); }
+    ~FaceFinder() override {
+        detector_ = nullptr;
+        if (keeps_) CoDecrementMTAUsage(com_);
+    }
+    FaceFinder(const FaceFinder&) = delete;
+    FaceFinder& operator=(const FaceFinder&) = delete;
+
     core::Result<Boxes> find(const Picture& picture) override {
         double scale = 1.0;
         const Picture small = limited(picture, 1280.0, scale);
@@ -83,7 +94,11 @@ public:
             if (!face::FaceDetector::IsSupported()) {
                 return core::Err(core::ErrorCode::InvalidState, "This version of Windows cannot find faces");
             }
-            const auto detector = face::FaceDetector::CreateAsync().get();
+            auto detector = detector_;
+            if (detector == nullptr) {
+                detector = face::FaceDetector::CreateAsync().get();
+                if (keeps_) detector_ = detector;
+            }
             Boxes out;
             for (const auto& f : detector.DetectFacesAsync(toBitmap(small, imaging::BitmapPixelFormat::Gray8)).get()) {
                 const auto b = f.FaceBox();
@@ -92,6 +107,11 @@ public:
             return out;
         });
     }
+
+private:
+    CO_MTA_USAGE_COOKIE com_ = nullptr;
+    bool keeps_ = false;
+    winrt::Windows::Media::FaceAnalysis::FaceDetector detector_{nullptr};
 };
 
 class TextFinder final : public ITextFinder {

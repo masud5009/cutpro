@@ -5,6 +5,7 @@
 #include "controllers/background_removal_controller.h"
 #include "controllers/caption_controller.h"
 #include "controllers/clip_tools_controller.h"
+#include "controllers/color_preset_controller.h"
 #include "controllers/convert_controller.h"
 #include "controllers/export_controller.h"
 #include "controllers/favorites_controller.h"
@@ -14,7 +15,9 @@
 #include "controllers/marker_controller.h"
 #include "controllers/mask_controller.h"
 #include "controllers/multicam_controller.h"
+#include "controllers/performance_controller.h"
 #include "controllers/playback_controller.h"
+#include "controllers/preview_render_controller.h"
 #include "controllers/project_controller.h"
 #include "controllers/scopes_controller.h"
 #include "controllers/share_controller.h"
@@ -25,6 +28,7 @@
 #include "controllers/timeline_controller.h"
 #include "controllers/transition_preset_controller.h"
 #include "controllers/vfx_controller.h"
+#include "controllers/video_tools_controller.h"
 #include "viewmodels/inspector_model.h"
 #include "viewmodels/keyframe_graph_model.h"
 #include "viewmodels/media_bin_model.h"
@@ -53,11 +57,13 @@ class AppWorkspace : public QObject {
     Q_PROPERTY(cutpro::app::TemplateController* templates READ templates CONSTANT)
     Q_PROPERTY(cutpro::app::TransitionPresetController* transitionPresets READ transitionPresets CONSTANT)
     Q_PROPERTY(cutpro::app::TextPresetController* textPresets READ textPresets CONSTANT)
+    Q_PROPERTY(cutpro::app::ColorPresetController* colorPresets READ colorPresets CONSTANT)
     Q_PROPERTY(cutpro::app::FontController* fonts READ fonts CONSTANT)
     Q_PROPERTY(cutpro::app::CaptionController* captions READ captions CONSTANT)
     Q_PROPERTY(cutpro::app::BackgroundRemovalController* bgRemoval READ bgRemoval CONSTANT)
     Q_PROPERTY(cutpro::app::MaskController* masks READ masks CONSTANT)
     Q_PROPERTY(cutpro::app::VfxController* vfx READ vfx CONSTANT)
+    Q_PROPERTY(cutpro::app::VideoToolsController* videoTools READ videoTools CONSTANT)
     Q_PROPERTY(cutpro::app::AudioMixerController* audioMixer READ audioMixer CONSTANT)
     Q_PROPERTY(cutpro::app::AudioStudioController* audioStudio READ audioStudio CONSTANT)
     Q_PROPERTY(cutpro::app::SpeechController* speech READ speech CONSTANT)
@@ -69,6 +75,8 @@ class AppWorkspace : public QObject {
     Q_PROPERTY(cutpro::app::MulticamController* multicam READ multicam CONSTANT)
     Q_PROPERTY(cutpro::app::ShortcutController* shortcuts READ shortcuts CONSTANT)
     Q_PROPERTY(cutpro::app::FavoritesController* favorites READ favorites CONSTANT)
+    Q_PROPERTY(cutpro::app::PerformanceController* performance READ performance CONSTANT)
+    Q_PROPERTY(cutpro::app::PreviewRenderController* renders READ renders CONSTANT)
 
 public:
     explicit AppWorkspace(std::filesystem::path appDataRoot = {}, QObject* parent = nullptr);
@@ -88,6 +96,7 @@ public:
         return &transitionPresetController_;
     }
     [[nodiscard]] TextPresetController* textPresets() noexcept { return &textPresetController_; }
+    [[nodiscard]] ColorPresetController* colorPresets() noexcept { return &colorPresetController_; }
     [[nodiscard]] FontController* fonts() noexcept { return &fontController_; }
     [[nodiscard]] CaptionController* captions() noexcept { return &captionController_; }
     [[nodiscard]] BackgroundRemovalController* bgRemoval() noexcept {
@@ -95,6 +104,7 @@ public:
     }
     [[nodiscard]] MaskController* masks() noexcept { return &maskController_; }
     [[nodiscard]] VfxController* vfx() noexcept { return &vfxController_; }
+    [[nodiscard]] VideoToolsController* videoTools() noexcept { return &videoToolsController_; }
     [[nodiscard]] AudioMixerController* audioMixer() noexcept { return &audioMixerController_; }
     [[nodiscard]] AudioStudioController* audioStudio() noexcept { return &audioStudioController_; }
     [[nodiscard]] SpeechController* speech() noexcept { return &speechController_; }
@@ -106,6 +116,8 @@ public:
     [[nodiscard]] MulticamController* multicam() noexcept { return &multicamController_; }
     [[nodiscard]] ShortcutController* shortcuts() noexcept { return &shortcutController_; }
     [[nodiscard]] FavoritesController* favorites() noexcept { return &favoritesController_; }
+    [[nodiscard]] PerformanceController* performance() noexcept { return &performanceController_; }
+    [[nodiscard]] PreviewRenderController* renders() noexcept { return &previewRenderController_; }
 
     // Stops all background audio, decode, export, proxy, and autosave threads cleanly before exit.
     void shutdown();
@@ -123,11 +135,13 @@ private:
     TemplateController templateController_;
     TransitionPresetController transitionPresetController_;
     TextPresetController textPresetController_;
+    ColorPresetController colorPresetController_;
     FontController fontController_;
     CaptionController captionController_;
     BackgroundRemovalController bgRemovalController_;
     MaskController maskController_;
     VfxController vfxController_;
+    VideoToolsController videoToolsController_;
     AudioMixerController audioMixerController_;
     AudioStudioController audioStudioController_;
     SpeechController speechController_;
@@ -139,6 +153,8 @@ private:
     MulticamController multicamController_;
     ShortcutController shortcutController_;
     FavoritesController favoritesController_;
+    PerformanceController performanceController_;
+    PreviewRenderController previewRenderController_;
     bool shutDown_ = false;
 };
 

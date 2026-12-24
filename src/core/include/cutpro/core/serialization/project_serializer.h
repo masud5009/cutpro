@@ -22,6 +22,10 @@ namespace cutpro::core {
 [[nodiscard]] Result<std::string> serializeClipToJson(const Clip& clip, int indent = 2);
 [[nodiscard]] Result<Clip> deserializeClipFromJson(std::string_view jsonText);
 
+// The same for one color grade (`.cpcolor` presets).
+[[nodiscard]] Result<std::string> serializeColorGradeToJson(const ColorGrade& grade, int indent = 2);
+[[nodiscard]] Result<ColorGrade> deserializeColorGradeFromJson(std::string_view jsonText);
+
 // The recipe of an edited picture as compact JSON. Equal recipes give equal text, so it also serves
 // as the key of the finished file.
 [[nodiscard]] std::string imageEditToJson(const ImageEdit& edit);

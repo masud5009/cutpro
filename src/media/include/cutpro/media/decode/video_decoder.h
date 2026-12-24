@@ -17,6 +17,9 @@ struct VideoDecoderOptions {
     // When true (default), automatically falls back to multi-threaded CPU decoding if the
     // requested hardware backend is unavailable at open time or fails frame transfer at runtime.
     bool allowSoftwareFallback = true;
+    // 2 or 4: frames come out at a half or a quarter of the width and height, for a preview that
+    // shows no more. Small pictures stay as they are.
+    int shrink = 1;
     // Maximum forward gap decoded sequentially without issuing an av_seek_frame.
     core::RationalTime maxSequentialForwardSpan{2, core::Rational{1, 1}};
     // Deterministic fault-injection hook for unit-testing runtime HW -> SW fallback recovery.

@@ -3,6 +3,7 @@
 #include <cutpro/core/commands/mask_commands.h>
 #include <cutpro/core/commands/timeline_commands.h>
 #include <cutpro/core/math/viewport_gizmo_mapper.h>
+#include <cutpro/core/model/clip_placement.h>
 #include <cutpro/render/passes/sticker_cache.h>
 #include <cutpro/render/passes/text_rasterizer.h>
 
@@ -232,8 +233,23 @@ MaskController::ClipQuadBasis MaskController::computeClipQuadBasis(
     xfIn.rotationDegrees = ctx.clip->transform.rotationDegrees.evaluate(localTime);
     xfIn.anchor = ctx.clip->transform.anchor.evaluate(localTime);
 
-    const core::Vec2 baseNorm =
-        computeClipBaseNormSize(projectController_, *ctx.sequence, *ctx.clip);
+    core::Vec2 baseNorm = computeClipBaseNormSize(projectController_, *ctx.sequence, *ctx.clip);
+    if (const auto* media = std::get_if<core::MediaClipSource>(&ctx.clip->source);
+        media != nullptr && ctx.clip->reframe.active()) {
+        // Masks belong to the whole picture, which reaches out of the canvas here
+        const auto asset = projectController_.project().assets.find(media->assetId);
+        if (asset != projectController_.project().assets.end() && asset->second.video.has_value()) {
+            const core::ClipPlacement placed = core::evaluatePlacement(
+                *ctx.clip, localTime, core::uprightSize(*asset->second.video),
+                {static_cast<float>(ctx.sequence->width), static_cast<float>(ctx.sequence->height)},
+                ctx.sequence->defaultScalingMode);
+            xfIn.position = placed.position;
+            xfIn.scale = placed.scale;
+            xfIn.rotationDegrees = placed.rotationDegrees;
+            xfIn.anchor = placed.anchor;
+            baseNorm = placed.base;
+        }
+    }
     const core::GizmoBoxGeometry geo =
         core::ViewportGizmoMapper::computeGizmoGeometry(xfIn, baseNorm, canvasRect, 24.0f);
 

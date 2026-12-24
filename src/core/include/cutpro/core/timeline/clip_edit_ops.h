@@ -11,7 +11,8 @@
 namespace cutpro::core {
 
 // Clears what was measured on the clip's old media and means nothing for new media: the cut-out
-// matte, the stabilization path and the measured loudness. Returns the names of what was dropped.
+// matte, the stabilization and camera paths, the flicker and the loudness. Returns the names of
+// what was dropped.
 std::vector<std::string> clearMediaMeasurements(Clip& clip);
 
 struct ReplaceClipOptions {

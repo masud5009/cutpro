@@ -52,6 +52,9 @@ Rectangle {
         if (Boolean(md.hasChromaKey)) tags.push("Chroma Key")
         if (Boolean(md.hasBgRemoval)) tags.push(Boolean(md.bgMatteStale) ? "AI Cutout (Stale)" : "AI Cutout")
         if (Boolean(md.isStabilized)) tags.push("Stabilized")
+        if (Boolean(md.isReframed)) tags.push("Auto Reframe")
+        if (Boolean(md.isCleanedUp)) tags.push("Flicker or Noise Removed")
+        if (Boolean(md.isFollowing)) tags.push("Follows an Object")
         if (Boolean(md.hasMotionBlur)) tags.push("Motion Blur")
         if (Boolean(md.hasMasks)) tags.push("Masked")
         if (Boolean(md.isFlipped)) tags.push("Mirrored")
@@ -71,6 +74,9 @@ Rectangle {
         if (Boolean(md.hasChromaKey)) ++n
         if (Boolean(md.hasBgRemoval)) ++n
         if (Boolean(md.isStabilized)) ++n
+        if (Boolean(md.isReframed)) ++n
+        if (Boolean(md.isCleanedUp)) ++n
+        if (Boolean(md.isFollowing)) ++n
         if (Boolean(md.hasMotionBlur)) ++n
         if (Boolean(md.hasMasks)) ++n
         if (Boolean(md.isFlipped)) ++n
@@ -180,6 +186,29 @@ Rectangle {
                 if (panel.workspace.vfx.isDetectingScenes) panel.workspace.vfx.cancelSceneDetection()
                 else panel.workspace.vfx.detectAndSplitScenesOnSelectedClip()
             }
+        }
+        MenuSeparator {
+            contentItem: Rectangle { implicitHeight: 1; color: Theme.divider }
+        }
+        StudioMenuItem {
+            text: panel.workspace.renders.rendering ? "Stop Rendering" : "Render Slow Parts"
+            keys: panel.workspace.renders.rendering ? "" : panel.workspace.shortcuts.labels["render.slowParts"]
+            enabled: panel.workspace.renders.rendering || panel.workspace.renders.hasHeavyParts
+            onTriggered: {
+                if (panel.workspace.renders.rendering) panel.workspace.renders.stop()
+                else panel.workspace.renders.renderHeavyParts()
+            }
+        }
+        StudioMenuItem {
+            text: "Render Selected Clips"
+            keys: panel.workspace.shortcuts.labels["render.selection"]
+            enabled: !panel.workspace.renders.rendering && panel.workspace.timeline.selectedClipCount > 0
+            onTriggered: panel.workspace.renders.renderSelection()
+        }
+        StudioMenuItem {
+            text: "Delete All Renders"
+            enabled: panel.workspace.renders.hasRenders
+            onTriggered: panel.workspace.renders.deleteRenders()
         }
         MenuSeparator {
             contentItem: Rectangle { implicitHeight: 1; color: Theme.divider }
@@ -428,6 +457,37 @@ Rectangle {
                 }
 
                 Item { Layout.fillWidth: true }
+
+                RowLayout {
+                    visible: panel.workspace.renders.rendering
+                    spacing: 6
+
+                    Text {
+                        text: panel.workspace.renders.statusText
+                        color: Theme.textSecondary
+                        font.family: Theme.fontUi
+                        font.pixelSize: Theme.sizeMicro
+                    }
+                    Rectangle {
+                        implicitWidth: 80
+                        implicitHeight: 3
+                        radius: 1.5
+                        color: Theme.divider
+                        Rectangle {
+                            width: parent.width * panel.workspace.renders.progress
+                            height: parent.height
+                            radius: 1.5
+                            color: Theme.success
+                        }
+                    }
+                    StudioIconButton {
+                        iconName: "stop"
+                        buttonSize: 20
+                        iconSize: 11
+                        tooltipText: "Stop Rendering"
+                        onClicked: panel.workspace.renders.stop()
+                    }
+                }
 
                 Text {
                     visible: panel.workspace.project.statusMessage.length > 0 && panel.width > 680
@@ -1706,6 +1766,15 @@ Rectangle {
                                 }
                             }
                         }
+                    }
+
+                    TimelineRenderBar {
+                        width: parent.width
+                        z: 33
+                        workspace: panel.workspace
+                        pps: panel.pps
+                        viewX: timelineScroll.contentX
+                        viewWidth: timelineScroll.width
                     }
 
                     TimelineMarkers {
