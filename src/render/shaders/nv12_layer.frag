@@ -15,7 +15,16 @@ layout(std140, binding = 0) uniform LayerUniforms {
     vec4 opacityAndOrient; // x=opacity, y=sourceRotQuadrant, z=flipSampleY, w=hasAlphaMatte(0/1)
     vec4 solidColor;
     vec4 extraParams0;     // x=matteFeather(0..1), y=matteEdgeExpand(-1..+1), z=matteInvW, w=matteInvH
-    vec4 extraParams1;     // x=matteInvert(0/1), yzw=Phase 4 ColorGrade/Mask seam
+    vec4 extraParams1;     // x=matteInvert(0/1), y=isPreRasterizedUserMask(0/1), zw=unused
+    vec4 gradeWheelLift;
+    vec4 gradeWheelGamma;
+    vec4 gradeWheelGain;
+    vec4 gradeWheelOffset;
+    vec4 gradeLutMin;
+    vec4 gradeLutMax;
+    vec4 perspective3D;
+    vec4 gradeHsl[8];
+    vec4 gradeDetail;
 } ubo;
 
 layout(binding = 1) uniform sampler2D uTexY;
@@ -85,6 +94,11 @@ vec3 yuvToRgb(float y, float cb, float cr, int matrixId) {
     return clamp(rgb, 0.0, 1.0);
 }
 
+vec2 mirrorReflectUv01(vec2 uv) {
+    vec2 m = mod(abs(uv), 2.0);
+    return clamp(1.0 - abs(1.0 - m), 0.0, 1.0);
+}
+
 void main() {
     float minU = clamp(ubo.cropRect.x, 0.0, 1.0);
     float minV = clamp(ubo.cropRect.y, 0.0, 1.0);
@@ -105,7 +119,9 @@ void main() {
         rgb = clamp(ubo.solidColor.rgb, 0.0, 1.0);
         baseAlpha = clamp(ubo.solidColor.a, 0.0, 1.0);
     } else {
-        vec2 uv = clamp(vSampleUV, 0.0, 1.0);
+        vec2 uv = (ubo.extraParams1.z > 1.0005)
+                      ? mirrorReflectUv01(vec2(0.5) + (vSampleUV - vec2(0.5)) * ubo.extraParams1.z)
+                      : clamp(vSampleUV, 0.0, 1.0);
         float rawY = texture(uTexY, uv).r;
         vec2 rawUV = texture(uTexUV, uv).rg;
 
@@ -142,9 +158,13 @@ void main() {
         }
 
         rgb = yuvToRgb(yNorm, cbNorm, crNorm, matrixId);
-        if (ubo.opacityAndOrient.w > 0.5) {
+        if (ubo.opacityAndOrient.w > 0.5 && ubo.extraParams1.y < 0.5) {
             baseAlpha *= evaluateAlphaMatte(uv);
         }
+    }
+
+    if (ubo.opacityAndOrient.w > 0.5 && ubo.extraParams1.y > 0.5) {
+        baseAlpha *= clamp(texture(uTexMatte, clamp(vOrientedUV, 0.0, 1.0)).r, 0.0, 1.0);
     }
 
     float outAlpha = clamp(baseAlpha * ubo.opacityAndOrient.x, 0.0, 1.0);

@@ -17,6 +17,7 @@ enum class TimeRemapMode : std::uint8_t {
 enum class FrameBlendMode : std::uint8_t {
     Nearest = 0,
     FrameBlend = 1,
+    OpticalFlow = 2,
 };
 
 struct TimeRemap {
@@ -91,6 +92,14 @@ struct TimeRemap {
     [[nodiscard]] RationalTime mapToSourceTime(const RationalTime& clipLocalTime) const;
 
     [[nodiscard]] RationalTime mapToSourceTime(
+        const RationalTime& clipLocalTime,
+        const RationalTime& sourceIn,
+        std::optional<RationalTime> clipDuration) const;
+
+    // Microsecond-accurate (`1,000,000 Hz`) sub-frame source timestamp mapping used by Smooth
+    // Slow Motion (`FrameBlend` & `OpticalFlow`) so fractional inter-frame phase `alpha in [0, 1]`
+    // is never quantized away by sequence FPS rounding.
+    [[nodiscard]] RationalTime mapToExactSourceTime(
         const RationalTime& clipLocalTime,
         const RationalTime& sourceIn,
         std::optional<RationalTime> clipDuration) const;

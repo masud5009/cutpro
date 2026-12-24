@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <cstring>
 #include <filesystem>
+#include <functional>
 #include <numbers>
 #include <string>
 #include <vector>
@@ -37,6 +38,9 @@ struct SyntheticVideoConfig {
     // Optional impulse marker timestamps (in seconds). When non-empty, writes a silent floor
     // with sharp Hann-windowed 1000 Hz tone bursts centered at each timestamp for A/V sync tests.
     std::vector<double> audioImpulseTimesSec;
+    // Optional custom per-frame Y-luminance generator for motion-tracking tests.
+    std::function<void(std::size_t frameIdx, int width, int height, std::uint8_t* planeY, int strideY)>
+        customLumaGenerator;
 };
 
 // Generates a lossless YUV420P FFV1 video (plus optional stereo PCM audio) in Matroska (.mkv),
@@ -174,11 +178,19 @@ inline bool writeSyntheticFfv1Mkv(const std::filesystem::path& filePath,
         return false;
     }
 
-    for (const SyntheticFrameSpec& spec : frames) {
+    for (std::size_t frameIdx = 0; frameIdx < frames.size(); ++frameIdx) {
+        const SyntheticFrameSpec& spec = frames[frameIdx];
         if (av_frame_make_writable(vFrame.get()) < 0) {
             return false;
         }
-        if (!spec.quadrantPattern) {
+        if (cfg.customLumaGenerator) {
+            cfg.customLumaGenerator(
+                frameIdx, cfg.width, cfg.height, vFrame->data[0], vFrame->linesize[0]);
+            for (int row = 0; row < cfg.height / 2; ++row) {
+                std::memset(vFrame->data[1] + row * vFrame->linesize[1], spec.u, cfg.width / 2);
+                std::memset(vFrame->data[2] + row * vFrame->linesize[2], spec.v, cfg.width / 2);
+            }
+        } else if (!spec.quadrantPattern) {
             for (int row = 0; row < cfg.height; ++row) {
                 std::memset(vFrame->data[0] + row * vFrame->linesize[0], spec.y, cfg.width);
             }

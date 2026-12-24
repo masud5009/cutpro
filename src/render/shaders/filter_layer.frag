@@ -21,10 +21,20 @@ layout(std140, binding = 0) uniform LayerUniforms {
     vec4 solidColor;
     vec4 extraParams0;
     vec4 extraParams1;
+    vec4 gradeWheelLift;
+    vec4 gradeWheelGamma;
+    vec4 gradeWheelGain;
+    vec4 gradeWheelOffset;
+    vec4 gradeLutMin;
+    vec4 gradeLutMax;
+    vec4 perspective3D;
+    vec4 gradeHsl[8];
+    vec4 gradeDetail;
 } ubo;
 
 layout(binding = 1) uniform sampler2D uTexInput;
 layout(binding = 2) uniform sampler2D uTexUnusedUV;
+layout(binding = 3) uniform sampler2D uTexEffectMask;
 
 void main() {
     vec2 uv = clamp(vSampleUV, 0.0, 1.0);
@@ -36,6 +46,9 @@ void main() {
     }
 
     float intensity = clamp(ubo.extraParams0.w, 0.0, 1.0);
+    if (ubo.opacityAndOrient.w > 0.5) {
+        intensity *= clamp(texture(uTexEffectMask, clamp(vOrientedUV, 0.0, 1.0)).r, 0.0, 1.0);
+    }
     vec3 origRgb = clamp(premul.rgb / alpha, 0.0, 1.0);
 
     // Exact identity fast-path when intensity == 0.0
@@ -85,6 +98,10 @@ void main() {
     float curSat = maxCh - minCh;
     float vibGain = 1.0 + vibrance * (1.0 - curSat);
     rgb = mix(vec3(luma), rgb, max(0.0, saturation * vibGain));
+    if (saturation <= 0.0) {
+        // Black-and-white looks are toned after the color is gone (sepia, silver blue)
+        rgb += shadowTint * (1.0 - luma) + highlightTint * luma;
+    }
     rgb = clamp(rgb, 0.0, 1.0);
 
     // 6. Smooth Radial Vignette

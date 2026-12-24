@@ -79,6 +79,7 @@ core::Result<std::vector<RawWhisperToken>> WhisperCppBackend::transcribe(
     wparams.print_realtime = false;
     wparams.print_timestamps = false;
     wparams.token_timestamps = true;
+    wparams.suppress_nst = true; // No "[Music]" and note signs
     wparams.detect_language = false; // Keep false so `"auto"` both detects language AND transcribes
 
     const std::string lang = options.language.empty() ? std::string("auto") : options.language;

@@ -5,7 +5,9 @@
 
 #include <QAbstractListModel>
 #include <QHash>
+#include <QSet>
 #include <QString>
+#include <QStringList>
 #include <QVariantList>
 
 #include <vector>
@@ -48,6 +50,7 @@ public:
 
     void setViewportRange(double startSec, double endSec);
     void setSelectedClipId(const QString& clipId);
+    void setSelectedClipIds(const QStringList& clipIds);
     void setSelectedTransitionId(const QString& transitionId);
 
     [[nodiscard]] QString trackIdAtRow(int row) const;
@@ -66,6 +69,7 @@ private:
     double viewportStartSec_ = 0.0;
     double viewportEndSec_ = 60.0;
     QString selectedClipId_;
+    QSet<QString> selectedClipIds_;
     QString selectedTransitionId_;
 };
 

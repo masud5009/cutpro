@@ -6,6 +6,7 @@
 #include <fstream>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace cutpro::ai::test {
@@ -40,6 +41,8 @@ public:
         const auto* p = static_cast<const std::uint8_t*>(data);
         bytes_.insert(bytes_.end(), p, p + len);
     }
+
+    void writeRawByte(std::uint8_t b) { bytes_.push_back(b); }
 
     void writeStringField(std::uint32_t fieldNumber, std::string_view s) {
         writeBytesField(fieldNumber, s.data(), s.size());
@@ -86,6 +89,90 @@ private:
     vi.writeStringField(1, name);
     vi.writeSubMessage(2, typeProto);
     return vi;
+}
+
+// A graph of a few nodes, for models with several inputs.
+struct TinyTensorInfo {
+    std::string name;
+    int type = 1; // 1 = float, 6 = int32, 7 = int64
+    std::vector<int> dims; // -1: any size
+};
+
+struct TinyConstant {
+    std::string name;
+    std::vector<int> dims;
+    std::vector<float> values;
+};
+
+struct TinyNode {
+    std::string op;
+    std::vector<std::string> inputs;
+    std::string output;
+    std::vector<std::pair<std::string, std::vector<int>>> attributes; // One value: an integer; more: a list
+    bool listAttributes = false; // Write single values as lists, too
+};
+
+[[nodiscard]] inline bool writeTinyGraph(const std::filesystem::path& path,
+                                         const std::vector<TinyTensorInfo>& inputs,
+                                         const TinyTensorInfo& output,
+                                         const std::vector<TinyConstant>& constants,
+                                         const std::vector<TinyNode>& nodes) {
+    std::error_code ec;
+    std::filesystem::create_directories(path.parent_path(), ec);
+    const auto info = [](const TinyTensorInfo& t) {
+        TinyProtoWriter shape;
+        for (std::size_t i = 0; i < t.dims.size(); ++i) {
+            shape.writeSubMessage(1, t.dims[i] < 0 ? makeDimParam(t.name + std::to_string(i))
+                                                   : makeDimValue(static_cast<std::uint64_t>(t.dims[i])));
+        }
+        TinyProtoWriter tensorType;
+        tensorType.writeVarintField(1, static_cast<std::uint64_t>(t.type));
+        tensorType.writeSubMessage(2, shape);
+        TinyProtoWriter type;
+        type.writeSubMessage(1, tensorType);
+        TinyProtoWriter out;
+        out.writeStringField(1, t.name);
+        out.writeSubMessage(2, type);
+        return out;
+    };
+    TinyProtoWriter graph;
+    for (const TinyNode& n : nodes) {
+        TinyProtoWriter node;
+        for (const std::string& in : n.inputs) node.writeStringField(1, in);
+        node.writeStringField(2, n.output);
+        node.writeStringField(4, n.op);
+        for (const auto& [name, values] : n.attributes) {
+            TinyProtoWriter a;
+            a.writeStringField(1, name);
+            const bool list = values.size() != 1 || n.listAttributes;
+            for (const int v : values) a.writeVarintField(list ? 8 : 3, static_cast<std::uint64_t>(v));
+            a.writeVarintField(20, list ? 7 : 2);
+            node.writeSubMessage(5, a);
+        }
+        graph.writeSubMessage(1, node);
+    }
+    graph.writeStringField(2, "cutpro_tiny_graph");
+    for (const TinyConstant& c : constants) {
+        TinyProtoWriter t;
+        for (const int d : c.dims) t.writeVarintField(1, static_cast<std::uint64_t>(d));
+        t.writeVarintField(2, 1);
+        t.writeStringField(8, c.name);
+        t.writeBytesField(9, c.values.data(), c.values.size() * sizeof(float));
+        graph.writeSubMessage(5, t);
+    }
+    for (const TinyTensorInfo& t : inputs) graph.writeSubMessage(11, info(t));
+    graph.writeSubMessage(12, info(output));
+    TinyProtoWriter opset;
+    opset.writeStringField(1, "");
+    opset.writeVarintField(2, 11);
+    TinyProtoWriter model;
+    model.writeVarintField(1, 7);
+    model.writeStringField(2, "cutpro_test");
+    model.writeSubMessage(7, graph);
+    model.writeSubMessage(8, opset);
+    std::ofstream out(path, std::ios::binary | std::ios::trunc);
+    out.write(reinterpret_cast<const char*>(model.bytes().data()), static_cast<std::streamsize>(model.bytes().size()));
+    return out.good();
 }
 
 [[nodiscard]] inline bool writeTinyLumaConvOnnxModel(const std::filesystem::path& path) {

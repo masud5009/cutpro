@@ -1,12 +1,16 @@
 #include "controllers/template_controller.h"
 
+#include <cutpro/audio/library/sound_library.h>
 #include <cutpro/core/commands/template_commands.h>
+#include <cutpro/core/model/stock_catalog.h>
+#include <cutpro/core/model/video_template_catalog.h>
 
 #include <QCoreApplication>
 #include <QDir>
 #include <QVariantMap>
 
 #include <algorithm>
+#include <array>
 #include <cctype>
 #include <cmath>
 #include <numeric>
@@ -221,6 +225,22 @@ void TemplateController::refreshTemplates() {
         }
     }
 
+    // Building one takes a moment, and they never change
+    static const std::vector<core::TemplatePackage> kCatalog = [] {
+        std::vector<core::TemplatePackage> packages;
+        for (const core::VideoTemplateInfo& info : core::videoTemplates()) {
+            if (auto built = core::buildVideoTemplate(info.id)) {
+                packages.push_back(std::move(built.value()));
+            }
+        }
+        return packages;
+    }();
+    for (const core::TemplatePackage& package : kCatalog) {
+        if (seenIds.insert(package.manifest.templateId).second) {
+            entries.push_back(CatalogEntry{.package = package, .sourcePath = {}, .isBuiltIn = true});
+        }
+    }
+
     appendFromDirectory(userTemplatesDirectory(), false);
 
     QVariantList uiList;
@@ -233,6 +253,21 @@ void TemplateController::refreshTemplates() {
         item.insert(QStringLiteral("name"), stdStrToQString(m.templateName));
         item.insert(QStringLiteral("category"),
                     m.category.empty() ? QStringLiteral("Custom") : stdStrToQString(m.category));
+        item.insert(QStringLiteral("browserCategory"), stdStrToQString(core::browserCategoryOf(m)));
+        double aspect = 16.0 / 9.0;
+        if (const core::Project& project = entry.package.templateProject; project.activeSequenceId.has_value()) {
+            if (const auto it = project.sequences.find(*project.activeSequenceId);
+                it != project.sequences.end() && it->second.width > 0 && it->second.height > 0) {
+                aspect = static_cast<double>(it->second.width) / it->second.height;
+            }
+        }
+        item.insert(QStringLiteral("aspect"), aspect);
+        QStringList tags;
+        for (const std::string& tag : m.tags) {
+            tags.push_back(stdStrToQString(tag));
+        }
+        item.insert(QStringLiteral("tags"), tags.join(QLatin1Char(' ')));
+        item.insert(QStringLiteral("musicId"), stdStrToQString(m.musicId));
         item.insert(QStringLiteral("aspectLabel"),
                     m.aspectLabel.empty() ? QStringLiteral("16:9") : stdStrToQString(m.aspectLabel));
         item.insert(QStringLiteral("description"), stdStrToQString(m.description));
@@ -248,6 +283,131 @@ void TemplateController::refreshTemplates() {
     catalog_ = std::move(entries);
     availableTemplates_ = std::move(uiList);
     Q_EMIT templatesChanged();
+}
+
+QStringList TemplateController::categories() const {
+    QStringList list{QStringLiteral("All")};
+    for (const std::string_view category : core::videoTemplateCategories()) {
+        list.push_back(stdStrToQString(category));
+    }
+    list.push_back(QStringLiteral("My Templates"));
+    return list;
+}
+
+QStringList TemplateController::saveCategories() const {
+    QStringList list = categories().mid(1);
+    list.back() = QStringLiteral("Custom");
+    return list;
+}
+
+QVariantList TemplateController::queryTemplates(const QString& category, const QString& search) const {
+    const std::string words = search.toStdString();
+    const bool own = category == QStringLiteral("My Templates");
+    const bool any = category.isEmpty() || category == QStringLiteral("All");
+    QVariantList list;
+    for (const QVariant& entry : availableTemplates_) {
+        const QVariantMap card = entry.toMap();
+        const QString shelf = card.value(QStringLiteral("browserCategory")).toString();
+        if (!any && (own ? card.value(QStringLiteral("isBuiltIn")).toBool() : shelf != category)) {
+            continue;
+        }
+        std::array<std::string, 5> texts;
+        const std::array<const char*, 5> keys{"name", "browserCategory", "description", "tags", "aspectLabel"};
+        std::array<std::string_view, 5> fields;
+        for (std::size_t i = 0; i < keys.size(); ++i) {
+            texts[i] = card.value(QString::fromLatin1(keys[i])).toString().toStdString();
+            fields[i] = texts[i];
+        }
+        if (core::matchesAllWords(words, fields)) {
+            list.push_back(card);
+        }
+    }
+    return list;
+}
+
+std::vector<core::TemplatePackage> TemplateController::templatesFromFiles() const {
+    std::vector<core::TemplatePackage> packages;
+    for (const CatalogEntry& entry : catalog_) {
+        if (core::findVideoTemplate(entry.package.manifest.templateId) == nullptr) {
+            packages.push_back(entry.package);
+        }
+    }
+    return packages;
+}
+
+QString TemplateController::musicId() const {
+    const std::string& id = projectController_.project().templateManifest.musicId;
+    const audio::SoundLibraryItem* item = audio::findSoundLibraryItem(id);
+    if (item == nullptr) {
+        return {};
+    }
+    const auto& assets = projectController_.project().assets;
+    const bool added = std::any_of(assets.begin(), assets.end(), [item](const auto& entry) {
+        return entry.second.kind == core::MediaKind::Audio && entry.second.name == item->name;
+    });
+    return added ? QString() : stdStrToQString(id);
+}
+
+QString TemplateController::musicName() const {
+    const audio::SoundLibraryItem* item = audio::findSoundLibraryItem(projectController_.project().templateManifest.musicId);
+    return item != nullptr ? stdStrToQString(item->name) : QString();
+}
+
+bool TemplateController::fillEmptySlots() {
+    const core::Project& project = projectController_.project();
+    std::set<core::AssetId> used;
+    for (const auto& [_, sequence] : project.sequences) {
+        for (const core::Track& track : sequence.tracks) {
+            for (const core::Clip& clip : track.clips) {
+                if (const auto* media = std::get_if<core::MediaClipSource>(&clip.source)) {
+                    used.insert(media->assetId);
+                }
+            }
+        }
+    }
+    const auto fits = [](const core::MediaAsset& asset, core::PlaceholderMediaType wanted) {
+        const bool still = asset.kind == core::MediaKind::Image;
+        const bool visual = still || asset.video.has_value();
+        switch (wanted) {
+            case core::PlaceholderMediaType::Audio: return !visual && asset.audio.has_value();
+            case core::PlaceholderMediaType::Image: return still;
+            case core::PlaceholderMediaType::Video:
+            case core::PlaceholderMediaType::Any: break;
+        }
+        return visual;
+    };
+    const auto policy = durationPolicyIndex_ == 1 ? core::PlaceholderDurationPolicy::FitSpeedToSlot
+                                                  : core::PlaceholderDurationPolicy::TrimToSlot;
+    auto all = std::make_unique<core::MacroCommand>("Fill Template from Media");
+    int filled = 0;
+    for (const core::PlaceholderSlot& slot : project.templateManifest.placeholders) {
+        if (slot.filled) {
+            continue;
+        }
+        for (const core::AssetId& id : mediaBinModel_.assetIds()) {
+            const auto it = project.assets.find(id);
+            if (it == project.assets.end() || it->second.filePath.empty() || used.contains(id) ||
+                !fits(it->second, slot.expectedMediaType)) {
+                continue;
+            }
+            used.insert(id);
+            all->addCommand(std::make_unique<core::ReplacePlaceholderMediaCommand>(slot.id, id, policy));
+            ++filled;
+            break;
+        }
+    }
+    if (filled == 0) {
+        projectController_.setStatusMessage(unfilledSlotCount_ == 0 ? QStringLiteral("Every place already has media")
+                                                                    : QStringLiteral("Import more photos or videos first"));
+        return false;
+    }
+    const int open = unfilledSlotCount_;
+    if (!projectController_.executeCommand(std::move(all))) {
+        return false;
+    }
+    setLastSwapWarning(QString());
+    projectController_.setStatusMessage(QStringLiteral("Filled %1 of %2 open places").arg(filled).arg(open));
+    return true;
 }
 
 void TemplateController::rebuildActiveSlots() {
@@ -469,6 +629,7 @@ bool TemplateController::saveCurrentAsTemplate(const QString& name,
         category.trimmed().isEmpty() ? "Custom" : category.trimmed().toStdString();
     manifest.description = description.trimmed().toStdString();
     manifest.author = "User";
+    manifest.musicId = projectController_.project().templateManifest.musicId;
     manifest.aspectLabel = inferAspectLabel(seq->width, seq->height);
     manifest.totalDuration = computeSequenceEndTime(*seq);
 

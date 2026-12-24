@@ -1,10 +1,17 @@
 #include "controllers/project_controller.h"
 
+#include <cutpro/core/commands/nesting_commands.h>
 #include <cutpro/core/commands/project_commands.h>
+#include <cutpro/core/commands/sequence_settings_commands.h>
+#include <cutpro/core/model/canvas_presets.h>
 #include <cutpro/core/serialization/project_serializer.h>
 
+#include <QColor>
 #include <QStandardPaths>
+#include <QVariantMap>
 
+#include <algorithm>
+#include <cmath>
 #include <system_error>
 #include <utility>
 
@@ -44,6 +51,7 @@ ProjectController::ProjectController(std::filesystem::path appDataRoot, QObject*
     std::error_code ec;
     std::filesystem::create_directories(appDataRoot_ / "autosave", ec);
 
+    resetOpenTabsFromProject();
     republishSnapshot();
     checkRecoveryOnDisk();
 
@@ -96,13 +104,44 @@ core::Project ProjectController::createDefaultStarterProject(const std::string& 
 }
 
 core::SequenceId ProjectController::activeSequenceId() const noexcept {
-    if (project_.activeSequenceId.has_value()) {
+    if (project_.activeSequenceId.has_value() &&
+        project_.sequences.contains(*project_.activeSequenceId)) {
         return *project_.activeSequenceId;
     }
     if (!project_.sequences.empty()) {
         return project_.sequences.begin()->first;
     }
     return core::SequenceId{"seq_main"};
+}
+
+void ProjectController::resetOpenTabsFromProject() {
+    openSequenceTabs_.clear();
+    const core::SequenceId act = activeSequenceId();
+    if (project_.sequences.contains(act)) {
+        project_.activeSequenceId = act;
+        openSequenceTabs_.push_back(act);
+    }
+}
+
+void ProjectController::syncOpenSequenceTabs(const core::SequenceId& previousActive) {
+    // Prune any tab whose Sequence was undone/deleted
+    std::erase_if(openSequenceTabs_, [this](const core::SequenceId& sid) {
+        return !project_.sequences.contains(sid);
+    });
+
+    const core::SequenceId currentActive = activeSequenceId();
+    if (project_.sequences.contains(currentActive)) {
+        project_.activeSequenceId = currentActive;
+        if (std::find(openSequenceTabs_.begin(), openSequenceTabs_.end(), currentActive) ==
+            openSequenceTabs_.end()) {
+            openSequenceTabs_.push_back(currentActive);
+        }
+    }
+
+    if (currentActive != previousActive) {
+        Q_EMIT activeSequenceChanged();
+    }
+    Q_EMIT sequenceTabsChanged();
 }
 
 const core::Sequence* ProjectController::activeSequence() const noexcept {
@@ -119,17 +158,20 @@ void ProjectController::republishSnapshot() {
     if (pubRes) {
         Q_EMIT snapshotPublished(static_cast<quint64>(pubRes.value()->version()));
     }
+    Q_EMIT sequenceCanvasChanged();
 }
 
 bool ProjectController::executeCommand(std::unique_ptr<core::ICommand> command) {
     if (!command) {
         return false;
     }
+    const core::SequenceId prevActive = activeSequenceId();
     const auto res = commandStack_.execute(std::move(command), project_);
     if (!res) {
         setStatusMessage(QStringLiteral("Edit blocked: ") + stdStrToQString(res.error().message));
         return false;
     }
+    syncOpenSequenceTabs(prevActive);
     republishSnapshot();
     Q_EMIT projectMutated();
     Q_EMIT undoRedoChanged();
@@ -148,6 +190,19 @@ bool ProjectController::updateAssetProxyInfo(const core::AssetId& assetId,
     return true;
 }
 
+bool ProjectController::updateAssetFile(const core::AssetId& assetId, const std::filesystem::path& file) {
+    const auto it = project_.assets.find(assetId);
+    if (it == project_.assets.end()) {
+        return false;
+    }
+    if (it->second.filePath != file) {
+        it->second.filePath = file;
+        republishSnapshot();
+        Q_EMIT projectMutated();
+    }
+    return true;
+}
+
 void ProjectController::loadInstantiatedProject(core::Project project, const QString& statusMsg) {
     project_ = std::move(project);
     currentProjectPath_.clear();
@@ -155,8 +210,11 @@ void ProjectController::loadInstantiatedProject(core::Project project, const QSt
     commandStack_.markSaved();
     removeAutosaveFileOnDisk();
 
+    resetOpenTabsFromProject();
     republishSnapshot();
     Q_EMIT projectReset();
+    Q_EMIT activeSequenceChanged();
+    Q_EMIT sequenceTabsChanged();
     Q_EMIT projectMetaChanged();
     Q_EMIT undoRedoChanged();
     setStatusMessage(statusMsg);
@@ -209,6 +267,523 @@ void ProjectController::setStatusMessage(const QString& msg) {
     }
 }
 
+QString ProjectController::activeSequenceIdString() const {
+    return stdStrToQString(activeSequenceId().value());
+}
+
+QString ProjectController::activeSequenceName() const {
+    if (const core::Sequence* seq = activeSequence()) {
+        return stdStrToQString(seq->name);
+    }
+    return QStringLiteral("Sequence");
+}
+
+QVariantList ProjectController::sequenceTabs() const {
+    QVariantList out;
+    const core::SequenceId act = activeSequenceId();
+    for (const core::SequenceId& sid : openSequenceTabs_) {
+        const auto it = project_.sequences.find(sid);
+        if (it == project_.sequences.end()) {
+            continue;
+        }
+        const bool isRef = core::isSequenceReferencedInProject(project_, sid);
+        QVariantMap m;
+        m.insert(QStringLiteral("sequenceId"), stdStrToQString(sid.value()));
+        m.insert(QStringLiteral("name"), stdStrToQString(it->second.name));
+        m.insert(QStringLiteral("isActive"), sid == act);
+        m.insert(QStringLiteral("canClose"), openSequenceTabs_.size() > 1U);
+        m.insert(QStringLiteral("isReferenced"), isRef);
+        m.insert(QStringLiteral("canDelete"), !isRef && project_.sequences.size() > 1U);
+        m.insert(QStringLiteral("fps"), it->second.frameRate.toDouble());
+        out.push_back(std::move(m));
+    }
+    return out;
+}
+
+QVariantList ProjectController::allSequences() const {
+    QVariantList out;
+    const core::SequenceId act = activeSequenceId();
+    for (const auto& [sid, seq] : project_.sequences) {
+        const bool isOpen =
+            std::find(openSequenceTabs_.begin(), openSequenceTabs_.end(), sid) !=
+            openSequenceTabs_.end();
+        const bool isRef = core::isSequenceReferencedInProject(project_, sid);
+        QVariantMap m;
+        m.insert(QStringLiteral("sequenceId"), stdStrToQString(sid.value()));
+        m.insert(QStringLiteral("name"), stdStrToQString(seq.name));
+        m.insert(QStringLiteral("isActive"), sid == act);
+        m.insert(QStringLiteral("isOpen"), isOpen);
+        m.insert(QStringLiteral("isReferenced"), isRef);
+        m.insert(QStringLiteral("canDelete"), !isRef && project_.sequences.size() > 1U);
+        out.push_back(std::move(m));
+    }
+    return out;
+}
+
+bool ProjectController::openSequenceTab(const QString& sequenceId, bool makeActive) {
+    const core::SequenceId sid{sequenceId.trimmed().toStdString()};
+    if (sid.empty() || !project_.sequences.contains(sid)) {
+        return false;
+    }
+    if (std::find(openSequenceTabs_.begin(), openSequenceTabs_.end(), sid) ==
+        openSequenceTabs_.end()) {
+        openSequenceTabs_.push_back(sid);
+        Q_EMIT sequenceTabsChanged();
+    }
+    if (makeActive) {
+        return switchActiveSequence(sequenceId);
+    }
+    return true;
+}
+
+bool ProjectController::switchActiveSequence(const QString& sequenceId) {
+    const core::SequenceId sid{sequenceId.trimmed().toStdString()};
+    const auto it = project_.sequences.find(sid);
+    if (sid.empty() || it == project_.sequences.end()) {
+        return false;
+    }
+
+    bool tabsDirty = false;
+    if (std::find(openSequenceTabs_.begin(), openSequenceTabs_.end(), sid) ==
+        openSequenceTabs_.end()) {
+        openSequenceTabs_.push_back(sid);
+        tabsDirty = true;
+    }
+
+    const core::SequenceId prev = activeSequenceId();
+    if (prev == sid) {
+        if (tabsDirty) {
+            Q_EMIT sequenceTabsChanged();
+        }
+        return true;
+    }
+
+    project_.activeSequenceId = sid;
+    republishSnapshot();
+    Q_EMIT activeSequenceChanged();
+    Q_EMIT sequenceTabsChanged();
+    Q_EMIT projectMutated();
+    setStatusMessage(QStringLiteral("Switched to sequence: ") + stdStrToQString(it->second.name));
+    return true;
+}
+
+QString ProjectController::createNewSequence(const QString& name) {
+    core::SequenceId newId;
+    for (;;) {
+        const std::uint64_t idx = nextNewSeqCounter_++;
+        core::SequenceId cand{"seq_" + std::to_string(idx)};
+        if (!project_.sequences.contains(cand)) {
+            newId = std::move(cand);
+            break;
+        }
+    }
+
+    const core::Sequence* tmpl = activeSequence();
+    core::Sequence seq;
+    seq.id = newId;
+    const std::string trimmedName = name.trimmed().toStdString();
+    seq.name = trimmedName.empty()
+                   ? ("Sequence " + std::to_string(project_.sequences.size() + 1U))
+                   : trimmedName;
+    seq.frameRate = (tmpl != nullptr) ? tmpl->frameRate : core::kRate30;
+    seq.width = (tmpl != nullptr) ? tmpl->width : 1920U;
+    seq.height = (tmpl != nullptr) ? tmpl->height : 1080U;
+    seq.aspectLabel = (tmpl != nullptr) ? tmpl->aspectLabel : std::string("16:9");
+    seq.defaultScalingMode =
+        (tmpl != nullptr) ? tmpl->defaultScalingMode : core::CanvasFitMode::Fit;
+    seq.background = (tmpl != nullptr) ? tmpl->background : core::CanvasBackgroundSettings{};
+    seq.sampleRate = (tmpl != nullptr) ? tmpl->sampleRate : 48000U;
+    seq.colorSpace = (tmpl != nullptr) ? tmpl->colorSpace : core::ColorSpace::bt709Limited();
+
+    auto makeTrack = [](const char* id, const char* tName, core::TrackType type) {
+        core::Track t;
+        t.id = core::TrackId{id};
+        t.name = tName;
+        t.type = type;
+        t.syncLock = true;
+        t.visible = true;
+        return t;
+    };
+    seq.tracks.push_back(makeTrack("v1", "V1  •  Main Video", core::TrackType::Video));
+    seq.tracks.push_back(makeTrack("v2", "V2  •  Overlay", core::TrackType::Video));
+    seq.tracks.push_back(makeTrack("a1", "A1  •  Main Audio", core::TrackType::Audio));
+    seq.tracks.push_back(makeTrack("a2", "A2  •  Music / SFX", core::TrackType::Audio));
+
+    const QString qId = stdStrToQString(newId.value());
+    const QString qName = stdStrToQString(seq.name);
+    if (!executeCommand(std::make_unique<core::CreateSequenceCommand>(std::move(seq), true))) {
+        return {};
+    }
+    setStatusMessage(QStringLiteral("Created ") + qName);
+    return qId;
+}
+
+bool ProjectController::renameSequence(const QString& sequenceId, const QString& newName) {
+    const core::SequenceId sid{sequenceId.trimmed().toStdString()};
+    const std::string trimmed = newName.trimmed().toStdString();
+    if (sid.empty() || trimmed.empty()) {
+        return false;
+    }
+    if (!executeCommand(std::make_unique<core::RenameSequenceCommand>(sid, trimmed))) {
+        return false;
+    }
+    Q_EMIT sequenceTabsChanged();
+    return true;
+}
+
+bool ProjectController::closeSequenceTab(const QString& sequenceId) {
+    if (openSequenceTabs_.size() <= 1U) {
+        setStatusMessage(QStringLiteral("At least one sequence tab must remain open"));
+        return false;
+    }
+    const core::SequenceId sid{sequenceId.trimmed().toStdString()};
+    const auto it = std::find(openSequenceTabs_.begin(), openSequenceTabs_.end(), sid);
+    if (it == openSequenceTabs_.end()) {
+        return false;
+    }
+
+    const bool wasActive = (activeSequenceId() == sid);
+    const std::size_t idx =
+        static_cast<std::size_t>(std::distance(openSequenceTabs_.begin(), it));
+    openSequenceTabs_.erase(it);
+
+    if (wasActive && !openSequenceTabs_.empty()) {
+        const std::size_t nextIdx = std::min(idx, openSequenceTabs_.size() - 1U);
+        project_.activeSequenceId = openSequenceTabs_[nextIdx];
+        republishSnapshot();
+        Q_EMIT activeSequenceChanged();
+        Q_EMIT projectMutated();
+    }
+    Q_EMIT sequenceTabsChanged();
+    return true;
+}
+
+bool ProjectController::deleteSequence(const QString& sequenceId) {
+    const core::SequenceId sid{sequenceId.trimmed().toStdString()};
+    if (sid.empty()) {
+        return false;
+    }
+    return executeCommand(std::make_unique<core::DeleteSequenceCommand>(sid));
+}
+
+int ProjectController::sequenceWidth() const {
+    const core::Sequence* seq = activeSequence();
+    return (seq != nullptr) ? static_cast<int>(seq->width) : 1920;
+}
+
+int ProjectController::sequenceHeight() const {
+    const core::Sequence* seq = activeSequence();
+    return (seq != nullptr) ? static_cast<int>(seq->height) : 1080;
+}
+
+QString ProjectController::sequenceAspectLabel() const {
+    const core::Sequence* seq = activeSequence();
+    if (seq == nullptr) {
+        return QStringLiteral("16:9");
+    }
+    if (!seq->aspectLabel.empty()) {
+        return stdStrToQString(seq->aspectLabel);
+    }
+    return stdStrToQString(core::CanvasPresetCatalog::inferAspectLabel(seq->width, seq->height));
+}
+
+QString ProjectController::canvasSummaryText() const {
+    return QStringLiteral("%1  •  %2×%3")
+        .arg(sequenceAspectLabel())
+        .arg(sequenceWidth())
+        .arg(sequenceHeight());
+}
+
+int ProjectController::defaultScalingMode() const {
+    const core::Sequence* seq = activeSequence();
+    return (seq != nullptr) ? static_cast<int>(seq->defaultScalingMode) : 0;
+}
+
+void ProjectController::setDefaultScalingMode(int modeCode) {
+    const auto mode =
+        (modeCode == 1) ? core::CanvasFitMode::Fill : core::CanvasFitMode::Fit;
+    const core::Sequence* seq = activeSequence();
+    if (seq == nullptr || seq->defaultScalingMode == mode) {
+        return;
+    }
+    core::SequenceSettingsPatch patch;
+    patch.defaultScalingMode = mode;
+    (void)executeCommand(std::make_unique<core::ModifySequenceSettingsCommand>(
+        activeSequenceId(),
+        std::move(patch),
+        std::string{},
+        mode == core::CanvasFitMode::Fill ? "Set Canvas Scaling: Fill"
+                                          : "Set Canvas Scaling: Fit"));
+}
+
+int ProjectController::canvasBackgroundMode() const {
+    const core::Sequence* seq = activeSequence();
+    return (seq != nullptr) ? static_cast<int>(seq->background.mode) : 0;
+}
+
+void ProjectController::setCanvasBackgroundMode(int modeCode) {
+    const auto mode = (modeCode == 1) ? core::CanvasBackgroundMode::BlurBackdrop
+                                      : core::CanvasBackgroundMode::SolidColor;
+    const core::Sequence* seq = activeSequence();
+    if (seq == nullptr || seq->background.mode == mode) {
+        return;
+    }
+    core::CanvasBackgroundSettings bg = seq->background;
+    bg.mode = mode;
+    core::SequenceSettingsPatch patch;
+    patch.background = bg;
+    (void)executeCommand(std::make_unique<core::ModifySequenceSettingsCommand>(
+        activeSequenceId(),
+        std::move(patch),
+        std::string{},
+        mode == core::CanvasBackgroundMode::BlurBackdrop
+            ? "Enable Blur Canvas Background"
+            : "Set Solid Canvas Background"));
+}
+
+QString ProjectController::canvasBackgroundColor() const {
+    const core::Sequence* seq = activeSequence();
+    if (seq == nullptr) {
+        return QStringLiteral("#000000");
+    }
+    const auto& c = seq->background.solidColor;
+    const QColor qc = QColor::fromRgbF(
+        std::clamp(c.r, 0.0f, 1.0f),
+        std::clamp(c.g, 0.0f, 1.0f),
+        std::clamp(c.b, 0.0f, 1.0f));
+    return qc.name(QColor::HexRgb).toUpper();
+}
+
+void ProjectController::setCanvasBackgroundColor(const QString& hexColor) {
+    const core::Sequence* seq = activeSequence();
+    if (seq == nullptr) {
+        return;
+    }
+    const QColor qc(hexColor.trimmed());
+    if (!qc.isValid()) {
+        return;
+    }
+    core::CanvasBackgroundSettings bg = seq->background;
+    bg.solidColor = core::ColorRGBA{
+        static_cast<float>(qc.redF()),
+        static_cast<float>(qc.greenF()),
+        static_cast<float>(qc.blueF()),
+        1.0f,
+    };
+    if (bg == seq->background) {
+        return;
+    }
+    core::SequenceSettingsPatch patch;
+    patch.background = bg;
+    (void)executeCommand(std::make_unique<core::ModifySequenceSettingsCommand>(
+        activeSequenceId(),
+        std::move(patch),
+        "seq.bg.color",
+        "Set Canvas Background Color"));
+}
+
+double ProjectController::canvasBlurStrength() const {
+    const core::Sequence* seq = activeSequence();
+    return (seq != nullptr) ? static_cast<double>(seq->background.blurStrength) : 0.65;
+}
+
+void ProjectController::setCanvasBlurStrength(double strength01) {
+    const core::Sequence* seq = activeSequence();
+    if (seq == nullptr) {
+        return;
+    }
+    const float clamped = std::clamp(static_cast<float>(strength01), 0.0f, 1.0f);
+    if (std::abs(seq->background.blurStrength - clamped) < 1e-4f) {
+        return;
+    }
+    core::CanvasBackgroundSettings bg = seq->background;
+    bg.blurStrength = clamped;
+    core::SequenceSettingsPatch patch;
+    patch.background = bg;
+    (void)executeCommand(std::make_unique<core::ModifySequenceSettingsCommand>(
+        activeSequenceId(),
+        std::move(patch),
+        "seq.bg.blur." + std::to_string(canvasDragEpoch_),
+        "Adjust Canvas Blur Strength"));
+}
+
+double ProjectController::canvasBackdropDarken() const {
+    const core::Sequence* seq = activeSequence();
+    return (seq != nullptr) ? static_cast<double>(seq->background.backdropDarken) : 0.12;
+}
+
+void ProjectController::setCanvasBackdropDarken(double darken01) {
+    const core::Sequence* seq = activeSequence();
+    if (seq == nullptr) {
+        return;
+    }
+    const float clamped = std::clamp(static_cast<float>(darken01), 0.0f, 0.85f);
+    if (std::abs(seq->background.backdropDarken - clamped) < 1e-4f) {
+        return;
+    }
+    core::CanvasBackgroundSettings bg = seq->background;
+    bg.backdropDarken = clamped;
+    core::SequenceSettingsPatch patch;
+    patch.background = bg;
+    (void)executeCommand(std::make_unique<core::ModifySequenceSettingsCommand>(
+        activeSequenceId(),
+        std::move(patch),
+        "seq.bg.darken." + std::to_string(canvasDragEpoch_),
+        "Adjust Canvas Backdrop Dim"));
+}
+
+bool ProjectController::hasCoverFrame() const {
+    const core::Sequence* seq = activeSequence();
+    return seq != nullptr && seq->coverFrameTimestamp.has_value();
+}
+
+double ProjectController::coverFrameSeconds() const {
+    const core::Sequence* seq = activeSequence();
+    if (seq == nullptr || !seq->coverFrameTimestamp.has_value()) {
+        return 0.0;
+    }
+    return std::max(0.0, seq->coverFrameTimestamp->toSecondsDouble());
+}
+
+QString ProjectController::coverFrameTimecode() const {
+    const core::Sequence* seq = activeSequence();
+    if (seq == nullptr || !seq->coverFrameTimestamp.has_value()) {
+        return QStringLiteral("Default (00:00.00)");
+    }
+    const double totalSec = std::max(0.0, seq->coverFrameTimestamp->toSecondsDouble());
+    const int mins = static_cast<int>(std::floor(totalSec / 60.0));
+    const double remSec = totalSec - mins * 60.0;
+    return QStringLiteral("%1:%2")
+        .arg(mins, 2, 10, QLatin1Char('0'))
+        .arg(remSec, 5, 'f', 2, QLatin1Char('0'));
+}
+
+QVariantList ProjectController::canvasPresets() const {
+    QVariantList out;
+    for (const core::CanvasPresetSpec& spec : core::CanvasPresetCatalog::builtInPresets()) {
+        QVariantMap m;
+        m.insert(QStringLiteral("id"), stdStrToQString(spec.id));
+        m.insert(QStringLiteral("name"), stdStrToQString(spec.displayName));
+        m.insert(QStringLiteral("aspectLabel"), stdStrToQString(spec.aspectLabel));
+        m.insert(QStringLiteral("width"), static_cast<int>(spec.width));
+        m.insert(QStringLiteral("height"), static_cast<int>(spec.height));
+        out.push_back(std::move(m));
+    }
+    return out;
+}
+
+bool ProjectController::applyCanvasPreset(const QString& presetId) {
+    const auto* spec =
+        core::CanvasPresetCatalog::findPreset(presetId.trimmed().toUtf8().toStdString());
+    if (spec == nullptr) {
+        return false;
+    }
+    const core::Sequence* seq = activeSequence();
+    if (seq != nullptr && seq->width == spec->width && seq->height == spec->height &&
+        seq->aspectLabel == spec->aspectLabel) {
+        return true;
+    }
+
+    core::SequenceSettingsPatch patch;
+    patch.width = spec->width;
+    patch.height = spec->height;
+    patch.aspectLabel = spec->aspectLabel;
+    if (!executeCommand(std::make_unique<core::ModifySequenceSettingsCommand>(
+            activeSequenceId(),
+            std::move(patch),
+            std::string{},
+            "Set Canvas Ratio: " + spec->displayName))) {
+        return false;
+    }
+    setStatusMessage(QStringLiteral("Canvas set to ") + stdStrToQString(spec->displayName));
+    return true;
+}
+
+bool ProjectController::setCustomCanvasSize(int width, int height, const QString& aspectLabel) {
+    if (width < 16 || height < 16 || width > 7680 || height > 7680) {
+        setStatusMessage(QStringLiteral("Canvas dimensions must be between 16 and 7680 px"));
+        return false;
+    }
+    const auto evenW = static_cast<std::uint32_t>((width + 1) & ~1);
+    const auto evenH = static_cast<std::uint32_t>((height + 1) & ~1);
+    const std::string inferred =
+        aspectLabel.trimmed().isEmpty()
+            ? core::CanvasPresetCatalog::inferAspectLabel(evenW, evenH)
+            : aspectLabel.trimmed().toUtf8().toStdString();
+
+    core::SequenceSettingsPatch patch;
+    patch.width = evenW;
+    patch.height = evenH;
+    patch.aspectLabel = inferred;
+    if (!executeCommand(std::make_unique<core::ModifySequenceSettingsCommand>(
+            activeSequenceId(),
+            std::move(patch),
+            std::string{},
+            "Set Custom Canvas Resolution"))) {
+        return false;
+    }
+    setStatusMessage(
+        QStringLiteral("Canvas set to %1×%2 (%3)")
+            .arg(evenW)
+            .arg(evenH)
+            .arg(stdStrToQString(inferred)));
+    return true;
+}
+
+void ProjectController::beginCanvasSettingsDrag() {
+    ++canvasDragEpoch_;
+}
+
+void ProjectController::endCanvasSettingsDrag() {
+    ++canvasDragEpoch_;
+}
+
+bool ProjectController::setCoverFrameSeconds(double seconds) {
+    const core::Sequence* seq = activeSequence();
+    if (seq == nullptr) {
+        return false;
+    }
+    const auto frames = static_cast<std::int64_t>(
+        std::llround(std::max(0.0, seconds) * seq->frameRate.toDouble()));
+    return setCoverFrameTime(core::RationalTime{frames, seq->frameRate});
+}
+
+bool ProjectController::setCoverFrameTime(const core::RationalTime& timestamp) {
+    const core::Sequence* seq = activeSequence();
+    if (seq == nullptr) {
+        return false;
+    }
+    const core::RationalTime clamped =
+        timestamp.isNegative()
+            ? core::RationalTime{0, seq->frameRate}
+            : timestamp.rescaledTo(seq->frameRate, core::RoundingMode::Nearest);
+    core::SequenceSettingsPatch patch;
+    patch.updateCoverFrame = true;
+    patch.coverFrameTimestamp = clamped;
+    if (!executeCommand(std::make_unique<core::ModifySequenceSettingsCommand>(
+            activeSequenceId(), std::move(patch), std::string{}, "Set Video Cover Frame"))) {
+        return false;
+    }
+    setStatusMessage(QStringLiteral("Cover frame set at ") + coverFrameTimecode());
+    return true;
+}
+
+bool ProjectController::clearCoverFrame() {
+    const core::Sequence* seq = activeSequence();
+    if (seq == nullptr || !seq->coverFrameTimestamp.has_value()) {
+        return false;
+    }
+    core::SequenceSettingsPatch patch;
+    patch.updateCoverFrame = true;
+    patch.coverFrameTimestamp = std::nullopt;
+    if (!executeCommand(std::make_unique<core::ModifySequenceSettingsCommand>(
+            activeSequenceId(), std::move(patch), std::string{}, "Clear Video Cover Frame"))) {
+        return false;
+    }
+    setStatusMessage(QStringLiteral("Cleared custom cover frame"));
+    return true;
+}
+
 void ProjectController::newProject(const QString& name) {
     const std::string stdName =
         name.trimmed().isEmpty() ? "Untitled Project" : name.trimmed().toStdString();
@@ -218,8 +793,11 @@ void ProjectController::newProject(const QString& name) {
     commandStack_.markSaved();
     removeAutosaveFileOnDisk();
 
+    resetOpenTabsFromProject();
     republishSnapshot();
     Q_EMIT projectReset();
+    Q_EMIT activeSequenceChanged();
+    Q_EMIT sequenceTabsChanged();
     Q_EMIT projectMetaChanged();
     Q_EMIT undoRedoChanged();
     setStatusMessage(QStringLiteral("Created new project"));
@@ -243,8 +821,11 @@ bool ProjectController::openProjectPath(const QString& filePath) {
     commandStack_.clear();
     commandStack_.markSaved();
 
+    resetOpenTabsFromProject();
     republishSnapshot();
     Q_EMIT projectReset();
+    Q_EMIT activeSequenceChanged();
+    Q_EMIT sequenceTabsChanged();
     Q_EMIT projectMetaChanged();
     Q_EMIT undoRedoChanged();
     setStatusMessage(QStringLiteral("Opened ") + fsPathToQString(fsPath.filename()));
@@ -291,8 +872,10 @@ void ProjectController::undo() {
     if (!commandStack_.canUndo()) {
         return;
     }
+    const core::SequenceId prevActive = activeSequenceId();
     const auto desc = undoDescription();
     if (commandStack_.undo(project_)) {
+        syncOpenSequenceTabs(prevActive);
         republishSnapshot();
         Q_EMIT projectMutated();
         Q_EMIT undoRedoChanged();
@@ -304,8 +887,10 @@ void ProjectController::redo() {
     if (!commandStack_.canRedo()) {
         return;
     }
+    const core::SequenceId prevActive = activeSequenceId();
     const auto desc = redoDescription();
     if (commandStack_.redo(project_)) {
+        syncOpenSequenceTabs(prevActive);
         republishSnapshot();
         Q_EMIT projectMutated();
         Q_EMIT undoRedoChanged();
@@ -345,8 +930,11 @@ bool ProjectController::recoverFromAutosave() {
     commandStack_.clear();
     // Execute a no-op / mark dirty or keep recovered state ready for user Save As
     removeAutosaveFileOnDisk();
+    resetOpenTabsFromProject();
     republishSnapshot();
     Q_EMIT projectReset();
+    Q_EMIT activeSequenceChanged();
+    Q_EMIT sequenceTabsChanged();
     Q_EMIT projectMetaChanged();
     Q_EMIT undoRedoChanged();
     setStatusMessage(QStringLiteral("Recovered unsaved session from autosave"));

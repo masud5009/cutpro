@@ -1,9 +1,9 @@
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
+import CutPro.App
 
-// Premiere Pro-Style Value & Speed Cubic Bezier Curve Editor
-// Pure LGPLv3 QML `Canvas` implementation (ZERO GPL `QtCharts` dependencies).
+// Premiere / Resolve-Style Value & Speed Cubic Bezier Curve Editor (Pure LGPLv3 QML Canvas)
 Rectangle {
     id: graphRoot
     required property var workspace
@@ -14,39 +14,9 @@ Rectangle {
     readonly property int padTop: 16
     readonly property int padBottom: 22
 
-    color: "#0C0F17"
-    border.color: "#222736"
+    color: Theme.bgPanel
+    border.color: Theme.borderSubtle
     border.width: 1
-
-    component MiniPill: Button {
-        id: mp
-        property bool activeState: false
-        property color accentBg: "#1D4ED8"
-        property color accentBorder: "#60A5FA"
-        property string tip: ""
-        implicitHeight: 22
-        ToolTip.visible: hovered && mp.tip.length > 0
-        ToolTip.text: mp.tip
-        background: Rectangle {
-            radius: 4
-            color: !mp.enabled
-                   ? "#12151E"
-                   : (mp.activeState ? mp.accentBg : (mp.hovered ? "#22293B" : "#161B26"))
-            border.color: !mp.enabled
-                          ? "#23293A"
-                          : (mp.activeState ? mp.accentBorder : "#2D3548")
-        }
-        contentItem: Text {
-            leftPadding: 6
-            rightPadding: 6
-            text: mp.text
-            color: !mp.enabled ? "#4B5563" : (mp.activeState ? "#FFFFFF" : "#D1D5DB")
-            font.pixelSize: 10
-            font.weight: mp.activeState ? Font.Bold : Font.Medium
-            horizontalAlignment: Text.AlignHCenter
-            verticalAlignment: Text.AlignVCenter
-        }
-    }
 
     Connections {
         target: graphRoot.kg
@@ -59,151 +29,136 @@ Rectangle {
         anchors.fill: parent
         spacing: 0
 
-        // Top Toolbar Row 1: Mode Switch, Keyframe Nav, Tangent Modes, Easing Presets & Time-Scale
+        // Header Row 1: Mode Switch, Keyframe Nav, Tangent Modes & Close
         Rectangle {
             Layout.fillWidth: true
             Layout.preferredHeight: 32
-            color: "#131722"
-            border.color: "#222736"
-            border.width: 1
+            color: Theme.bgPanelHeader
 
             RowLayout {
                 anchors.fill: parent
                 anchors.leftMargin: 8
-                anchors.rightMargin: 8
+                anchors.rightMargin: 6
                 spacing: 4
 
+                StudioIcon { name: "curve"; size: 13; iconColor: Theme.accent }
+
                 Text {
-                    text: "◇ CURVES"
-                    color: "#FBBF24"
-                    font.pixelSize: 10
+                    text: "CURVES"
+                    color: Theme.textSecondary
+                    font.family: Theme.fontUi
+                    font.pixelSize: Theme.sizeMicro
                     font.weight: Font.Bold
+                    font.letterSpacing: 0.7
                 }
 
                 Text {
-                    text: graphRoot.kg.hasTargetClip ? ("• " + graphRoot.kg.clipName) : ""
-                    color: "#9CA3AF"
-                    font.pixelSize: 10
+                    visible: graphRoot.kg.hasTargetClip
+                    text: "· " + graphRoot.kg.clipName
+                    color: Theme.textMuted
+                    font.family: Theme.fontUi
+                    font.pixelSize: Theme.sizeMicro
                     elide: Text.ElideMiddle
-                    Layout.maximumWidth: 110
+                    Layout.maximumWidth: 96
                 }
 
-                Rectangle { width: 1; Layout.preferredHeight: 16; color: "#283044" }
+                Rectangle { width: 1; Layout.preferredHeight: 14; color: Theme.divider }
 
-                // Value vs Speed Graph Toggle
-                MiniPill {
-                    text: "Value"
-                    activeState: graphRoot.kg.graphMode === 0
-                    accentBg: "#0369A1"
-                    accentBorder: "#38BDF8"
-                    tip: "Value Graph — Edit keyframe values & 2D Bezier handles"
-                    onClicked: graphRoot.kg.graphMode = 0
-                }
-                MiniPill {
-                    text: "Speed"
-                    activeState: graphRoot.kg.graphMode === 1
-                    accentBg: "#065F46"
-                    accentBorder: "#34D399"
-                    tip: "Speed Graph — Inspect instantaneous rate of change (dValue / dt)"
-                    onClicked: graphRoot.kg.graphMode = 1
+                StudioSegmentedControl {
+                    controlHeight: 22
+                    currentValue: graphRoot.kg.graphMode
+                    items: [
+                        { label: "Value", value: 0 },
+                        { label: "Speed", value: 1 }
+                    ]
+                    onSelected: function(v) { graphRoot.kg.graphMode = v }
                 }
 
-                Rectangle { width: 1; Layout.preferredHeight: 16; color: "#283044" }
-
-                // Prev / Toggle Diamond / Next at Playhead
-                MiniPill {
-                    text: "◀"
+                StudioIconButton {
+                    iconName: "chevron-left"
+                    buttonSize: 20; iconSize: 11
                     enabled: graphRoot.kg.hasTargetClip && graphRoot.kg.hasPrevKeyframe
-                    tip: "Jump to Previous Keyframe"
+                    tooltipText: "Previous Keyframe"
                     onClicked: graphRoot.kg.seekToPrevKeyframe()
                 }
-                MiniPill {
-                    text: graphRoot.kg.isAtKeyframe ? "◆" : "◇"
-                    enabled: graphRoot.kg.hasTargetClip
+                StudioIconButton {
+                    iconName: "keyframe"
+                    buttonSize: 22; iconSize: 12
+                    iconFilled: graphRoot.kg.isAtKeyframe
                     activeState: graphRoot.kg.isAtKeyframe
-                    accentBg: "#78350F"
-                    accentBorder: "#FBBF24"
-                    tip: "Add / Remove Keyframe at Playhead"
+                    activeAccent: Theme.warning
+                    activeBg: Theme.warningSubtle
+                    enabled: graphRoot.kg.hasTargetClip
+                    tooltipText: "Add / Remove Keyframe at Playhead"
                     onClicked: graphRoot.kg.toggleKeyframeAtPlayhead()
                 }
-                MiniPill {
-                    text: "▶"
+                StudioIconButton {
+                    iconName: "chevron-right"
+                    buttonSize: 20; iconSize: 11
                     enabled: graphRoot.kg.hasTargetClip && graphRoot.kg.hasNextKeyframe
-                    tip: "Jump to Next Keyframe"
+                    tooltipText: "Next Keyframe"
                     onClicked: graphRoot.kg.seekToNextKeyframe()
                 }
 
-                Rectangle { width: 1; Layout.preferredHeight: 16; color: "#283044" }
+                Rectangle { width: 1; Layout.preferredHeight: 14; color: Theme.divider }
 
-                // Interpolation & Tangent Mode Controls
-                MiniPill {
-                    text: "Hold"
+                StudioButton {
+                    controlHeight: 22; fontPixelSize: 9; text: "Hold"
                     enabled: graphRoot.kg.keyframeCount > 0
                     activeState: graphRoot.kg.selectedInterpolation === 0
-                    tip: "Hold (Step) Interpolation"
                     onClicked: graphRoot.kg.setSelectedInterpolation(0)
                 }
-                MiniPill {
-                    text: "Linear"
+                StudioButton {
+                    controlHeight: 22; fontPixelSize: 9; text: "Linear"
                     enabled: graphRoot.kg.keyframeCount > 0
                     activeState: graphRoot.kg.selectedInterpolation === 1
-                    tip: "Linear Interpolation"
                     onClicked: graphRoot.kg.setSelectedInterpolation(1)
                 }
-                MiniPill {
-                    text: "Smooth"
+                StudioButton {
+                    controlHeight: 22; fontPixelSize: 9; text: "Smooth"
                     enabled: graphRoot.kg.keyframeCount > 0
                     activeState: graphRoot.kg.selectedInterpolation === 2 && graphRoot.kg.selectedTangentMode === 0
-                    accentBg: "#1E40AF"
-                    accentBorder: "#60A5FA"
-                    tip: "Auto-Smooth Bezier (auto-flattens local extrema without overshoot)"
                     onClicked: graphRoot.kg.setSelectedTangentMode(0)
                 }
-                MiniPill {
-                    text: "Aligned"
+                StudioButton {
+                    controlHeight: 22; fontPixelSize: 9; text: "Aligned"
                     enabled: graphRoot.kg.keyframeCount > 0
                     activeState: graphRoot.kg.selectedInterpolation === 2 && graphRoot.kg.selectedTangentMode === 1
-                    accentBg: "#5B21B6"
-                    accentBorder: "#A78BFA"
-                    tip: "Aligned Bezier Tangents (locked opposite angle, independent handle lengths)"
                     onClicked: graphRoot.kg.setSelectedTangentMode(1)
                 }
-                MiniPill {
-                    text: "Broken"
+                StudioButton {
+                    controlHeight: 22; fontPixelSize: 9; text: "Broken"
                     enabled: graphRoot.kg.keyframeCount > 0
                     activeState: graphRoot.kg.selectedInterpolation === 2 && graphRoot.kg.selectedTangentMode === 2
-                    accentBg: "#9D174D"
-                    accentBorder: "#F472B6"
-                    tip: "Broken Bezier Tangents (independent incoming & outgoing slopes)"
                     onClicked: graphRoot.kg.setSelectedTangentMode(2)
                 }
 
                 Item { Layout.fillWidth: true }
 
-                MiniPill {
-                    text: "Del"
+                StudioIconButton {
+                    iconName: "trash"
+                    buttonSize: 22; iconSize: 12
                     enabled: graphRoot.kg.selectedCount > 0
-                    accentBg: "#7F1D1D"
-                    accentBorder: "#EF4444"
-                    tip: "Delete Selected Keyframes (reverts to static when last removed)"
+                    tooltipText: "Delete Selected Keyframes"
                     onClicked: graphRoot.kg.deleteSelectedKeyframes()
                 }
 
-                MiniPill {
-                    text: "✕"
-                    tip: "Hide Keyframe Curve Editor (K)"
+                StudioIconButton {
+                    iconName: "close"
+                    buttonSize: 22; iconSize: 12
+                    tooltipText: "Close Curve Editor"
                     onClicked: graphRoot.kg.panelVisible = false
                 }
             }
+
+            Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: 1; color: Theme.borderSubtle }
         }
 
-        // Top Toolbar Row 2: Channel Selector Chips + Easing Presets + Proportional Time-Scale
+        // Header Row 2: Channel Chips + Easing Presets + Time-Scale
         Rectangle {
             Layout.fillWidth: true
-            Layout.preferredHeight: 28
-            color: "#10141E"
-            border.color: "#1E2434"
-            border.width: 1
+            Layout.preferredHeight: 30
+            color: Theme.bgRecessed
 
             RowLayout {
                 anchors.fill: parent
@@ -211,7 +166,6 @@ Rectangle {
                 anchors.rightMargin: 8
                 spacing: 4
 
-                // Scrollable Channel Chips
                 Flickable {
                     Layout.fillWidth: true
                     Layout.preferredHeight: 22
@@ -226,73 +180,56 @@ Rectangle {
 
                         Repeater {
                             model: graphRoot.kg.availableChannels
-                            delegate: Button {
+                            delegate: StudioButton {
                                 id: chBtn
                                 required property var modelData
-                                readonly property bool isCur: graphRoot.kg.activeChannelId === chBtn.modelData.channelId
-                                implicitHeight: 20
+                                controlHeight: 21
+                                fontPixelSize: 9
+                                iconName: Boolean(modelData.isAnimated) ? "keyframe" : ""
+                                iconSize: 9
+                                activeState: graphRoot.kg.activeChannelId === modelData.channelId
+                                text: String(modelData.name)
                                 onClicked: graphRoot.kg.activeChannelId = chBtn.modelData.channelId
-                                background: Rectangle {
-                                    radius: 3
-                                    color: chBtn.isCur ? "#1E3A8A" : (chBtn.hovered ? "#1E2536" : "#151924")
-                                    border.color: chBtn.isCur
-                                                  ? "#60A5FA"
-                                                  : (Boolean(chBtn.modelData.isAnimated) ? "#B45309" : "#283044")
-                                }
-                                contentItem: Text {
-                                    leftPadding: 6
-                                    rightPadding: 6
-                                    text: (Boolean(chBtn.modelData.isAnimated) ? "◆ " : "") + chBtn.modelData.name
-                                    color: chBtn.isCur
-                                           ? "#EFF6FF"
-                                           : (Boolean(chBtn.modelData.isAnimated) ? "#FDE68A" : "#9CA3AF")
-                                    font.pixelSize: 9
-                                    font.weight: chBtn.isCur ? Font.Bold : Font.Medium
-                                    verticalAlignment: Text.AlignVCenter
-                                }
                             }
                         }
                     }
                 }
 
-                Rectangle { width: 1; Layout.preferredHeight: 14; color: "#283044" }
+                Rectangle { width: 1; Layout.preferredHeight: 14; color: Theme.divider }
 
-                // Quick Easing Presets
-                MiniPill {
-                    text: "Ease In"
+                StudioButton {
+                    controlHeight: 21; fontPixelSize: 9; text: "Ease In"
                     enabled: graphRoot.kg.keyframeCount >= 2
-                    tip: "Apply Ease-In Bezier curve"
                     onClicked: graphRoot.kg.applyEasingPreset(2)
                 }
-                MiniPill {
-                    text: "Ease Out"
+                StudioButton {
+                    controlHeight: 21; fontPixelSize: 9; text: "Ease Out"
                     enabled: graphRoot.kg.keyframeCount >= 2
-                    tip: "Apply Ease-Out Bezier curve"
                     onClicked: graphRoot.kg.applyEasingPreset(3)
                 }
-                MiniPill {
-                    text: "Ease I/O"
+                StudioButton {
+                    controlHeight: 21; fontPixelSize: 9; text: "Ease I/O"
                     enabled: graphRoot.kg.keyframeCount >= 2
-                    tip: "Apply Smooth S-Curve Ease-In-Out"
                     onClicked: graphRoot.kg.applyEasingPreset(4)
                 }
 
-                Rectangle { width: 1; Layout.preferredHeight: 14; color: "#283044" }
+                Rectangle { width: 1; Layout.preferredHeight: 14; color: Theme.divider }
 
-                // Multi-Keyframe Proportional Time-Scaling
-                MiniPill {
-                    text: "0.5x"
+                StudioButton {
+                    controlHeight: 21; fontPixelSize: 9; text: "0.5x"
                     enabled: graphRoot.kg.keyframeCount >= 2
-                    tip: "Compress selected keyframe timing to 0.5x"
+                    tooltipText: "Compress selected keyframe timing to 0.5x"
                     onClicked: graphRoot.kg.scaleSelectedKeyframes(0.0, 0.5, false)
                 }
-                MiniPill {
-                    text: "2.0x"
+                StudioButton {
+                    controlHeight: 21; fontPixelSize: 9; text: "2x"
                     enabled: graphRoot.kg.keyframeCount >= 2
-                    tip: "Stretch selected keyframe timing to 2.0x"
+                    tooltipText: "Stretch selected keyframe timing to 2.0x"
                     onClicked: graphRoot.kg.scaleSelectedKeyframes(0.0, 2.0, false)
                 }
             }
+
+            Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: 1; color: Theme.borderSubtle }
         }
 
         // Interactive Bezier Curve Canvas
@@ -317,27 +254,22 @@ Rectangle {
                     var dur = Math.max(0.01, graphRoot.kg.clipDurationSeconds)
                     return graphRoot.padLeft + (Math.max(0.0, Math.min(dur, tSec)) / dur) * plotW()
                 }
-
                 function xToTime(px) {
                     var dur = Math.max(0.01, graphRoot.kg.clipDurationSeconds)
                     var u = (px - graphRoot.padLeft) / plotW()
                     return Math.max(0.0, Math.min(dur, u * dur))
                 }
-
                 function valToY(rawVal) {
                     var lo = graphRoot.kg.graphMinValue
                     var hi = graphRoot.kg.graphMaxValue
                     var span = Math.max(1e-6, hi - lo)
-                    var norm = (rawVal - lo) / span
-                    return (height - graphRoot.padBottom) - norm * plotH()
+                    return (height - graphRoot.padBottom) - ((rawVal - lo) / span) * plotH()
                 }
-
                 function yToVal(py) {
                     var lo = graphRoot.kg.graphMinValue
                     var hi = graphRoot.kg.graphMaxValue
                     var span = Math.max(1e-6, hi - lo)
-                    var norm = ((height - graphRoot.padBottom) - py) / plotH()
-                    return lo + norm * span
+                    return lo + (((height - graphRoot.padBottom) - py) / plotH()) * span
                 }
 
                 onWidthChanged: requestPaint()
@@ -353,18 +285,17 @@ Rectangle {
                     var pw = plotW()
                     var ph = plotH()
 
-                    // Plot frame background
-                    ctx.fillStyle = "#090C12"
+                    ctx.fillStyle = "#090B10"
                     ctx.fillRect(pLeft, pTop, pw, ph)
-                    ctx.strokeStyle = "#1E2638"
+                    ctx.strokeStyle = "#1E2432"
                     ctx.lineWidth = 1
                     ctx.strokeRect(pLeft + 0.5, pTop + 0.5, pw, ph)
 
                     if (!graphRoot.kg.hasTargetClip) {
-                        ctx.fillStyle = "#6B7280"
+                        ctx.fillStyle = "#5F6A80"
                         ctx.font = "12px 'Segoe UI'"
                         ctx.textAlign = "center"
-                        ctx.fillText("Select a Clip on the Timeline to edit Value & Speed Bezier Curves",
+                        ctx.fillText("Select a Clip on the Timeline to edit Bezier Curves",
                                      width * 0.5, height * 0.5)
                         ctx.textAlign = "left"
                         return
@@ -377,60 +308,41 @@ Rectangle {
                     var hi = graphRoot.kg.graphMaxValue
                     var dur = Math.max(0.01, graphRoot.kg.clipDurationSeconds)
 
-                    // Horizontal value/speed grid lines + Y-axis labels
                     ctx.font = "9px Consolas"
                     ctx.textAlign = "right"
                     for (var g = 0; g <= 4; ++g) {
                         var gv = lo + (hi - lo) * (g / 4.0)
                         var gy = Math.round(valToY(gv)) + 0.5
-                        ctx.strokeStyle = "#182030"
-                        ctx.beginPath()
-                        ctx.moveTo(pLeft, gy)
-                        ctx.lineTo(pLeft + pw, gy)
-                        ctx.stroke()
+                        ctx.strokeStyle = "#161B26"
+                        ctx.beginPath(); ctx.moveTo(pLeft, gy); ctx.lineTo(pLeft + pw, gy); ctx.stroke()
 
                         var scaledGv = gv * dispScale
                         var txt = (Math.abs(scaledGv) >= 10.0 ? scaledGv.toFixed(0) : scaledGv.toFixed(1)) +
                                   unit + (isSpeed ? "/s" : "")
-                        ctx.fillStyle = "#6B7280"
+                        ctx.fillStyle = "#5F6A80"
                         ctx.fillText(txt, pLeft - 5, gy + 3)
                     }
 
-                    // Highlight zero-speed baseline in Speed mode
                     if (isSpeed && lo <= 0.0 && hi >= 0.0) {
                         var zeroY = Math.round(valToY(0.0)) + 0.5
-                        ctx.strokeStyle = "#2D4A43"
-                        ctx.beginPath()
-                        ctx.moveTo(pLeft, zeroY)
-                        ctx.lineTo(pLeft + pw, zeroY)
-                        ctx.stroke()
+                        ctx.strokeStyle = "#263D3B"
+                        ctx.beginPath(); ctx.moveTo(pLeft, zeroY); ctx.lineTo(pLeft + pw, zeroY); ctx.stroke()
                     }
 
-                    // Vertical time ticks + X-axis labels
                     ctx.textAlign = "center"
-                    var timeTicks = 5
-                    for (var ti = 0; ti <= timeTicks; ++ti) {
-                        var ts = dur * (ti / timeTicks)
+                    for (var ti = 0; ti <= 5; ++ti) {
+                        var ts = dur * (ti / 5.0)
                         var tx = Math.round(timeToX(ts)) + 0.5
-                        ctx.strokeStyle = "#151C2B"
-                        ctx.beginPath()
-                        ctx.moveTo(tx, pTop)
-                        ctx.lineTo(tx, pTop + ph)
-                        ctx.stroke()
-
-                        ctx.fillStyle = "#6B7280"
+                        ctx.strokeStyle = "#141923"
+                        ctx.beginPath(); ctx.moveTo(tx, pTop); ctx.lineTo(tx, pTop + ph); ctx.stroke()
+                        ctx.fillStyle = "#5F6A80"
                         ctx.fillText(ts.toFixed(2) + "s", tx, pTop + ph + 14)
                     }
                     ctx.textAlign = "left"
 
-                    // Sampled Value or Speed Curve Polyline
                     var samples = isSpeed ? graphRoot.kg.speedSamples : graphRoot.kg.valueSamples
                     if (samples && samples.length >= 2) {
-                        var baseLineY = isSpeed
-                                        ? valToY(Math.max(lo, Math.min(hi, 0.0)))
-                                        : (pTop + ph)
-
-                        // Soft area fill beneath curve
+                        var baseLineY = isSpeed ? valToY(Math.max(lo, Math.min(hi, 0.0))) : (pTop + ph)
                         ctx.beginPath()
                         ctx.moveTo(timeToX(samples[0].t), baseLineY)
                         for (var si = 0; si < samples.length; ++si) {
@@ -438,123 +350,80 @@ Rectangle {
                         }
                         ctx.lineTo(timeToX(samples[samples.length - 1].t), baseLineY)
                         ctx.closePath()
-                        ctx.fillStyle = isSpeed ? "#2210B981" : "#1C38BDF8"
+                        ctx.fillStyle = isSpeed ? "#2014B8A6" : "#1C3B82F6"
                         ctx.fill()
 
-                        // Crisp curve stroke
                         ctx.beginPath()
                         for (var k = 0; k < samples.length; ++k) {
                             var sx = timeToX(samples[k].t)
                             var sy = valToY(samples[k].v)
-                            if (k === 0) ctx.moveTo(sx, sy)
-                            else ctx.lineTo(sx, sy)
+                            if (k === 0) ctx.moveTo(sx, sy); else ctx.lineTo(sx, sy)
                         }
-                        ctx.strokeStyle = isSpeed ? "#34D399" : "#38BDF8"
-                        ctx.lineWidth = 2.0
+                        ctx.strokeStyle = isSpeed ? "#14B8A6" : "#3B82F6"
+                        ctx.lineWidth = 1.8
                         ctx.stroke()
                     }
 
                     var nodes = graphRoot.kg.keyframeNodes
-
-                    // Bezier Tangent Arms & Handles (Value Graph, on selected Bezier keyframes)
                     if (!isSpeed && nodes) {
                         for (var ni = 0; ni < nodes.length; ++ni) {
                             var nd = nodes[ni]
                             if (!nd.selected) continue
-
                             var kx = timeToX(nd.timeSec)
                             var ky = valToY(nd.value)
-                            var tMode = nd.tangentMode
-                            var armColor = (tMode === 2) ? "#F472B6" : ((tMode === 1) ? "#A78BFA" : "#60A5FA")
+                            var armColor = (nd.tangentMode === 2) ? "#F472B6" : ((nd.tangentMode === 1) ? "#A78BFA" : "#60A5FA")
 
-                            // Incoming handle (for ni > 0)
                             if (ni > 0) {
                                 var inX = timeToX(nd.timeSec + nd.inTangentX)
                                 var inY = valToY(nd.value + nd.inTangentY)
-                                ctx.strokeStyle = armColor
-                                ctx.lineWidth = 1.4
-                                ctx.beginPath()
-                                ctx.moveTo(kx, ky)
-                                ctx.lineTo(inX, inY)
-                                ctx.stroke()
-
+                                ctx.strokeStyle = armColor; ctx.lineWidth = 1.3
+                                ctx.beginPath(); ctx.moveTo(kx, ky); ctx.lineTo(inX, inY); ctx.stroke()
                                 ctx.fillStyle = armColor
-                                ctx.beginPath()
-                                ctx.arc(inX, inY, 4.2, 0, Math.PI * 2.0)
-                                ctx.fill()
-                                ctx.strokeStyle = "#FFFFFF"
-                                ctx.lineWidth = 1.0
-                                ctx.stroke()
+                                ctx.beginPath(); ctx.arc(inX, inY, 3.8, 0, Math.PI * 2.0); ctx.fill()
                             }
-
-                            // Outgoing handle (for ni + 1 < nodes.length && Bezier segment)
                             if (ni + 1 < nodes.length && nd.interpolation === 2) {
                                 var outX = timeToX(nd.timeSec + nd.outTangentX)
                                 var outY = valToY(nd.value + nd.outTangentY)
-                                ctx.strokeStyle = armColor
-                                ctx.lineWidth = 1.4
-                                ctx.beginPath()
-                                ctx.moveTo(kx, ky)
-                                ctx.lineTo(outX, outY)
-                                ctx.stroke()
-
+                                ctx.strokeStyle = armColor; ctx.lineWidth = 1.3
+                                ctx.beginPath(); ctx.moveTo(kx, ky); ctx.lineTo(outX, outY); ctx.stroke()
                                 ctx.fillStyle = armColor
-                                ctx.beginPath()
-                                ctx.arc(outX, outY, 4.2, 0, Math.PI * 2.0)
-                                ctx.fill()
-                                ctx.strokeStyle = "#FFFFFF"
-                                ctx.lineWidth = 1.0
-                                ctx.stroke()
+                                ctx.beginPath(); ctx.arc(outX, outY, 3.8, 0, Math.PI * 2.0); ctx.fill()
                             }
                         }
                     }
 
-                    // Keyframe Diamonds (`◆`)
                     if (nodes) {
                         for (var di = 0; di < nodes.length; ++di) {
                             var kf = nodes[di]
                             var dx = timeToX(kf.timeSec)
                             var dy = isSpeed ? valToY(0.0) : valToY(kf.value)
-                            var r = kf.selected ? 6.2 : 5.0
-
+                            var r = kf.selected ? 5.6 : 4.6
                             ctx.beginPath()
-                            ctx.moveTo(dx, dy - r)
-                            ctx.lineTo(dx + r, dy)
-                            ctx.lineTo(dx, dy + r)
-                            ctx.lineTo(dx - r, dy)
+                            ctx.moveTo(dx, dy - r); ctx.lineTo(dx + r, dy)
+                            ctx.lineTo(dx, dy + r); ctx.lineTo(dx - r, dy)
                             ctx.closePath()
-                            ctx.fillStyle = kf.selected ? "#FBBF24" : "#38BDF8"
+                            ctx.fillStyle = kf.selected ? "#F59E0B" : "#3B82F6"
                             ctx.fill()
-                            ctx.strokeStyle = kf.selected ? "#FFFFFF" : "#090C12"
-                            ctx.lineWidth = 1.4
+                            ctx.strokeStyle = kf.selected ? "#FFFFFF" : "#090B10"
+                            ctx.lineWidth = 1.3
                             ctx.stroke()
                         }
                     }
 
-                    // Box Marquee Selection Overlay
                     if (marqueeActive) {
                         var rx = Math.min(marqueeX0, marqueeX1)
                         var ry = Math.min(marqueeY0, marqueeY1)
                         var rw = Math.abs(marqueeX1 - marqueeX0)
                         var rh = Math.abs(marqueeY1 - marqueeY0)
-                        ctx.fillStyle = "#283B82F6"
-                        ctx.fillRect(rx, ry, rw, rh)
-                        ctx.strokeStyle = "#60A5FA"
-                        ctx.lineWidth = 1.0
+                        ctx.fillStyle = "#243B82F6"; ctx.fillRect(rx, ry, rw, rh)
+                        ctx.strokeStyle = "#3B82F6"; ctx.lineWidth = 1.0
                         ctx.strokeRect(rx + 0.5, ry + 0.5, rw, rh)
                     }
 
-                    // Playhead Scrubber Needle
                     var phX = Math.round(timeToX(graphRoot.kg.playheadClipLocalSeconds)) + 0.5
-                    ctx.strokeStyle = "#EF4444"
-                    ctx.lineWidth = 1.5
-                    ctx.beginPath()
-                    ctx.moveTo(phX, pTop - 4)
-                    ctx.lineTo(phX, pTop + ph)
-                    ctx.stroke()
-
-                    ctx.fillStyle = "#EF4444"
-                    ctx.fillRect(phX - 4.5, pTop - 6, 9, 7)
+                    ctx.strokeStyle = "#F43F5E"; ctx.lineWidth = 1.4
+                    ctx.beginPath(); ctx.moveTo(phX, pTop - 4); ctx.lineTo(phX, pTop + ph); ctx.stroke()
+                    ctx.fillStyle = "#F43F5E"; ctx.fillRect(phX - 4, pTop - 5, 8, 6)
                 }
 
                 MouseArea {
@@ -563,7 +432,7 @@ Rectangle {
                     hoverEnabled: true
                     enabled: graphRoot.kg.hasTargetClip
 
-                    property string mode: "none" // "none" | "scrub" | "tangent" | "move" | "marquee"
+                    property string mode: "none"
                     property int targetKfIndex: -1
                     property bool targetIsOutHandle: true
                     property double anchorNodeTimeSec: 0.0
@@ -586,14 +455,12 @@ Rectangle {
                         var shiftHeld = (mouse.modifiers & Qt.ShiftModifier) !== 0
                         var nodes = graphRoot.kg.keyframeNodes
 
-                        // 1. Top scrubber strip
                         if (mouse.y <= graphRoot.padTop + 4) {
                             mode = "scrub"
                             graphRoot.kg.seekClipLocalSeconds(graphCanvas.xToTime(mouse.x))
                             return
                         }
 
-                        // 2. Hit-test Bezier Tangent Handles on selected keyframes (`Value` mode)
                         if (!isSpeed && nodes) {
                             for (var hi = 0; hi < nodes.length; ++hi) {
                                 var hn = nodes[hi]
@@ -602,11 +469,8 @@ Rectangle {
                                     var ox = graphCanvas.timeToX(hn.timeSec + hn.outTangentX)
                                     var oy = graphCanvas.valToY(hn.value + hn.outTangentY)
                                     if (Math.hypot(mouse.x - ox, mouse.y - oy) <= 9.0) {
-                                        mode = "tangent"
-                                        targetKfIndex = hi
-                                        targetIsOutHandle = true
-                                        anchorNodeTimeSec = hn.timeSec
-                                        anchorNodeRawVal = hn.value
+                                        mode = "tangent"; targetKfIndex = hi; targetIsOutHandle = true
+                                        anchorNodeTimeSec = hn.timeSec; anchorNodeRawVal = hn.value
                                         graphRoot.kg.beginInteractiveDrag()
                                         return
                                     }
@@ -615,11 +479,8 @@ Rectangle {
                                     var ix = graphCanvas.timeToX(hn.timeSec + hn.inTangentX)
                                     var iy = graphCanvas.valToY(hn.value + hn.inTangentY)
                                     if (Math.hypot(mouse.x - ix, mouse.y - iy) <= 9.0) {
-                                        mode = "tangent"
-                                        targetKfIndex = hi
-                                        targetIsOutHandle = false
-                                        anchorNodeTimeSec = hn.timeSec
-                                        anchorNodeRawVal = hn.value
+                                        mode = "tangent"; targetKfIndex = hi; targetIsOutHandle = false
+                                        anchorNodeTimeSec = hn.timeSec; anchorNodeRawVal = hn.value
                                         graphRoot.kg.beginInteractiveDrag()
                                         return
                                     }
@@ -627,18 +488,14 @@ Rectangle {
                             }
                         }
 
-                        // 3. Hit-test Keyframe Diamonds
                         if (nodes) {
                             for (var ki = nodes.length - 1; ki >= 0; --ki) {
                                 var kn = nodes[ki]
                                 var kx = graphCanvas.timeToX(kn.timeSec)
                                 var ky = isSpeed ? graphCanvas.valToY(0.0) : graphCanvas.valToY(kn.value)
                                 if (Math.hypot(mouse.x - kx, mouse.y - ky) <= 9.5) {
-                                    if (shiftHeld) {
-                                        graphRoot.kg.toggleSelectKeyframe(ki)
-                                    } else if (!graphRoot.kg.isKeyframeSelected(ki)) {
-                                        graphRoot.kg.selectKeyframe(ki, false)
-                                    }
+                                    if (shiftHeld) graphRoot.kg.toggleSelectKeyframe(ki)
+                                    else if (!graphRoot.kg.isKeyframeSelected(ki)) graphRoot.kg.selectKeyframe(ki, false)
                                     mode = "move"
                                     prevDragTimeSec = graphCanvas.xToTime(mouse.x)
                                     prevDragRawVal = graphCanvas.yToVal(mouse.y)
@@ -648,13 +505,10 @@ Rectangle {
                             }
                         }
 
-                        // 4. Empty space -> Marquee Box Select (or click-to-seek on release)
                         mode = "marquee"
                         graphCanvas.marqueeActive = true
-                        graphCanvas.marqueeX0 = mouse.x
-                        graphCanvas.marqueeY0 = mouse.y
-                        graphCanvas.marqueeX1 = mouse.x
-                        graphCanvas.marqueeY1 = mouse.y
+                        graphCanvas.marqueeX0 = mouse.x; graphCanvas.marqueeY0 = mouse.y
+                        graphCanvas.marqueeX1 = mouse.x; graphCanvas.marqueeY1 = mouse.y
                         graphCanvas.requestPaint()
                     }
 
@@ -664,8 +518,7 @@ Rectangle {
                             graphRoot.kg.seekClipLocalSeconds(graphCanvas.xToTime(mouse.x))
                         } else if (mode === "tangent") {
                             var dt = graphCanvas.xToTime(mouse.x) - anchorNodeTimeSec
-                            if (targetIsOutHandle) dt = Math.max(0.0, dt)
-                            else dt = Math.min(0.0, dt)
+                            dt = targetIsOutHandle ? Math.max(0.0, dt) : Math.min(0.0, dt)
                             var dv = graphCanvas.yToVal(mouse.y) - anchorNodeRawVal
                             graphRoot.kg.setTangentHandle(targetKfIndex, targetIsOutHandle, dt, dv, true)
                         } else if (mode === "move") {
@@ -680,8 +533,7 @@ Rectangle {
                                 }
                             }
                         } else if (mode === "marquee") {
-                            graphCanvas.marqueeX1 = mouse.x
-                            graphCanvas.marqueeY1 = mouse.y
+                            graphCanvas.marqueeX1 = mouse.x; graphCanvas.marqueeY1 = mouse.y
                             graphCanvas.requestPaint()
                         }
                     }
@@ -702,9 +554,7 @@ Rectangle {
                                     graphCanvas.yToVal(graphCanvas.marqueeY1),
                                     shiftHeld)
                             } else {
-                                if (!shiftHeld) {
-                                    graphRoot.kg.clearSelection()
-                                }
+                                if (!shiftHeld) graphRoot.kg.clearSelection()
                                 graphRoot.kg.seekClipLocalSeconds(graphCanvas.xToTime(mouse.x))
                             }
                             graphCanvas.requestPaint()
@@ -713,9 +563,7 @@ Rectangle {
                     }
 
                     onCanceled: {
-                        if (mode === "tangent" || mode === "move") {
-                            graphRoot.kg.endInteractiveDrag()
-                        }
+                        if (mode === "tangent" || mode === "move") graphRoot.kg.endInteractiveDrag()
                         graphCanvas.marqueeActive = false
                         mode = "none"
                         graphCanvas.requestPaint()

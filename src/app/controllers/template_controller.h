@@ -23,6 +23,12 @@ class TemplateController : public QObject {
     Q_OBJECT
 
     Q_PROPERTY(QVariantList availableTemplates READ availableTemplates NOTIFY templatesChanged)
+    Q_PROPERTY(QStringList categories READ categories CONSTANT)
+    // Categories a saved template can have
+    Q_PROPERTY(QStringList saveCategories READ saveCategories CONSTANT)
+    // Sound library item that suits the open template; empty without one or once it is in the project
+    Q_PROPERTY(QString musicId READ musicId NOTIFY activeSlotsChanged)
+    Q_PROPERTY(QString musicName READ musicName NOTIFY activeSlotsChanged)
     Q_PROPERTY(bool activeProjectHasPlaceholders READ activeProjectHasPlaceholders NOTIFY activeSlotsChanged)
     Q_PROPERTY(QVariantList activePlaceholderSlots READ activePlaceholderSlots NOTIFY activeSlotsChanged)
     Q_PROPERTY(int totalSlotCount READ totalSlotCount NOTIFY activeSlotsChanged)
@@ -38,6 +44,12 @@ public:
                                 QObject* parent = nullptr);
 
     [[nodiscard]] QVariantList availableTemplates() const { return availableTemplates_; }
+    [[nodiscard]] QStringList categories() const;
+    [[nodiscard]] QStringList saveCategories() const;
+    [[nodiscard]] QString musicId() const;
+    [[nodiscard]] QString musicName() const;
+    // Every template but the built-in catalog, for preview pictures
+    [[nodiscard]] std::vector<core::TemplatePackage> templatesFromFiles() const;
     [[nodiscard]] bool activeProjectHasPlaceholders() const noexcept {
         return !activePlaceholderSlots_.isEmpty();
     }
@@ -56,6 +68,9 @@ public:
     [[nodiscard]] std::filesystem::path userTemplatesDirectory() const;
 
     Q_INVOKABLE void refreshTemplates();
+    // Cards of `availableTemplates` in a category ("All", "My Templates" or one of `categories`)
+    // that match every word of `search`
+    Q_INVOKABLE [[nodiscard]] QVariantList queryTemplates(const QString& category, const QString& search) const;
     Q_INVOKABLE bool applyTemplate(const QString& templateIdOrPath);
     Q_INVOKABLE bool importTemplateUrl(const QUrl& fileUrl);
     Q_INVOKABLE bool importTemplatePath(const QString& filePath);
@@ -75,6 +90,9 @@ public:
     Q_INVOKABLE bool replacePlaceholderSlot(const QString& slotId,
                                             const QString& assetId = QString(),
                                             int policyOverride = -1);
+
+    // Puts project media that is not used yet into the open places, in order, as one undo step.
+    Q_INVOKABLE bool fillEmptySlots();
 
     Q_INVOKABLE bool replacePlaceholderByClipId(const QString& clipId,
                                                 const QString& assetId = QString(),

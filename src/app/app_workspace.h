@@ -1,12 +1,30 @@
 #pragma once
 
+#include "controllers/audio_mixer_controller.h"
+#include "controllers/audio_studio_controller.h"
 #include "controllers/background_removal_controller.h"
 #include "controllers/caption_controller.h"
+#include "controllers/clip_tools_controller.h"
+#include "controllers/convert_controller.h"
 #include "controllers/export_controller.h"
+#include "controllers/favorites_controller.h"
+#include "controllers/font_controller.h"
+#include "controllers/image_studio_controller.h"
+#include "controllers/library_controller.h"
+#include "controllers/marker_controller.h"
+#include "controllers/mask_controller.h"
+#include "controllers/multicam_controller.h"
 #include "controllers/playback_controller.h"
 #include "controllers/project_controller.h"
+#include "controllers/scopes_controller.h"
+#include "controllers/share_controller.h"
+#include "controllers/shortcut_controller.h"
+#include "controllers/speech_controller.h"
 #include "controllers/template_controller.h"
+#include "controllers/text_preset_controller.h"
 #include "controllers/timeline_controller.h"
+#include "controllers/transition_preset_controller.h"
+#include "controllers/vfx_controller.h"
 #include "viewmodels/inspector_model.h"
 #include "viewmodels/keyframe_graph_model.h"
 #include "viewmodels/media_bin_model.h"
@@ -30,9 +48,27 @@ class AppWorkspace : public QObject {
     Q_PROPERTY(cutpro::app::InspectorModel* inspector READ inspector CONSTANT)
     Q_PROPERTY(cutpro::app::KeyframeGraphModel* keyframeGraph READ keyframeGraph CONSTANT)
     Q_PROPERTY(cutpro::app::ExportController* exporter READ exporter CONSTANT)
+    Q_PROPERTY(cutpro::app::ConvertController* converter READ converter CONSTANT)
+    Q_PROPERTY(cutpro::app::ShareController* sharing READ sharing CONSTANT)
     Q_PROPERTY(cutpro::app::TemplateController* templates READ templates CONSTANT)
+    Q_PROPERTY(cutpro::app::TransitionPresetController* transitionPresets READ transitionPresets CONSTANT)
+    Q_PROPERTY(cutpro::app::TextPresetController* textPresets READ textPresets CONSTANT)
+    Q_PROPERTY(cutpro::app::FontController* fonts READ fonts CONSTANT)
     Q_PROPERTY(cutpro::app::CaptionController* captions READ captions CONSTANT)
     Q_PROPERTY(cutpro::app::BackgroundRemovalController* bgRemoval READ bgRemoval CONSTANT)
+    Q_PROPERTY(cutpro::app::MaskController* masks READ masks CONSTANT)
+    Q_PROPERTY(cutpro::app::VfxController* vfx READ vfx CONSTANT)
+    Q_PROPERTY(cutpro::app::AudioMixerController* audioMixer READ audioMixer CONSTANT)
+    Q_PROPERTY(cutpro::app::AudioStudioController* audioStudio READ audioStudio CONSTANT)
+    Q_PROPERTY(cutpro::app::SpeechController* speech READ speech CONSTANT)
+    Q_PROPERTY(cutpro::app::ImageStudioController* images READ images CONSTANT)
+    Q_PROPERTY(cutpro::app::LibraryController* library READ library CONSTANT)
+    Q_PROPERTY(cutpro::app::ScopesController* scopes READ scopes CONSTANT)
+    Q_PROPERTY(cutpro::app::ClipToolsController* clipTools READ clipTools CONSTANT)
+    Q_PROPERTY(cutpro::app::MarkerController* markers READ markers CONSTANT)
+    Q_PROPERTY(cutpro::app::MulticamController* multicam READ multicam CONSTANT)
+    Q_PROPERTY(cutpro::app::ShortcutController* shortcuts READ shortcuts CONSTANT)
+    Q_PROPERTY(cutpro::app::FavoritesController* favorites READ favorites CONSTANT)
 
 public:
     explicit AppWorkspace(std::filesystem::path appDataRoot = {}, QObject* parent = nullptr);
@@ -45,11 +81,31 @@ public:
     [[nodiscard]] InspectorModel* inspector() noexcept { return &inspectorModel_; }
     [[nodiscard]] KeyframeGraphModel* keyframeGraph() noexcept { return &keyframeGraphModel_; }
     [[nodiscard]] ExportController* exporter() noexcept { return &exportController_; }
+    [[nodiscard]] ConvertController* converter() noexcept { return &convertController_; }
+    [[nodiscard]] ShareController* sharing() noexcept { return &shareController_; }
     [[nodiscard]] TemplateController* templates() noexcept { return &templateController_; }
+    [[nodiscard]] TransitionPresetController* transitionPresets() noexcept {
+        return &transitionPresetController_;
+    }
+    [[nodiscard]] TextPresetController* textPresets() noexcept { return &textPresetController_; }
+    [[nodiscard]] FontController* fonts() noexcept { return &fontController_; }
     [[nodiscard]] CaptionController* captions() noexcept { return &captionController_; }
     [[nodiscard]] BackgroundRemovalController* bgRemoval() noexcept {
         return &bgRemovalController_;
     }
+    [[nodiscard]] MaskController* masks() noexcept { return &maskController_; }
+    [[nodiscard]] VfxController* vfx() noexcept { return &vfxController_; }
+    [[nodiscard]] AudioMixerController* audioMixer() noexcept { return &audioMixerController_; }
+    [[nodiscard]] AudioStudioController* audioStudio() noexcept { return &audioStudioController_; }
+    [[nodiscard]] SpeechController* speech() noexcept { return &speechController_; }
+    [[nodiscard]] ImageStudioController* images() noexcept { return &imageStudioController_; }
+    [[nodiscard]] LibraryController* library() noexcept { return &libraryController_; }
+    [[nodiscard]] ScopesController* scopes() noexcept { return &scopesController_; }
+    [[nodiscard]] ClipToolsController* clipTools() noexcept { return &clipToolsController_; }
+    [[nodiscard]] MarkerController* markers() noexcept { return &markerController_; }
+    [[nodiscard]] MulticamController* multicam() noexcept { return &multicamController_; }
+    [[nodiscard]] ShortcutController* shortcuts() noexcept { return &shortcutController_; }
+    [[nodiscard]] FavoritesController* favorites() noexcept { return &favoritesController_; }
 
     // Stops all background audio, decode, export, proxy, and autosave threads cleanly before exit.
     void shutdown();
@@ -62,9 +118,27 @@ private:
     InspectorModel inspectorModel_;
     KeyframeGraphModel keyframeGraphModel_;
     ExportController exportController_;
+    ConvertController convertController_;
+    ShareController shareController_;
     TemplateController templateController_;
+    TransitionPresetController transitionPresetController_;
+    TextPresetController textPresetController_;
+    FontController fontController_;
     CaptionController captionController_;
     BackgroundRemovalController bgRemovalController_;
+    MaskController maskController_;
+    VfxController vfxController_;
+    AudioMixerController audioMixerController_;
+    AudioStudioController audioStudioController_;
+    SpeechController speechController_;
+    ImageStudioController imageStudioController_;
+    LibraryController libraryController_;
+    ScopesController scopesController_;
+    ClipToolsController clipToolsController_;
+    MarkerController markerController_;
+    MulticamController multicamController_;
+    ShortcutController shortcutController_;
+    FavoritesController favoritesController_;
     bool shutDown_ = false;
 };
 

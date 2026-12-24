@@ -1,133 +1,70 @@
 #include <cutpro/export/presets/export_preset_registry.h>
 
+#include <utility>
+
 namespace cutpro::export_engine {
 
 ExportPresetRegistry::ExportPresetRegistry() {
-    presets_.reserve(6);
-
-    // 1. 1080p HD (Standard YouTube / Desktop MP4)
-    {
-        ExportPreset p;
-        p.id = "mp4_1080p";
-        p.name = "1080p HD (H.264)";
-        p.description = "Full HD 1920x1080 H.264 MP4 with 192 kbps AAC audio";
-        p.recommendedExtension = ".mp4";
-        p.settings.width = 1920;
-        p.settings.height = 1080;
-        p.settings.frameRate = core::kRate30;
-        p.settings.container = ExportContainer::Mp4;
-        p.settings.videoCodec = VideoCodecPreference::H264;
-        p.settings.audioCodec = AudioCodecPreference::Aac;
-        p.settings.videoBitrateBps = 12'000'000ULL;
-        p.settings.audioBitrateBps = 192'000ULL;
-        p.settings.sampleRate = 48000;
-        p.settings.gopSize = 60;
-        p.settings.colorSpace = core::ColorSpace::bt709Limited();
-        p.settings.fastStart = true;
+    const auto add = [this](const char* id, const char* name, const char* description, PresetGroup group, ExportOptions options,
+                            double maxSeconds = 0.0, bool upright = false) {
+        ExportPreset p{id, name, description, group, normalized(options), maxSeconds, upright, {}, {}};
+        p.recommendedExtension = extensionOf(options.container);
+        ExportSource canvas;
+        canvas.seconds = 60.0;
+        if (upright) std::swap(canvas.width, canvas.height);
+        if (auto settings = resolveExport(p.options, canvas); settings) p.settings = std::move(settings.value());
         presets_.push_back(std::move(p));
+    };
+    const auto video = [](std::uint32_t shortSide, int quality = 60) {
+        ExportOptions o;
+        o.shortSide = shortSide;
+        o.quality = quality;
+        return o;
+    };
+
+    add("mp4_1080p", "1080p HD", "Plays everywhere. The right choice for most videos.", PresetGroup::General, video(1080));
+    add("mp4_2k", "2K (1440p)", "Sharper than HD on large monitors.", PresetGroup::General, video(1440));
+    {
+        ExportOptions o = video(2160);
+        o.audioKbps = 256;
+        add("mp4_4k", "4K Ultra HD", "The sharpest picture for large screens.", PresetGroup::General, o);
     }
-
-    // 2. 4K UHD (3840x2160 MP4)
     {
-        ExportPreset p;
-        p.id = "mp4_4k";
-        p.name = "4K UHD (H.264)";
-        p.description = "Ultra HD 3840x2160 H.264 MP4 with 256 kbps AAC audio";
-        p.recommendedExtension = ".mp4";
-        p.settings.width = 3840;
-        p.settings.height = 2160;
-        p.settings.frameRate = core::kRate30;
-        p.settings.container = ExportContainer::Mp4;
-        p.settings.videoCodec = VideoCodecPreference::H264;
-        p.settings.audioCodec = AudioCodecPreference::Aac;
-        p.settings.videoBitrateBps = 40'000'000ULL;
-        p.settings.audioBitrateBps = 256'000ULL;
-        p.settings.sampleRate = 48000;
-        p.settings.gopSize = 60;
-        p.settings.colorSpace = core::ColorSpace::bt709Limited();
-        p.settings.fastStart = true;
-        presets_.push_back(std::move(p));
+        ExportOptions o = video(720, 40);
+        o.audioKbps = 128;
+        add("draft_720p", "Draft 720p", "Small and quick, to show a rough cut.", PresetGroup::General, o);
     }
-
-    // 3. 9:16 Vertical Social (TikTok / Reels / Shorts 1080x1920 MP4)
     {
-        ExportPreset p;
-        p.id = "social_vertical_9x16";
-        p.name = "9:16 Vertical Social (1080x1920)";
-        p.description = "Vertical 1080x1920 H.264 MP4 optimized for Shorts, Reels, and TikTok";
-        p.recommendedExtension = ".mp4";
-        p.settings.width = 1080;
-        p.settings.height = 1920;
-        p.settings.frameRate = core::kRate30;
-        p.settings.container = ExportContainer::Mp4;
-        p.settings.videoCodec = VideoCodecPreference::H264;
-        p.settings.audioCodec = AudioCodecPreference::Aac;
-        p.settings.videoBitrateBps = 12'000'000ULL;
-        p.settings.audioBitrateBps = 192'000ULL;
-        p.settings.sampleRate = 48000;
-        p.settings.gopSize = 60;
-        p.settings.colorSpace = core::ColorSpace::bt709Limited();
-        p.settings.fastStart = true;
-        presets_.push_back(std::move(p));
+        ExportOptions o = video(0);
+        o.container = ExportContainer::Mov;
+        o.videoCodec = VideoCodecPreference::ProRes;
+        add("mov_prores", "Master (ProRes)", "Very large files for more editing or archiving.", PresetGroup::General, o);
     }
-
-    // 4. Draft 720p (Fast review export)
     {
-        ExportPreset p;
-        p.id = "draft_720p";
-        p.name = "Draft 720p";
-        p.description = "Fast 1280x720 H.264 MP4 for quick client/rough-cut review";
-        p.recommendedExtension = ".mp4";
-        p.settings.width = 1280;
-        p.settings.height = 720;
-        p.settings.frameRate = core::kRate30;
-        p.settings.container = ExportContainer::Mp4;
-        p.settings.videoCodec = VideoCodecPreference::H264;
-        p.settings.audioCodec = AudioCodecPreference::Aac;
-        p.settings.videoBitrateBps = 4'000'000ULL;
-        p.settings.audioBitrateBps = 128'000ULL;
-        p.settings.sampleRate = 48000;
-        p.settings.gopSize = 30;
-        p.settings.colorSpace = core::ColorSpace::bt709Limited();
-        p.settings.fastStart = true;
-        presets_.push_back(std::move(p));
+        ExportOptions o = video(1080);
+        o.rateMode = RateMode::FileSize;
+        o.fileMegabytes = 25.0;
+        o.audioKbps = 128;
+        add("small_file", "Small file (25 MB)", "For chats and email. Uses a smaller picture when it has to.", PresetGroup::General, o);
     }
-
-    // 5. Audio-Only M4A (AAC)
     {
-        ExportPreset p;
-        p.id = "audio_m4a";
-        p.name = "Audio Only (M4A / AAC)";
-        p.description = "Compressed stereo AAC audio in M4A container";
-        p.recommendedExtension = ".m4a";
-        p.settings.width = 0;
-        p.settings.height = 0;
-        p.settings.container = ExportContainer::M4a;
-        p.settings.videoCodec = VideoCodecPreference::None;
-        p.settings.audioCodec = AudioCodecPreference::Aac;
-        p.settings.audioBitrateBps = 256'000ULL;
-        p.settings.sampleRate = 48000;
-        p.settings.includeAudio = true;
-        p.settings.fastStart = true;
-        presets_.push_back(std::move(p));
+        ExportOptions o = video(1080, 75);
+        o.audioKbps = 320;
+        add("youtube", "YouTube", "1080p with room for YouTube's own compression.", PresetGroup::Social, o);
     }
-
-    // 6. Audio-Only WAV (Lossless 16-bit PCM)
+    add("social_vertical_9x16", "Shorts, Reels, TikTok", "1080p for upright videos of up to 3 minutes.", PresetGroup::Social, video(1080), 180.0, true);
     {
-        ExportPreset p;
-        p.id = "audio_wav";
-        p.name = "Audio Only (WAV 16-bit PCM)";
-        p.description = "Uncompressed stereo 16-bit PCM audio in WAV container";
-        p.recommendedExtension = ".wav";
-        p.settings.width = 0;
-        p.settings.height = 0;
-        p.settings.container = ExportContainer::Wav;
-        p.settings.videoCodec = VideoCodecPreference::None;
-        p.settings.audioCodec = AudioCodecPreference::PcmS16Le;
-        p.settings.sampleRate = 48000;
-        p.settings.includeAudio = true;
-        p.settings.fastStart = false;
-        presets_.push_back(std::move(p));
+        ExportOptions o = video(1080);
+        o.audioKbps = 128;
+        add("x_post", "X", "1080p for posts of up to 140 seconds.", PresetGroup::Social, o, 140.0);
+    }
+    {
+        ExportOptions o;
+        o.container = ExportContainer::M4a;
+        o.audioKbps = 256;
+        add("audio_m4a", "Sound (M4A)", "Compressed sound without the picture.", PresetGroup::Sound, o);
+        o.container = ExportContainer::Wav;
+        add("audio_wav", "Sound (WAV)", "Uncompressed sound without the picture.", PresetGroup::Sound, o);
     }
 }
 

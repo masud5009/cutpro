@@ -6,6 +6,8 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdlib>
+#include <cstring>
+#include <fstream>
 #include <vector>
 
 namespace cutpro::media {
@@ -43,6 +45,45 @@ namespace {
             }
             return deg;
         }
+    }
+    return 0;
+}
+
+// How far a camera picture has to be turned clockwise, from its EXIF block
+[[nodiscard]] int readExifRotation(const std::filesystem::path& filePath) {
+    std::ifstream in(filePath, std::ios::binary);
+    std::vector<std::uint8_t> d(256U * 1024U);
+    in.read(reinterpret_cast<char*>(d.data()), static_cast<std::streamsize>(d.size()));
+    d.resize(static_cast<std::size_t>(std::max<std::streamsize>(0, in.gcount())));
+    if (d.size() < 4 || d[0] != 0xFF || d[1] != 0xD8) {
+        return 0;
+    }
+    for (std::size_t at = 2; at + 4 <= d.size() && d[at] == 0xFF && d[at + 1] != 0xDA;) {
+        const std::size_t length = (static_cast<std::size_t>(d[at + 2]) << 8U) | d[at + 3];
+        const std::size_t end = std::min(d.size(), at + 2 + length);
+        const std::size_t tiff = at + 10;
+        if (d[at + 1] != 0xE1 || tiff + 8 > end || std::memcmp(&d[at + 4], "Exif\0\0", 6) != 0) {
+            at += 2 + std::max<std::size_t>(2, length);
+            continue;
+        }
+        const bool little = d[tiff] == 'I';
+        const auto number = [&](std::size_t p, std::size_t bytes) {
+            std::size_t v = 0;
+            for (std::size_t i = 0; i < bytes && p + i < end; ++i) {
+                v |= static_cast<std::size_t>(d[p + i]) << (8U * (little ? i : bytes - 1 - i));
+            }
+            return v;
+        };
+        const std::size_t table = tiff + number(tiff + 4, 4);
+        const std::size_t entries = table + 2 <= end ? number(table, 2) : 0;
+        for (std::size_t i = 0; i < entries && table + 2 + 12 * (i + 1) <= end; ++i) {
+            const std::size_t entry = table + 2 + 12 * i;
+            if (number(entry, 2) == 0x0112) {
+                const std::size_t orientation = number(entry + 8, 2);
+                return orientation == 3 ? 180 : orientation == 6 ? 90 : orientation == 8 ? 270 : 0;
+            }
+        }
+        return 0;
     }
     return 0;
 }
@@ -253,7 +294,11 @@ core::Result<ProbedMediaInfo> MediaProber::probeFile(const std::filesystem::path
     if (asset.video.has_value() && asset.audio.has_value()) {
         asset.kind = core::MediaKind::VideoAudio;
     } else if (asset.video.has_value()) {
-        asset.kind = core::MediaKind::Video;
+        const bool still = result.containerFormat == "image2" || result.containerFormat.ends_with("_pipe");
+        asset.kind = still ? core::MediaKind::Image : core::MediaKind::Video;
+        if (still && asset.video->rotationDegrees == 0) {
+            asset.video->rotationDegrees = readExifRotation(filePath);
+        }
     } else {
         asset.kind = core::MediaKind::Audio;
     }
@@ -278,6 +323,9 @@ core::Result<ProbedMediaInfo> MediaProber::probeFile(const std::filesystem::path
         }
     }
     asset.duration = bestDuration;
+    if (asset.kind == core::MediaKind::Image) {
+        asset.duration = core::RationalTime{0, bestDuration.rate()}; // Can be shown for any time
+    }
 
     return result;
 }

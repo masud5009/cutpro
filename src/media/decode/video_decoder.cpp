@@ -10,6 +10,58 @@
 
 namespace cutpro::media {
 
+namespace {
+
+// 8-bit alpha of a frame in system memory; empty when it has none or is opaque everywhere
+[[nodiscard]] std::vector<std::uint8_t> extractAlpha(const AVFrame& frame) {
+    const auto format = static_cast<AVPixelFormat>(frame.format);
+    const AVPixFmtDescriptor* desc = av_pix_fmt_desc_get(format);
+    if (desc == nullptr || (desc->flags & AV_PIX_FMT_FLAG_ALPHA) == 0) {
+        return {};
+    }
+    const auto width = static_cast<std::size_t>(frame.width);
+    const auto height = static_cast<std::size_t>(frame.height);
+    std::vector<std::uint8_t> out(width * height);
+    bool opaque = true;
+    if (format == AV_PIX_FMT_PAL8) {
+        std::array<std::uint32_t, 256> palette{};
+        std::memcpy(palette.data(), frame.data[1], sizeof(palette));
+        for (std::size_t y = 0; y < height; ++y) {
+            const std::uint8_t* row = frame.data[0] + static_cast<std::ptrdiff_t>(y) * frame.linesize[0];
+            for (std::size_t x = 0; x < width; ++x) {
+                const auto a = static_cast<std::uint8_t>(palette[row[x]] >> 24U);
+                out[y * width + x] = a;
+                opaque = opaque && a == 255;
+            }
+        }
+    } else {
+        const int component = desc->nb_components - 1;
+        const int depth = desc->comp[component].depth;
+        const auto top = static_cast<std::uint32_t>((1U << depth) - 1U);
+        std::vector<std::uint16_t> line(width);
+        for (std::size_t y = 0; y < height; ++y) {
+            av_read_image_line2(line.data(), const_cast<const std::uint8_t**>(frame.data), frame.linesize, desc, 0,
+                                static_cast<int>(y), component, frame.width, 0, sizeof(std::uint16_t));
+            for (std::size_t x = 0; x < width; ++x) {
+                const auto a = static_cast<std::uint8_t>((line[x] * 255U + top / 2U) / top);
+                out[y * width + x] = a;
+                opaque = opaque && a == 255;
+            }
+        }
+    }
+    return opaque ? std::vector<std::uint8_t>{} : out;
+}
+
+[[nodiscard]] int swsMatrix(core::MatrixCoefficients m) noexcept {
+    switch (m) {
+        case core::MatrixCoefficients::BT601: return SWS_CS_ITU601;
+        case core::MatrixCoefficients::BT2020NCL: return SWS_CS_BT2020;
+        default: return SWS_CS_ITU709;
+    }
+}
+
+} // namespace
+
 struct VideoDecoder::Impl {
     std::filesystem::path filePath;
     VideoDecoderOptions options;
@@ -18,6 +70,8 @@ struct VideoDecoder::Impl {
     ffmpeg::CodecContextPtr codecCtx;
     ffmpeg::BufferRefPtr hwDeviceCtx;
     ffmpeg::SwsContextPtr swsCtx;
+    const SwsContext* swsColorsSetOn = nullptr;
+    core::ColorSpace swsColors;
     ffmpeg::PacketPtr scratchPkt;
     ffmpeg::FramePtr scratchFrame;
     ffmpeg::FramePtr scratchSwFrame;
@@ -305,6 +359,30 @@ struct VideoDecoder::Impl {
         out->format = targetFormat;
         out->width = static_cast<std::uint32_t>(src->width);
         out->height = static_cast<std::uint32_t>(src->height);
+        out->colorSpace = ffmpeg::mapColorSpace(
+            src->color_primaries != AVCOL_PRI_UNSPECIFIED
+                ? src->color_primaries
+                : fmtCtx->streams[videoStreamIndex]->codecpar->color_primaries,
+            src->color_trc != AVCOL_TRC_UNSPECIFIED
+                ? src->color_trc
+                : fmtCtx->streams[videoStreamIndex]->codecpar->color_trc,
+            src->colorspace != AVCOL_SPC_UNSPECIFIED
+                ? src->colorspace
+                : fmtCtx->streams[videoStreamIndex]->codecpar->color_space,
+            src->color_range != AVCOL_RANGE_UNSPECIFIED
+                ? src->color_range
+                : fmtCtx->streams[videoStreamIndex]->codecpar->color_range,
+            src->width,
+            src->height);
+        const bool isRgb = swDesc != nullptr && ((swDesc->flags & AV_PIX_FMT_FLAG_RGB) != 0 || srcFmt == AV_PIX_FMT_PAL8);
+        if (isRgb) {
+            // Pictures and RGB video become full range BT.709, whatever their size is
+            out->colorSpace.matrix = core::MatrixCoefficients::BT709;
+            out->colorSpace.range = core::ColorRange::Full;
+        } else if (srcFmt == AV_PIX_FMT_YUVJ420P || srcFmt == AV_PIX_FMT_YUVJ422P || srcFmt == AV_PIX_FMT_YUVJ444P ||
+                   srcFmt == AV_PIX_FMT_YUVJ440P) {
+            out->colorSpace.range = core::ColorRange::Full;
+        }
         const std::uint32_t uvRows = (out->height + 1U) / 2U;
         const std::uint32_t uvCols = (out->width + 1U) / 2U;
 
@@ -351,6 +429,15 @@ struct VideoDecoder::Impl {
                                  "sws_getCachedContext failed for NV12/P010 conversion");
             }
             swsCtx.reset(cachedSws);
+            // Keep the matrix and the range of the source, so the frame is what its label says
+            if (swsColorsSetOn != cachedSws || swsColors != out->colorSpace) {
+                const int matrix = swsMatrix(out->colorSpace.matrix);
+                const int full = out->colorSpace.range == core::ColorRange::Full ? 1 : 0;
+                (void)sws_setColorspaceDetails(cachedSws, sws_getCoefficients(matrix), full, sws_getCoefficients(matrix), full,
+                                               0, 1 << 16, 1 << 16);
+                swsColorsSetOn = cachedSws;
+                swsColors = out->colorSpace;
+            }
 
             std::uint8_t* dstData[4] = {
                 out->planeY.data(), out->planeUV.data(), nullptr, nullptr};
@@ -362,6 +449,10 @@ struct VideoDecoder::Impl {
             if (scaledH <= 0) {
                 return core::Err(core::ErrorCode::InvalidState, "sws_scale failed");
             }
+        }
+
+        if (!usedHw) {
+            out->planeA = extractAlpha(*src);
         }
 
         // Timestamp & VFR initial duration calculation
@@ -391,21 +482,6 @@ struct VideoDecoder::Impl {
             out->duration = core::RationalTime{nomTicks, streamRate};
         }
 
-        out->colorSpace = ffmpeg::mapColorSpace(
-            src->color_primaries != AVCOL_PRI_UNSPECIFIED
-                ? src->color_primaries
-                : fmtCtx->streams[videoStreamIndex]->codecpar->color_primaries,
-            src->color_trc != AVCOL_TRC_UNSPECIFIED
-                ? src->color_trc
-                : fmtCtx->streams[videoStreamIndex]->codecpar->color_trc,
-            src->colorspace != AVCOL_SPC_UNSPECIFIED
-                ? src->colorspace
-                : fmtCtx->streams[videoStreamIndex]->codecpar->color_space,
-            src->color_range != AVCOL_RANGE_UNSPECIFIED
-                ? src->color_range
-                : fmtCtx->streams[videoStreamIndex]->codecpar->color_range,
-            src->width,
-            src->height);
         out->usedHardwareDecode = usedHw;
         out->backend = usedHw ? activeBackend : ActiveDecodeBackend::Software;
         return out;
@@ -485,12 +561,21 @@ struct VideoDecoder::Impl {
         return std::shared_ptr<VideoFrame>{nullptr};
     }
 
+    [[nodiscard]] bool isStill() const noexcept {
+        const std::string_view container = fmtCtx->iformat != nullptr ? fmtCtx->iformat->name : "";
+        return container == "image2" || container.ends_with("_pipe");
+    }
+
     void seekToTimestamp(const core::RationalTime& queryPts) {
         const std::int64_t relTicks =
             std::max<std::int64_t>(0, queryPts.rescaledTo(streamRate, core::RoundingMode::Floor).value());
         const std::int64_t targetStreamTs = streamStartPts + relTicks;
 
-        (void)av_seek_frame(fmtCtx.get(), videoStreamIndex, targetStreamTs, AVSEEK_FLAG_BACKWARD);
+        // The only packet of a picture file is already waiting in the demuxer, and seeking would
+        // discard it for good
+        if (!isStill()) {
+            (void)av_seek_frame(fmtCtx.get(), videoStreamIndex, targetStreamTs, AVSEEK_FLAG_BACKWARD);
+        }
         avcodec_flush_buffers(codecCtx.get());
 
         lastDelivered.reset();
@@ -525,6 +610,10 @@ struct VideoDecoder::Impl {
         if (!targetPts.isValid()) {
             return core::Err(core::ErrorCode::InvalidArgument,
                              "Invalid targetPts passed to decodeFrameAt");
+        }
+
+        if (isStill() && lastDelivered != nullptr) {
+            return lastDelivered; // One picture for every time
         }
 
         const core::RationalTime queryPts =
@@ -620,6 +709,10 @@ struct VideoDecoder::Impl {
         if (!windowStartPts.isValid() || !windowEndPts.isValid()) {
             return core::Err(core::ErrorCode::InvalidArgument,
                              "Invalid windowStartPts or windowEndPts in decodeRange");
+        }
+
+        if (isStill() && lastDelivered != nullptr) {
+            return std::vector<std::shared_ptr<const VideoFrame>>{lastDelivered};
         }
 
         const core::RationalTime startPts =

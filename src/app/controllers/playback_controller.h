@@ -9,6 +9,8 @@
 #include <cutpro/audio/engine/lock_free_pcm_ring_buffer.h>
 #include <cutpro/audio/engine/master_audio_clock.h>
 #include <cutpro/core/jobs/scrub_coalescer.h>
+#include <cutpro/core/model/multicam.h>
+#include <cutpro/core/timeline/sequence_snapshot.h>
 #include <cutpro/core/timeline/trim_tools.h>
 #include <cutpro/media/cache/frame_cache.h>
 #include <cutpro/media/decode/decoder_pool.h>
@@ -25,6 +27,7 @@
 #include <cstdint>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <stop_token>
 #include <thread>
 
@@ -101,6 +104,9 @@ public:
     [[nodiscard]] double sequenceAspectRatio() const noexcept { return sequenceAspectRatio_; }
 
     [[nodiscard]] const audio::MasterAudioClock& masterClock() const noexcept { return clock_; }
+    [[nodiscard]] audio::BusMeterSnapshot readMasterMeter() const noexcept;
+    [[nodiscard]] audio::BusMeterSnapshot readTrackMeter(std::string_view trackId) const noexcept;
+    void resetAudioClipIndicators() noexcept;
     [[nodiscard]] std::size_t gpuTextureBudgetBytes() const noexcept { return gpuTextureBudgetBytes_; }
     [[nodiscard]] std::shared_ptr<const render::RenderFrameDescriptor> latestFrameDescriptor() const;
     [[nodiscard]] std::shared_ptr<const render::DualRenderFrameDescriptor>
@@ -112,6 +118,14 @@ public:
     void setTrimMonitorState(const core::TrimMonitorState& state);
     void clearTrimMonitorState();
     [[nodiscard]] std::optional<core::TrimMonitorState> currentTrimMonitorState() const;
+
+    // All cameras of a group side by side, on the clock that they share
+    struct MulticamMonitor {
+        std::shared_ptr<const core::SequenceSnapshot> grid;
+        core::MulticamGroup group;
+    };
+    // Shows the cameras left of the program picture. Empty: only the program.
+    void setMulticamMonitor(std::optional<MulticamMonitor> monitor);
 
     [[nodiscard]] bool isTrimMonitorActive() const;
     [[nodiscard]] QString trimToolBadge() const;
@@ -171,7 +185,7 @@ private:
     std::unique_ptr<audio::AudioPrefetchWorker> audioPrefetchWorker_;
     std::unique_ptr<audio::AudioOutputDevice> audioDevice_;
 
-    media::DecoderPool decoderPool_{8};
+    media::DecoderPool decoderPool_{core::MulticamGroup::kMaxAngles + 1U};
     media::FrameCache frameCache_;
     core::ScrubCoalescer scrubCoalescer_;
 
@@ -181,6 +195,11 @@ private:
 
     mutable std::mutex trimMonitorMutex_;
     std::optional<core::TrimMonitorState> trimMonitorState_;
+
+    mutable std::mutex multicamMonitorMutex_;
+    std::optional<MulticamMonitor> multicamMonitor_;
+    // Decoding all cameras can take longer than one tick, and a new request drops the frame in work
+    std::atomic<bool> multicamFrameInWork_{false};
 
     mutable std::mutex matteCacheMutex_;
     std::shared_ptr<ai::AlphaMatteCache> alphaMatteCache_;

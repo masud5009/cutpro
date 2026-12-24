@@ -2,7 +2,7 @@
 
 #include <cutpro/core/result.h>
 #include <cutpro/core/timeline/sequence_snapshot.h>
-#include <cutpro/export/presets/export_preset_registry.h>
+#include <cutpro/export/presets/export_settings.h>
 
 #include <atomic>
 #include <cstdint>
@@ -30,6 +30,7 @@ struct ExportProgress {
     std::uint64_t currentFrame = 0;
     std::uint64_t totalFrames = 0;
     double elapsedSeconds = 0.0;
+    int attempt = 1; // Above 1 while a file that came out too large is made again
 };
 
 struct ExportResult {
@@ -40,6 +41,11 @@ struct ExportResult {
     std::uint64_t encodedAudioSamples = 0;
     double elapsedMs = 0.0;
     bool bypassedProxies = true;
+    std::uint64_t fileBytes = 0;
+    std::uint32_t width = 0;
+    std::uint32_t height = 0;
+    std::uint64_t videoBitrateBps = 0; // Asked of the encoder
+    bool withinMaxFileBytes = true;
 };
 
 using ExportProgressCallback = std::function<void(const ExportProgress&)>;
@@ -79,6 +85,13 @@ public:
     }
 
 private:
+    [[nodiscard]] static core::Result<ExportResult> runOnce(
+        const core::SequenceSnapshot& snapshot,
+        const ExportSettings& settings,
+        const ExportProgressCallback& onProgress,
+        std::stop_token stopToken,
+        std::uint64_t* tooLargeBytes);
+
     std::atomic<bool> running_{false};
     std::jthread worker_;
 };

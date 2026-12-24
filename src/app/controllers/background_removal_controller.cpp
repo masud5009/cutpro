@@ -341,6 +341,15 @@ void BackgroundRemovalController::setClipInvert(bool invert) {
                      [invert](core::BackgroundRemovalSettings& bg) { bg.invert = invert; });
 }
 
+std::filesystem::path BackgroundRemovalController::availableModelPath() const {
+    if (!selectedModelAvailable()) {
+        return {};
+    }
+    const std::filesystem::path path = ai::OnnxSessionFactory::resolveMattingModelPath(
+        selectedModelId_.toStdString(), mattingModelsDir_, qStringToPath(customModelFilePath_.trimmed()));
+    return ai::OnnxSessionFactory::validatePermissiveModelFileName(path) ? path : std::filesystem::path{};
+}
+
 void BackgroundRemovalController::refreshModelStatus() {
     Q_EMIT modelStatusChanged();
 }

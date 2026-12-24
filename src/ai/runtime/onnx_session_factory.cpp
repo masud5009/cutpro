@@ -209,13 +209,13 @@ core::Result<OnnxSessionLease> OnnxSessionFactory::acquireSession(
     std::error_code ec;
     if (!std::filesystem::exists(modelPath, ec) || !std::filesystem::is_regular_file(modelPath, ec)) {
         return core::Err(core::ErrorCode::NotFound,
-                         "ONNX matting model file not found: " + fsPathToUtf8(modelPath));
+                         "ONNX model file not found: " + fsPathToUtf8(modelPath));
     }
 
     const std::uintmax_t fileBytes = std::filesystem::file_size(modelPath, ec);
     if (ec || fileBytes < 16U) {
         return core::Err(core::ErrorCode::IoError,
-                         "ONNX matting model file is empty or unreadable: " +
+                         "ONNX model file is empty or unreadable: " +
                              fsPathToUtf8(modelPath));
     }
 

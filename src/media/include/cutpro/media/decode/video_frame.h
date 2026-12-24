@@ -39,6 +39,8 @@ struct VideoFrame {
     std::uint32_t strideUV = 0;
     std::vector<std::uint8_t> planeY;
     std::vector<std::uint8_t> planeUV;
+    // 8-bit straight alpha, `width` bytes per row. Empty when the picture is opaque.
+    std::vector<std::uint8_t> planeA;
 
     core::RationalTime pts{0, core::Rational{1, 1}};
     core::RationalTime duration{0, core::Rational{1, 1}};
@@ -48,7 +50,7 @@ struct VideoFrame {
     ActiveDecodeBackend backend = ActiveDecodeBackend::Software;
 
     [[nodiscard]] std::size_t byteSize() const noexcept {
-        return planeY.size() + planeUV.size();
+        return planeY.size() + planeUV.size() + planeA.size();
     }
 };
 

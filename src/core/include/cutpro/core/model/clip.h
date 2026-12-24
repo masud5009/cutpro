@@ -4,13 +4,16 @@
 #include <cutpro/core/model/animatable.h>
 #include <cutpro/core/model/audio_model.h>
 #include <cutpro/core/model/captions_and_templates.h>
+#include <cutpro/core/model/clip_animation.h>
 #include <cutpro/core/model/color_grade.h>
 #include <cutpro/core/model/effects.h>
 #include <cutpro/core/model/ids.h>
 #include <cutpro/core/model/mask.h>
 #include <cutpro/core/model/media_asset.h>
+#include <cutpro/core/model/multicam.h>
 #include <cutpro/core/model/time_remap.h>
 #include <cutpro/core/model/transform.h>
+#include <cutpro/core/model/vfx_effects.h>
 #include <cutpro/core/time/time_range.h>
 
 #include <filesystem>
@@ -115,6 +118,9 @@ struct Clip {
     std::vector<EffectInstance> effects;
     AudioClipSettings audioSettings;
     BackgroundRemovalSettings backgroundRemoval{};
+    StabilizationSettings stabilization{};
+    ClipAnimationSettings animation{};
+    std::optional<MulticamClipRef> multicam;
 
     [[nodiscard]] TimeRange timelineRange() const noexcept {
         return TimeRange{timelineStart, duration};
@@ -122,6 +128,10 @@ struct Clip {
 
     [[nodiscard]] RationalTime mapToSourceTime(const RationalTime& clipLocalTime) const {
         return timeRemap.mapToSourceTime(clipLocalTime, sourceIn, duration);
+    }
+
+    [[nodiscard]] RationalTime mapToExactSourceTime(const RationalTime& clipLocalTime) const {
+        return timeRemap.mapToExactSourceTime(clipLocalTime, sourceIn, duration);
     }
 
     [[nodiscard]] RationalTime mapSourceTimeToClipTime(

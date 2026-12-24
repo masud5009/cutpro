@@ -378,9 +378,9 @@ TEST(KeyframeEditorCoreTest,
         EXPECT_EQ(listChannelKeyframes(clip, spec.id).size(), 2U) << spec.key;
     }
 
-    // Deduplicated clip keyframe timestamps (`0` + 12 distinct `fOffset` values = 13 markers)
+    // Deduplicated clip keyframe timestamps (`0` + `kKeyframeChannelCount` distinct `fOffset` values)
     const auto allMarkers = collectAllClipKeyframeTimes(clip);
-    EXPECT_EQ(allMarkers.size(), 13U);
+    EXPECT_EQ(allMarkers.size(), kKeyframeChannelCount + 1U);
 
     v1.clips.push_back(clip);
     seq.tracks.push_back(v1);

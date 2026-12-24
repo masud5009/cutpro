@@ -52,6 +52,15 @@ public:
         return observedSeekGen_.load(std::memory_order_acquire);
     }
 
+    // Lock-free meter readouts forwarded directly from `MultiTrackMixer`.
+    [[nodiscard]] BusMeterSnapshot readMasterMeter() const noexcept {
+        return mixer_.readMasterMeter();
+    }
+    [[nodiscard]] BusMeterSnapshot readTrackMeter(std::string_view trackId) const noexcept {
+        return mixer_.readTrackMeter(trackId);
+    }
+    void resetClipAndHoldIndicators() noexcept { mixer_.resetClipAndHoldIndicators(); }
+
 private:
     void workerLoop(std::stop_token stopToken);
 

@@ -2,8 +2,12 @@
 
 #include <cutpro/core/math/color_space.h>
 #include <cutpro/core/math/vec.h>
+#include <cutpro/core/model/color_grade_ops.h>
 #include <cutpro/core/model/filter_preset_catalog.h>
+#include <cutpro/core/model/time_remap.h>
 #include <cutpro/core/model/transform.h>
+#include <cutpro/core/model/vfx_effects.h>
+#include <cutpro/core/model/video_fx_catalog.h>
 #include <cutpro/media/decode/video_frame.h>
 
 #include <algorithm>
@@ -12,6 +16,7 @@
 #include <cstdint>
 #include <memory>
 #include <optional>
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -85,6 +90,10 @@ struct EvaluatedTransform2D {
     core::Vec2 position{0.0f, 0.0f};
     core::Vec2 scale{1.0f, 1.0f};
     float rotationDegrees = 0.0f;
+    float rotateXDegrees = 0.0f;
+    float rotateYDegrees = 0.0f;
+    float perspectiveStrength = 1.0f;
+    float zDepthOffset = 0.0f;
     core::Vec2 anchor{0.5f, 0.5f};
     bool flipHorizontal = false;
     bool flipVertical = false;
@@ -100,6 +109,10 @@ struct EvaluatedTransform2D {
         out.position = t.evaluatePosition(clipLocalTime);
         out.scale = t.evaluateScale(clipLocalTime);
         out.rotationDegrees = t.rotationDegrees.evaluate(clipLocalTime);
+        out.rotateXDegrees = std::clamp(t.rotateXDegrees.evaluate(clipLocalTime), -85.0f, 85.0f);
+        out.rotateYDegrees = std::clamp(t.rotateYDegrees.evaluate(clipLocalTime), -85.0f, 85.0f);
+        out.perspectiveStrength = std::clamp(t.perspectiveStrength, 0.15f, 2.5f);
+        out.zDepthOffset = std::clamp(t.zDepthOffset.evaluate(clipLocalTime), -1.5f, 1.5f);
         out.anchor = t.anchor.evaluate(clipLocalTime);
         out.flipHorizontal = t.flipHorizontal;
         out.flipVertical = t.flipVertical;
@@ -111,9 +124,65 @@ struct EvaluatedTransform2D {
     }
 };
 
+struct R8MattePlane;
+
 struct FilterRenderParams {
     core::FilterLookParams look{};
     float intensity = 1.0f; // [0.0 .. 1.0]; 0.0 is exact identity
+    std::shared_ptr<const R8MattePlane> effectMask;
+};
+
+struct ChromaKeyRenderParams {
+    core::ChromaKeySettings settings{};
+    std::shared_ptr<const R8MattePlane> effectMask;
+};
+
+struct MotionBlurRenderParams {
+    core::MotionBlurSettings settings{};
+    core::MotionBlurVelocity2D velocity{};
+    std::shared_ptr<const R8MattePlane> effectMask;
+};
+
+struct VideoFxPassParams {
+    core::VideoFxShaderPass shaderPass = core::VideoFxShaderPass::Stylize;
+    int shaderMode = 0;
+    float intensity = 0.0f;
+    float speed = 1.0f;
+    float paramA = 0.50f;
+    float paramB = 0.50f;
+    core::ColorRGBA tintColor{1.0f, 1.0f, 1.0f, 1.0f};
+    float timeSeconds = 0.0f;
+    std::shared_ptr<const R8MattePlane> effectMask;
+};
+
+struct SubframeBlendParams {
+    std::shared_ptr<const media::VideoFrame> nextVideoFrame;
+    float alpha01 = 0.0f;
+    core::FrameBlendMode mode = core::FrameBlendMode::FrameBlend;
+};
+
+// Pre-packed 2D strip atlas (`width = N * N`, `height = N`) representing a `.cube` 3D LUT
+// (`x = ib * N + ir`, `y = ig`) in both `RGBA16F` and `RGBA8` layouts.
+struct PackedCubeLut2D {
+    std::string cacheKey;
+    std::uint32_t lutSize = 0;
+    std::uint32_t atlasWidth = 0;
+    std::uint32_t atlasHeight = 0;
+    core::Vec3 domainMin{0.0f, 0.0f, 0.0f};
+    core::Vec3 domainMax{1.0f, 1.0f, 1.0f};
+    std::vector<std::uint16_t> rgba16fHalfWords;
+    std::vector<std::uint8_t> rgba8Pixels;
+
+    [[nodiscard]] std::size_t byteSize() const noexcept {
+        return rgba16fHalfWords.size() * sizeof(std::uint16_t) + rgba8Pixels.size();
+    }
+};
+
+struct ColorGradeRenderParams {
+    core::ColorGrade grade{};
+    core::BakedColorCurveLut bakedCurves{};
+    std::shared_ptr<const PackedCubeLut2D> packedLut3D;
+    float evaluatedLutIntensity = 0.0f;
 };
 
 // Single-channel 8-bit grayscale (`R8`, `1 byte/px`) alpha matte payload for GPU compositing.
@@ -144,6 +213,9 @@ struct MatteRenderParams {
 };
 
 struct TransitionSubPass;
+struct RenderFrameDescriptor;
+
+inline constexpr int kMaxRenderNestingDepth = 8;
 
 struct LayerRenderItem {
     std::shared_ptr<const media::VideoFrame> videoFrame;
@@ -152,24 +224,52 @@ struct LayerRenderItem {
     // Optional single-channel `R8` AI background-removal alpha matte bound to `nv12_layer.frag`.
     std::shared_ptr<const R8MattePlane> alphaMatte;
     std::optional<MatteRenderParams> matteParams;
+    // Optional pre-combined single-channel `R8` user mask (`Clip::masks`: Rect/Ellipse/BezierPath
+    // with per-mask expansion, feather, invert, opacity, and Add/Subtract/Intersect Boolean ops).
+    std::shared_ptr<const R8MattePlane> userMask;
     // When non-null, this item represents a GPU transition blending `outgoingLayers` -> `incomingLayers`.
     std::shared_ptr<TransitionSubPass> transitionPass;
+    // When non-null, this item renders an isolated child `SequenceSnapshot` offscreen (`RGBA8`,
+    // transparent clear) before applying this parent clip's `Transform2D`, `Crop`, `Filter`,
+    // `ColorGrade`, `opacity`, and `BlendMode`.
+    std::shared_ptr<RenderFrameDescriptor> nestedSequencePass;
+    // When true, snapshots the accumulated lower tracks (`V1..Vk-1`), evaluates `filter` and/or
+    // `colorGrade` on that snapshot, and composites the result back onto the backdrop without
+    // leaking to parent sequences or affecting higher tracks (`Vk+1..Vn`).
+    bool isAdjustmentLayer = false;
+    // When true, renders this layer scaled-to-fill into a 1/4-resolution pooled target and runs a
+    // 2-pass separable Gaussian blur + subtle darken behind letterboxed/pillarboxed canvas media.
+    bool isBlurBackdrop = false;
+    float blurBackdropStrength = 0.65f;
+    float blurBackdropDarken = 0.12f;
+    bool edgeMirrorPadding = false;
+    float mirrorZoomRatio = 1.0f;
+    std::optional<SubframeBlendParams> subframeBlend;
+    std::optional<ChromaKeyRenderParams> chromaKey;
     std::optional<FilterRenderParams> filter;
+    std::optional<ColorGradeRenderParams> colorGrade;
+    std::vector<VideoFxPassParams> videoFxPasses;
+    std::optional<MotionBlurRenderParams> motionBlur;
     EvaluatedTransform2D transform{};
     SpatialFitMode fitMode = SpatialFitMode::Fit;
     float opacity = 1.0f;
     int sourceRotationDegrees = 0;
-    core::BlendMode blendMode = core::BlendMode::Normal; // Extension seam for Phase 4
+    core::BlendMode blendMode = core::BlendMode::Normal;
 };
 
 struct TransitionSubPass {
     std::vector<LayerRenderItem> outgoingLayers;
     std::vector<LayerRenderItem> incomingLayers;
-    int shaderMode = 0;     // 0..10 matching `transition.frag`
+    int shaderMode = 0;     // 0..21 `transition.frag`, 22..32 `transition_advanced.frag`
     float progress01 = 0.0f; // [0.0 .. 1.0]
     float softness = 0.06f;
     float blurRadius = 0.035f;
     float zoomFactor = 1.6f;
+    float directionAngleDegrees = 0.0f; // 0 = right, 90 = down
+    core::ColorRGBA colorTint{1.0f, 1.0f, 1.0f, 0.0f}; // `a` = strength
+    // Shape reveals and doors run backwards (incoming closes in); luma wipes invert the matte.
+    bool invert = false;
+    std::shared_ptr<const R8MattePlane> lumaMatte; // Null = linear left-to-right gradient
 };
 
 struct RenderFrameDescriptor {

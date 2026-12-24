@@ -325,6 +325,9 @@ Result<TemplatePackage> exportProjectToTemplate(const Project& sourceProject,
         phAsset.name = "[Placeholder] " + slot.label;
         phAsset.filePath.clear(); // Strictly strip local user filesystem path!
         phAsset.proxy = ProxyInfo{};
+        phAsset.beats.reset(); // Belong to the removed media
+        phAsset.licenseNote.clear();
+        phAsset.imageEdit.reset();
 
         // Ensure placeholder asset duration covers `sourceIn + clipSourceSpan` cleanly
         const double rate = primaryMut.clip->timeRemap.isFreezeFrame()
@@ -355,15 +358,32 @@ Result<TemplatePackage> exportProjectToTemplate(const Project& sourceProject,
     // 3. Prune any unreferenced `MediaAsset`s so unused local file paths never leak into `.cptpl`,
     //    and strip local proxy cache paths on any remaining non-placeholder assets.
     std::unordered_set<AssetId> referencedAssets;
+    pkgProj.multicams.clear();
     for (auto& [_, seq] : pkgProj.sequences) {
+        seq.masterBus.denoise.modelPath.clear();
         for (Track& tr : seq.tracks) {
+            tr.channelStrip.denoise.modelPath.clear();
+            for (Transition& transition : tr.transitions) {
+                // `custom_luma_wipe` falls back to a linear gradient until a new matte is picked
+                TransitionCatalog::writeLumaMattePath(transition, {});
+            }
             for (Clip& c : tr.clips) {
-                // Strip local `.onnx` / `.cpmt` filesystem paths on template export
+                c.multicam.reset(); // The recordings do not travel with a template
+                // Strip local `.onnx` / `.cpmt` / absolute `.cube` LUT filesystem paths on template export
+                c.audioSettings.denoise.modelPath.clear();
                 c.backgroundRemoval.modelPath.clear();
                 c.backgroundRemoval.matteCachePath.clear();
                 c.backgroundRemoval.matteCacheKey.clear();
                 c.backgroundRemoval.sourceFileSizeSnapshot = 0;
                 c.backgroundRemoval.sourceLastWriteTicksSnapshot = 0;
+                c.stabilization.sourceFileSizeSnapshot = 0;
+                c.stabilization.sourceLastWriteTicksSnapshot = 0;
+                c.stabilization.samples.clear();
+                c.stabilization.enabled = false;
+                if (c.colorGrade.lut.lutPath.is_absolute()) {
+                    c.colorGrade.lut.lutPath.clear();
+                    c.colorGrade.lut.enabled = false;
+                }
                 if (const auto* ms = std::get_if<MediaClipSource>(&c.source)) {
                     referencedAssets.insert(ms->assetId);
                 } else if (const auto* ss = std::get_if<StickerClipSource>(&c.source)) {
@@ -380,6 +400,7 @@ Result<TemplatePackage> exportProjectToTemplate(const Project& sourceProject,
             it = pkgProj.assets.erase(it);
         } else {
             it->second.proxy = ProxyInfo{};
+            it->second.imageEdit.reset(); // Names the original and other local files
             ++it;
         }
     }
@@ -630,6 +651,7 @@ std::vector<TemplatePackage> buildBuiltInStarterTemplates() {
         seq.name = "Reels 9:16";
         seq.width = 1080;
         seq.height = 1920;
+        seq.aspectLabel = "9:16";
         seq.frameRate = kRate30;
         seq.sampleRate = 48000;
 

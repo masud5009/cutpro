@@ -21,6 +21,9 @@ struct BuiltInStickerInfo {
     std::string stickerId;
     std::string displayName;
     bool animated = false;
+    std::string category = "Stickers";
+    std::string keywords; // More words the search finds it by
+    std::string svgName;  // Drawing in assets/stickers, without ".svg"
 };
 
 // Thread-safe, strictly byte-bounded LRU sticker loader & animated frame sampler (`Qt6::Gui` only).

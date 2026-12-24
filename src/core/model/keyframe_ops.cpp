@@ -21,6 +21,9 @@ constexpr std::array<KeyframeChannelSpec, kKeyframeChannelCount> kSpecs = {{
     {KeyframeChannelId::CropBottom, "crop_bottom", "Crop Bottom", "%", 0.0f, 0.0f, 0.95f, 100.0f, false},
     {KeyframeChannelId::AudioGainDb, "audio_gain_db", "Volume (Gain)", " dB", 0.0f, -60.0f, 12.0f, 1.0f, true},
     {KeyframeChannelId::AudioPan, "audio_pan", "Pan", "", 0.0f, -1.0f, 1.0f, 1.0f, true},
+    {KeyframeChannelId::RotateXDegrees, "rotate_x_deg", "3D Rotate X", " deg", 0.0f, -85.0f, 85.0f, 1.0f, false},
+    {KeyframeChannelId::RotateYDegrees, "rotate_y_deg", "3D Rotate Y", " deg", 0.0f, -85.0f, 85.0f, 1.0f, false},
+    {KeyframeChannelId::ZDepthOffset, "z_depth_offset", "3D Z Depth", "", 0.0f, -1.5f, 1.5f, 1.0f, false},
 }};
 
 const Rational kMicrosecondRate{1000000, 1};
@@ -180,6 +183,12 @@ void promoteUnifiedVec2IfNeeded(AnimatableProperty<Vec2>& vecProp,
             return clip.audioSettings.gainDb;
         case KeyframeChannelId::AudioPan:
             return clip.audioSettings.pan;
+        case KeyframeChannelId::RotateXDegrees:
+            return clip.transform.rotateXDegrees;
+        case KeyframeChannelId::RotateYDegrees:
+            return clip.transform.rotateYDegrees;
+        case KeyframeChannelId::ZDepthOffset:
+            return clip.transform.zDepthOffset;
     }
     return clip.opacity;
 }
@@ -255,6 +264,12 @@ void syncTransformStaticPairAfterEdit(Clip& clip, KeyframeChannelId channel, flo
             return &clip.audioSettings.gainDb;
         case KeyframeChannelId::AudioPan:
             return &clip.audioSettings.pan;
+        case KeyframeChannelId::RotateXDegrees:
+            return &clip.transform.rotateXDegrees;
+        case KeyframeChannelId::RotateYDegrees:
+            return &clip.transform.rotateYDegrees;
+        case KeyframeChannelId::ZDepthOffset:
+            return &clip.transform.zDepthOffset;
     }
     return &clip.opacity;
 }
@@ -432,6 +447,9 @@ std::vector<RationalTime> collectAllClipKeyframeTimes(const Clip& clip) {
     collectVec(clip.transform.scaleX.keyframes());
     collectVec(clip.transform.scaleY.keyframes());
     collectVec(clip.transform.rotationDegrees.keyframes());
+    collectVec(clip.transform.rotateXDegrees.keyframes());
+    collectVec(clip.transform.rotateYDegrees.keyframes());
+    collectVec(clip.transform.zDepthOffset.keyframes());
     collectVec(clip.transform.anchor.keyframes());
     collectVec(clip.transform.crop.left.keyframes());
     collectVec(clip.transform.crop.top.keyframes());
@@ -915,6 +933,148 @@ Result<void> applyChannelEasingPreset(Clip& clip,
 
     prop.setKeyframes(std::move(kfs));
     prop.recomputeSmoothTangents();
+    return Result<void>::ok();
+}
+
+// ============================================================================
+// Custom Spatial Motion Path Waypoint & Curve Helpers (Step B)
+// ============================================================================
+
+std::vector<MotionPathWaypoint> collectMotionPathWaypoints(const Clip& clip) {
+    std::vector<RationalTime> rawTimes;
+    auto pushValid = [&](const auto& kfs) {
+        for (const auto& kf : kfs) {
+            if (!kf.time.isNegative() &&
+                (clip.duration.value() <= 0 || kf.time <= clip.duration)) {
+                rawTimes.push_back(kf.time);
+            }
+        }
+    };
+
+    pushValid(clip.transform.positionX.keyframes());
+    pushValid(clip.transform.positionY.keyframes());
+    if (!clip.transform.positionX.isAnimated() && !clip.transform.positionY.isAnimated()) {
+        pushValid(clip.transform.position.keyframes());
+    }
+
+    if (rawTimes.empty()) {
+        return {};
+    }
+
+    std::sort(rawTimes.begin(), rawTimes.end());
+    const RationalTime dedupTol{1000, kMicrosecondRate}; // 1 ms merge tolerance
+    std::vector<RationalTime> mergedTimes;
+    mergedTimes.reserve(rawTimes.size());
+    for (const RationalTime& t : rawTimes) {
+        if (mergedTimes.empty() || (t - mergedTimes.back()) > dedupTol) {
+            mergedTimes.push_back(t);
+        }
+    }
+
+    std::vector<MotionPathWaypoint> waypoints;
+    waypoints.reserve(mergedTimes.size());
+    for (const RationalTime& wt : mergedTimes) {
+        MotionPathWaypoint wp;
+        wp.localTime = wt;
+        wp.position = clip.transform.evaluatePosition(wt);
+        wp.hasExplicitX =
+            findChannelKeyframeAt(clip, KeyframeChannelId::PositionX, wt, dedupTol).has_value();
+        wp.hasExplicitY =
+            findChannelKeyframeAt(clip, KeyframeChannelId::PositionY, wt, dedupTol).has_value();
+        waypoints.push_back(wp);
+    }
+    return waypoints;
+}
+
+std::vector<Vec2> sampleMotionPathCurve(const Clip& clip, std::size_t samplesPerSpan) {
+    const auto waypoints = collectMotionPathWaypoints(clip);
+    if (waypoints.size() < 2U) {
+        return {};
+    }
+
+    const std::size_t steps = std::clamp<std::size_t>(samplesPerSpan, 2U, 64U);
+    std::vector<Vec2> samples;
+    samples.reserve((waypoints.size() - 1U) * steps + 1U);
+
+    for (std::size_t seg = 0; seg + 1U < waypoints.size(); ++seg) {
+        const double t0 = waypoints[seg].localTime.toSecondsDouble();
+        const double t1 = waypoints[seg + 1U].localTime.toSecondsDouble();
+        const std::size_t limit = (seg + 2U == waypoints.size()) ? steps : (steps - 1U);
+        for (std::size_t k = 0; k <= limit; ++k) {
+            RationalTime sampleT = waypoints[seg].localTime;
+            if (k == steps) {
+                sampleT = waypoints[seg + 1U].localTime;
+            } else if (k > 0U) {
+                const double u = static_cast<double>(k) / static_cast<double>(steps);
+                const double tSec = t0 + (t1 - t0) * u;
+                sampleT = RationalTime{static_cast<std::int64_t>(std::llround(tSec * 1000000.0)),
+                                       kMicrosecondRate};
+            }
+            samples.push_back(clip.transform.evaluatePosition(sampleT));
+        }
+    }
+    return samples;
+}
+
+Result<void> moveMotionPathWaypoint(Clip& clip,
+                                    std::size_t waypointIndex,
+                                    Vec2 newPosition) {
+    const auto waypoints = collectMotionPathWaypoints(clip);
+    if (waypointIndex >= waypoints.size()) {
+        return Err(ErrorCode::OutOfRange, "Motion path waypoint index out of range");
+    }
+
+    const RationalTime targetTime = waypoints[waypointIndex].localTime;
+    const RationalTime matchTol{1500, kMicrosecondRate};
+
+    const KeyframeChannelSpec& specX = keyframeChannelSpec(KeyframeChannelId::PositionX);
+    const KeyframeChannelSpec& specY = keyframeChannelSpec(KeyframeChannelId::PositionY);
+    const float clampedX = std::clamp(newPosition.x, specX.minValue, specX.maxValue);
+    const float clampedY = std::clamp(newPosition.y, specY.minValue, specY.maxValue);
+
+    promoteUnifiedVec2IfNeeded(
+        clip.transform.position, clip.transform.positionX, clip.transform.positionY);
+
+    auto upsertSmoothOrUpdateAt = [&](KeyframeChannelId ch, float val) {
+        AnimatableProperty<float>& prop = mutableScalarProperty(clip, ch);
+        if (!prop.isAnimated()) {
+            // Seed current static value at every existing waypoint before setting `targetTime`
+            const float baseVal = prop.staticValue();
+            std::vector<Keyframe<float>> seeded;
+            seeded.reserve(waypoints.size());
+            for (const auto& wp : waypoints) {
+                seeded.push_back(Keyframe<float>{
+                    wp.localTime,
+                    baseVal,
+                    InterpolationMode::Bezier,
+                    TangentMode::Smooth,
+                });
+            }
+            prop.setKeyframes(std::move(seeded));
+        }
+        std::vector<Keyframe<float>> kfs = prop.keyframes();
+        bool updatedExisting = false;
+        for (auto& kf : kfs) {
+            if (absTimeDiff(kf.time, targetTime) <= matchTol) {
+                kf.value = val;
+                updatedExisting = true;
+                break;
+            }
+        }
+        if (!updatedExisting) {
+            kfs.push_back(Keyframe<float>{
+                targetTime,
+                val,
+                InterpolationMode::Bezier,
+                TangentMode::Smooth,
+            });
+        }
+        prop.setKeyframes(std::move(kfs));
+        prop.recomputeSmoothTangents();
+    };
+
+    upsertSmoothOrUpdateAt(KeyframeChannelId::PositionX, clampedX);
+    upsertSmoothOrUpdateAt(KeyframeChannelId::PositionY, clampedY);
     return Result<void>::ok();
 }
 

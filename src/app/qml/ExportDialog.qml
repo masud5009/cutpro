@@ -1,195 +1,297 @@
+pragma ComponentBehavior: Bound
+
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Dialogs
 import QtQuick.Layouts
+import CutPro.App
 
 Popup {
     id: dlg
     required property var workspace
+    readonly property var exporter: dlg.workspace.exporter
+    readonly property bool finished: !dlg.exporter.isExporting && dlg.exporter.finishedFile.length > 0
 
     modal: true
     focus: true
-    closePolicy: dlg.workspace.exporter.isExporting ? Popup.NoAutoClose : (Popup.CloseOnEscape | Popup.CloseOnPressOutside)
-    width: 520
+    closePolicy: dlg.exporter.isExporting ? Popup.NoAutoClose : (Popup.CloseOnEscape | Popup.CloseOnPressOutside)
+    width: 780
+    height: Math.min(690, (parent ? parent.height : 690) - 24)
     padding: 18
 
+    onAboutToShow: {
+        dlg.workspace.sharing.clearMessage()
+        dlg.exporter.openWindow()
+    }
+    onClosed: dlg.exporter.closeWindow()
+
+    Overlay.modal: Rectangle { color: "#A806080C" }
+
     background: Rectangle {
-        radius: 10
-        color: "#151923"
-        border.color: "#2E364B"
+        radius: Theme.radiusModal
+        color: Theme.bgPopup
+        border.color: Theme.borderStrong
         border.width: 1
     }
 
     FileDialog {
         id: saveExportFileDialog
-        title: "Choose Export Output File"
+        title: "Save the export as"
         fileMode: FileDialog.SaveFile
-        nameFilters: ["Media Output (*" + dlg.workspace.exporter.recommendedExtension + ")", "All Files (*)"]
-        onAccepted: dlg.workspace.exporter.setOutputFileUrl(selectedFile)
+        nameFilters: ["Media (*" + dlg.exporter.recommendedExtension + ")", "All files (*)"]
+        onAccepted: dlg.exporter.setOutputFileUrl(selectedFile)
+    }
+
+    component SmallText: Text {
+        color: Theme.textSecondary
+        font.family: Theme.fontUi
+        font.pixelSize: Theme.sizeSection
+        wrapMode: Text.WordWrap
     }
 
     contentItem: ColumnLayout {
         spacing: 12
 
-        Text {
-            text: "Export Video / Audio"
-            color: "#F9FAFB"
-            font.pixelSize: 16
-            font.weight: Font.Bold
-        }
-
-        Text {
-            text: "Full-resolution render (automatically bypasses proxy media)"
-            color: "#9CA3AF"
-            font.pixelSize: 11
-        }
-
-        ColumnLayout {
+        RowLayout {
             Layout.fillWidth: true
-            spacing: 4
+            spacing: 10
 
-            Text {
-                text: "Preset"
-                color: "#D1D5DB"
-                font.pixelSize: 12
-                font.weight: Font.Medium
-            }
-
-            ComboBox {
-                id: presetBox
-                Layout.fillWidth: true
-                enabled: !dlg.workspace.exporter.isExporting
-                model: dlg.workspace.exporter.presets
-                textRole: "name"
-                valueRole: "id"
-                Component.onCompleted: {
-                    var idx = indexOfValue(dlg.workspace.exporter.selectedPresetId)
-                    if (idx >= 0) currentIndex = idx
-                }
-                onActivated: {
-                    dlg.workspace.exporter.selectedPresetId = currentValue
-                }
-            }
-
+            StudioIcon { name: "export"; size: 18; iconColor: Theme.accent }
             Text {
                 Layout.fillWidth: true
-                text: dlg.workspace.exporter.selectedPresetDescription
-                color: "#9CA3AF"
-                font.pixelSize: 11
-                wrapMode: Text.WordWrap
+                text: "Export"
+                color: Theme.textPrimary
+                font.family: Theme.fontUi
+                font.pixelSize: Theme.sizeHeading
+                font.weight: Font.DemiBold
             }
-        }
-
-        ColumnLayout {
-            Layout.fillWidth: true
-            spacing: 4
-
-            Text {
-                text: "Output File"
-                color: "#D1D5DB"
-                font.pixelSize: 12
-                font.weight: Font.Medium
-            }
-
-            RowLayout {
-                Layout.fillWidth: true
-                spacing: 6
-
-                TextField {
-                    Layout.fillWidth: true
-                    enabled: !dlg.workspace.exporter.isExporting
-                    text: dlg.workspace.exporter.outputFilePath
-                    color: "#F3F4F6"
-                    font.pixelSize: 12
-                    onTextEdited: dlg.workspace.exporter.outputFilePath = text
-                    background: Rectangle {
-                        radius: 5
-                        color: "#0E1118"
-                        border.color: "#2D354A"
-                    }
-                }
-
-                Button {
-                    text: "Browse..."
-                    enabled: !dlg.workspace.exporter.isExporting
-                    onClicked: saveExportFileDialog.open()
-                }
+            StudioIconButton {
+                iconName: "close"
+                buttonSize: 26
+                iconSize: 14
+                enabled: !dlg.exporter.isExporting
+                tooltipText: "Close"
+                onClicked: dlg.close()
             }
         }
 
         RowLayout {
             Layout.fillWidth: true
-            spacing: 10
+            Layout.fillHeight: true
+            spacing: 16
 
-            CheckBox {
-                id: rangeChk
-                enabled: !dlg.workspace.exporter.isExporting
-                checked: dlg.workspace.exporter.useCustomRange
-                onToggled: dlg.workspace.exporter.useCustomRange = checked
-                contentItem: Text {
-                    leftPadding: rangeChk.indicator.width + 6
-                    text: "Custom Time Range (sec):"
-                    color: "#D1D5DB"
-                    font.pixelSize: 12
-                    verticalAlignment: Text.AlignVCenter
+            // Presets
+            ListView {
+                id: presetList
+                Layout.preferredWidth: 200
+                Layout.fillHeight: true
+                enabled: !dlg.exporter.isExporting
+                opacity: enabled ? 1.0 : 0.5
+                clip: true
+                boundsBehavior: Flickable.StopAtBounds
+                model: dlg.exporter.presets
+                spacing: 2
+                ScrollBar.vertical: StudioScrollBar {}
+
+                delegate: Column {
+                    id: presetItem
+                    required property var modelData
+                    required property int index
+                    readonly property bool current: dlg.exporter.selectedPresetId === presetItem.modelData.id
+                    readonly property bool first: presetItem.index === 0
+                        || presetList.model[presetItem.index - 1].group !== presetItem.modelData.group
+                    width: presetList.width - 8
+
+                    SmallText {
+                        visible: presetItem.first
+                        topPadding: presetItem.index === 0 ? 0 : 10
+                        bottomPadding: 4
+                        text: presetItem.modelData.group
+                    }
+
+                    Rectangle {
+                        width: parent.width
+                        height: 32
+                        radius: Theme.radiusControl
+                        color: presetItem.current ? Theme.accentSubtle : (hover.hovered ? Theme.bgHover : "transparent")
+                        border.width: presetItem.current ? 1 : 0
+                        border.color: Theme.accentBorder
+
+                        Text {
+                            anchors.fill: parent
+                            anchors.leftMargin: 10
+                            anchors.rightMargin: 6
+                            verticalAlignment: Text.AlignVCenter
+                            text: presetItem.modelData.name
+                            elide: Text.ElideRight
+                            color: presetItem.current ? Theme.textPrimary : Theme.textSecondary
+                            font.family: Theme.fontUi
+                            font.pixelSize: Theme.sizeBody
+                        }
+                        HoverHandler { id: hover }
+                        TapHandler { onTapped: dlg.exporter.selectedPresetId = presetItem.modelData.id }
+                    }
                 }
             }
 
-            TextField {
-                implicitWidth: 68
-                enabled: rangeChk.checked && !dlg.workspace.exporter.isExporting
-                text: dlg.workspace.exporter.rangeInSeconds.toFixed(2)
-                color: "#F3F4F6"
-                font.pixelSize: 12
-                onEditingFinished: dlg.workspace.exporter.rangeInSeconds = parseFloat(text) || 0.0
-                background: Rectangle { radius: 4; color: "#0E1118"; border.color: "#2D354A" }
-            }
+            Rectangle { Layout.fillHeight: true; Layout.preferredWidth: 1; color: Theme.divider }
 
-            Text { text: "to"; color: "#9CA3AF"; font.pixelSize: 12 }
+            // Choices
+            Flickable {
+                id: choices
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+                contentHeight: choiceColumn.implicitHeight
+                clip: true
+                boundsBehavior: Flickable.StopAtBounds
+                ScrollBar.vertical: StudioScrollBar {}
 
-            TextField {
-                implicitWidth: 68
-                enabled: rangeChk.checked && !dlg.workspace.exporter.isExporting
-                text: dlg.workspace.exporter.rangeOutSeconds.toFixed(2)
-                color: "#F3F4F6"
-                font.pixelSize: 12
-                onEditingFinished: dlg.workspace.exporter.rangeOutSeconds = parseFloat(text) || 1.0
-                background: Rectangle { radius: 4; color: "#0E1118"; border.color: "#2D354A" }
+                ColumnLayout {
+                    id: choiceColumn
+                    width: choices.width - 12
+                    spacing: 12
+
+                    ExportShareCard {
+                        visible: dlg.finished
+                        Layout.fillWidth: true
+                        sharing: dlg.workspace.sharing
+                        filePath: dlg.exporter.finishedFile
+                    }
+
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: 8
+                        SmallText {
+                            Layout.fillWidth: true
+                            text: dlg.exporter.presetChangedByUser ? "You changed this preset." : dlg.exporter.selectedPresetDescription
+                        }
+                        StudioButton {
+                            visible: dlg.exporter.presetChangedByUser
+                            enabled: !dlg.exporter.isExporting
+                            text: "Reset"
+                            iconName: "reset"
+                            controlHeight: 24
+                            onClicked: dlg.exporter.resetPreset()
+                        }
+                    }
+
+                    Rectangle {
+                        visible: dlg.exporter.presetWarnings.length > 0
+                        Layout.fillWidth: true
+                        implicitHeight: warningRow.implicitHeight + 16
+                        radius: Theme.radiusCard
+                        color: Theme.warningSubtle
+
+                        RowLayout {
+                            id: warningRow
+                            anchors.fill: parent
+                            anchors.margins: 8
+                            spacing: 8
+                            SmallText {
+                                Layout.fillWidth: true
+                                text: dlg.exporter.presetWarnings.join("\n")
+                                color: Theme.textPrimary
+                            }
+                            StudioButton {
+                                visible: dlg.exporter.canMakeUpright
+                                enabled: !dlg.exporter.isExporting
+                                text: "Make it upright"
+                                controlHeight: 26
+                                onClicked: dlg.exporter.makeUpright()
+                            }
+                        }
+                    }
+
+                    ExportOptionsPanel {
+                        Layout.fillWidth: true
+                        enabled: !dlg.exporter.isExporting
+                        opacity: enabled ? 1.0 : 0.5
+                        options: dlg.exporter.options
+                    }
+
+                    RowLayout {
+                        Layout.fillWidth: true
+                        enabled: !dlg.exporter.isExporting
+                        spacing: 8
+
+                        StudioToggle {
+                            Layout.fillWidth: true
+                            label: "Only a part (seconds)"
+                            checked: dlg.exporter.useCustomRange
+                            onToggled: function(on) { dlg.exporter.useCustomRange = on }
+                        }
+                        StudioTextField {
+                            visible: dlg.exporter.useCustomRange
+                            implicitWidth: 70
+                            mono: true
+                            text: dlg.exporter.rangeInSeconds.toFixed(2)
+                            onEditingFinished: dlg.exporter.rangeInSeconds = parseFloat(text) || 0.0
+                        }
+                        SmallText { visible: dlg.exporter.useCustomRange; text: "to" }
+                        StudioTextField {
+                            visible: dlg.exporter.useCustomRange
+                            implicitWidth: 70
+                            mono: true
+                            text: dlg.exporter.rangeOutSeconds.toFixed(2)
+                            onEditingFinished: dlg.exporter.rangeOutSeconds = parseFloat(text) || 1.0
+                        }
+                    }
+
+                    ColumnLayout {
+                        Layout.fillWidth: true
+                        spacing: 3
+                        SmallText { text: "Save as" }
+                        RowLayout {
+                            Layout.fillWidth: true
+                            enabled: !dlg.exporter.isExporting
+                            spacing: 8
+                            StudioTextField {
+                                Layout.fillWidth: true
+                                implicitHeight: 28
+                                text: dlg.exporter.outputFilePath
+                                onTextEdited: dlg.exporter.outputFilePath = text
+                            }
+                            StudioButton {
+                                text: "Browse"
+                                iconName: "folder"
+                                onClicked: saveExportFileDialog.open()
+                            }
+                        }
+                        SmallText {
+                            visible: dlg.exporter.replacesFile && !dlg.exporter.isExporting && !dlg.finished
+                            text: "Replaces the file with this name."
+                            color: Theme.warning
+                        }
+                    }
+                }
             }
         }
 
+        Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: Theme.divider }
+
+        // Progress
         ColumnLayout {
+            visible: dlg.exporter.isExporting
             Layout.fillWidth: true
-            spacing: 4
+            spacing: 6
 
-            ProgressBar {
+            Rectangle {
                 Layout.fillWidth: true
-                from: 0.0
-                to: 1.0
-                value: dlg.workspace.exporter.progress
+                Layout.preferredHeight: 6
+                radius: 3
+                color: Theme.bgRecessed
+                Rectangle {
+                    width: Math.max(0, Math.min(1, dlg.exporter.progress)) * parent.width
+                    height: parent.height
+                    radius: 3
+                    color: Theme.accent
+                }
             }
-
             RowLayout {
                 Layout.fillWidth: true
-                Text {
-                    text: dlg.workspace.exporter.phaseText
-                    color: "#93C5FD"
-                    font.pixelSize: 11
-                    Layout.fillWidth: true
-                }
-                Text {
-                    text: Math.round(dlg.workspace.exporter.progress * 100) + "%"
-                    color: "#E5E7EB"
-                    font.pixelSize: 11
-                }
-            }
-
-            Text {
-                Layout.fillWidth: true
-                text: dlg.workspace.exporter.statusText
-                color: dlg.workspace.exporter.lastExportSucceeded ? "#6EE7B7" : "#9CA3AF"
-                font.pixelSize: 11
-                elide: Text.ElideMiddle
+                SmallText { text: dlg.exporter.phaseText; Layout.fillWidth: true }
+                SmallText { text: dlg.exporter.remainingText }
+                SmallText { text: Math.round(dlg.exporter.progress * 100) + "%"; color: Theme.textPrimary }
             }
         }
 
@@ -197,38 +299,46 @@ Popup {
             Layout.fillWidth: true
             spacing: 8
 
-            Item { Layout.fillWidth: true }
+            ColumnLayout {
+                visible: !dlg.exporter.isExporting
+                Layout.fillWidth: true
+                spacing: 2
 
-            Button {
-                visible: dlg.workspace.exporter.isExporting
-                text: "Cancel Export"
-                onClicked: dlg.workspace.exporter.cancelExport()
-            }
-
-            Button {
-                visible: !dlg.workspace.exporter.isExporting
-                text: "Close"
-                onClicked: dlg.close()
-            }
-
-            Button {
-                visible: !dlg.workspace.exporter.isExporting
-                text: "Start Export"
-                onClicked: dlg.workspace.exporter.startExport()
-                background: Rectangle {
-                    radius: 6
-                    color: parent.hovered ? "#3B82F6" : "#2563EB"
+                Text {
+                    Layout.fillWidth: true
+                    text: dlg.finished ? dlg.exporter.statusText
+                          : (dlg.exporter.options.sizeText.length > 0 ? dlg.exporter.options.sizeText : "The timeline is empty")
+                    color: dlg.finished ? Theme.success : Theme.textPrimary
+                    font.family: Theme.fontUi
+                    font.pixelSize: Theme.sizeBody
+                    elide: Text.ElideRight
                 }
-                contentItem: Text {
-                    leftPadding: 14
-                    rightPadding: 14
-                    text: parent.text
-                    color: "#FFFFFF"
-                    font.pixelSize: 12
-                    font.weight: Font.Bold
-                    horizontalAlignment: Text.AlignHCenter
-                    verticalAlignment: Text.AlignVCenter
+                SmallText {
+                    Layout.fillWidth: true
+                    readonly property string trouble: dlg.exporter.options.problem.length > 0
+                        ? dlg.exporter.options.problem : (dlg.finished ? "" : dlg.exporter.statusText)
+                    text: trouble.length > 0 ? trouble : dlg.exporter.options.summary + "  /  no watermark"
+                    color: trouble.length > 0 ? Theme.warning : Theme.textSecondary
                 }
+            }
+            Item { visible: dlg.exporter.isExporting; Layout.fillWidth: true }
+
+            StudioButton {
+                visible: dlg.exporter.isExporting
+                text: "Cancel"
+                iconName: "close"
+                danger: true
+                controlHeight: 32
+                onClicked: dlg.exporter.cancelExport()
+            }
+            StudioButton {
+                visible: !dlg.exporter.isExporting
+                text: dlg.finished ? "Export again" : "Export"
+                iconName: "export"
+                primary: !dlg.finished
+                controlHeight: 32
+                enabled: dlg.exporter.options.problem.length === 0
+                onClicked: dlg.exporter.startExport()
             }
         }
     }

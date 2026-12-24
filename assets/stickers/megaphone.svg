@@ -1,0 +1,3 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="240" height="200" viewBox="0 0 240 200">
+<path d="M 40 74 H 88 L 176 24 V 160 L 88 112 H 40 C 26 112 18 104 18 93 C 18 82 26 74 40 74 Z" fill="#F97316"/><path d="M 88 74 V 112 L 176 160 V 24 Z" fill="#FB923C"/><path d="M 58 112 L 72 172 H 98 L 88 112 Z" fill="#C2410C"/><path d="M 196 70 C 208 82 208 104 196 116 M 212 50 C 236 74 236 112 212 136" stroke="#FDBA74" stroke-width="10" fill="none" stroke-linecap="round"/>
+</svg>

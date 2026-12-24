@@ -21,9 +21,36 @@ AppWorkspace::AppWorkspace(std::filesystem::path appDataRoot, QObject* parent)
       keyframeGraphModel_(projectController_, timelineController_, playbackController_),
       exportController_(projectController_, playbackController_),
       templateController_(projectController_, mediaBinModel_),
+      transitionPresetController_(projectController_, timelineController_),
+      textPresetController_(projectController_, timelineController_, inspectorModel_),
+      fontController_(projectController_),
       captionController_(projectController_, playbackController_, timelineController_),
-      bgRemovalController_(projectController_, playbackController_, timelineController_) {
+      bgRemovalController_(projectController_, playbackController_, timelineController_),
+      maskController_(projectController_, mediaBinModel_, playbackController_, timelineController_),
+      vfxController_(projectController_, mediaBinModel_, playbackController_, timelineController_),
+      audioMixerController_(projectController_, playbackController_),
+      audioStudioController_(
+          projectController_, mediaBinModel_, playbackController_, timelineController_),
+      speechController_(
+          projectController_, mediaBinModel_, playbackController_, captionController_),
+      imageStudioController_(projectController_, mediaBinModel_, playbackController_, timelineController_, bgRemovalController_),
+      libraryController_(
+          projectController_,
+          mediaBinModel_,
+          templateController_,
+          [this]() { return playbackController_.currentTime(); }),
+      scopesController_(playbackController_),
+      clipToolsController_(projectController_, mediaBinModel_, timelineController_),
+      markerController_(projectController_, playbackController_),
+      multicamController_(projectController_, mediaBinModel_, playbackController_, timelineController_),
+      shortcutController_(projectController_.appDataRoot()),
+      favoritesController_(projectController_.appDataRoot()) {
     playbackController_.setAlphaMatteCache(bgRemovalController_.matteCache());
+    exportController_.setAlphaMatteCache(bgRemovalController_.matteCache());
+    // One of them at a time gets the encoder and the memory
+    exportController_.setBusyCheck([this]() { return convertController_.isConverting(); });
+    convertController_.setBusyCheck([this]() { return exportController_.isExporting(); });
+    convertController_.setBeforeStart([this]() { playbackController_.pause(); });
     timelineController_.setTrimMonitorSink(
         [this](const std::optional<core::TrimMonitorState>& st) {
             if (st.has_value() && st->active) {
@@ -40,6 +67,11 @@ AppWorkspace::AppWorkspace(std::filesystem::path appDataRoot, QObject* parent)
             &PlaybackController::playheadChanged,
             &inspectorModel_,
             &InspectorModel::notifyPlayheadMoved);
+    // A newly loaded font can change titles that were drawn with a fallback
+    connect(&fontController_, &FontController::familiesChanged, this, [this]() {
+        playbackController_.requestFrameRefresh();
+        inspectorModel_.notifyFontsChanged();
+    });
 }
 
 AppWorkspace::~AppWorkspace() {
@@ -51,8 +83,23 @@ void AppWorkspace::shutdown() {
         return;
     }
     shutDown_ = true;
+    favoritesController_.shutdown();
+    shortcutController_.shutdown();
+    multicamController_.shutdown();
+    scopesController_.shutdown();
+    libraryController_.shutdown();
+    imageStudioController_.shutdown();
+    speechController_.shutdown();
+    audioStudioController_.shutdown();
+    audioMixerController_.shutdown();
+    vfxController_.shutdown();
+    maskController_.shutdown();
     bgRemovalController_.shutdown();
     captionController_.shutdown();
+    transitionPresetController_.shutdown();
+    textPresetController_.shutdown();
+    fontController_.shutdown();
+    convertController_.shutdown();
     exportController_.shutdown();
     playbackController_.shutdown();
 }

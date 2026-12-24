@@ -1,9 +1,16 @@
 #include <cutpro/audio/mixer/multi_track_mixer.h>
 
+#include <cutpro/audio/dsp/biquad_eq.h>
+#include <cutpro/audio/dsp/clip_voice_chain.h>
+#include <cutpro/audio/dsp/dynamics_processor.h>
+#include <cutpro/audio/dsp/level_meter.h>
+#include <cutpro/audio/dsp/spectral_denoiser.h>
 #include <cutpro/audio/dsp/wsola_time_stretcher.h>
 #include <cutpro/audio/mixer/audio_clip_decoder.h>
 
 #include <algorithm>
+#include <array>
+#include <atomic>
 #include <cmath>
 #include <cstring>
 #include <list>
@@ -62,6 +69,18 @@ namespace {
     return (x < 0.0f) ? -clamped : clamped;
 }
 
+[[nodiscard]] std::uint64_t hashTrackId64(std::string_view id) noexcept {
+    if (id.empty()) {
+        return 0ULL;
+    }
+    std::uint64_t h = 14695981039346656037ULL;
+    for (unsigned char c : id) {
+        h ^= static_cast<std::uint64_t>(c);
+        h *= 1099511628211ULL;
+    }
+    return (h == 0ULL) ? 1ULL : h;
+}
+
 [[nodiscard]] std::string pathToUtf8Key(const std::filesystem::path& p) {
     const std::u8string u8 = p.lexically_normal().u8string();
     std::string out;
@@ -113,6 +132,9 @@ inline void sampleCatmullRomStereo(const float* rawStereo,
 } // namespace
 
 struct MultiTrackMixer::Impl {
+    static constexpr std::size_t kMaxTrackDspSlots = 32;
+    static constexpr std::size_t kDefaultScratchFrames = 16384;
+
     struct CachedDecoderEntry {
         std::unique_ptr<AudioClipDecoder> decoder;
         WsolaTimeStretcher stretcher;
@@ -126,13 +148,117 @@ struct MultiTrackMixer::Impl {
         std::list<std::string>::iterator lruIt;
     };
 
+    struct VoiceChainEntry {
+        ClipVoiceChain chain;
+        std::int64_t nextClipSample = -1;
+        std::int64_t latency = -1;
+        std::uint32_t sampleRate = 0;
+        std::uint64_t lastUse = 0;
+    };
+
+    // Keeps the drop of a ducked track inside a nested sequence smooth from block to block
+    struct NestedDuckerEntry {
+        SidechainDucker ducker;
+        std::uint64_t lastUse = 0;
+    };
+
+    struct BusDspSlot {
+        std::atomic<std::uint64_t> trackHash{0};
+        SpectralDenoiser denoiser;
+        BiquadEQ eq;
+        DynamicsCompressor compressor;
+        BrickwallLimiter limiter;
+        SidechainDucker ducker;
+        LevelMeter meter;
+
+        void resetDspState() noexcept {
+            denoiser.reset();
+            eq.reset();
+            compressor.reset();
+            limiter.reset();
+            ducker.reset();
+        }
+
+        void resetAll() noexcept {
+            resetDspState();
+            meter.reset();
+        }
+    };
+
     std::size_t maxDecoders = 12;
     AudioMediaPathResolver resolver;
     std::list<std::string> lruKeys;
     std::unordered_map<std::string, CachedDecoderEntry> decoderCache;
+    std::unordered_map<std::string, VoiceChainEntry> voiceChains;     // At most `maxDecoders`
+    std::unordered_map<std::string, NestedDuckerEntry> nestedDuckers; // At most `maxDecoders`
+    std::uint64_t useCounter = 0;
+
+    // Pre-allocated DSP racks for up to 32 tracks + Master bus (zero per-block heap allocations!)
+    std::array<BusDspSlot, kMaxTrackDspSlots> trackDspPool{};
+    BusDspSlot masterDsp{};
+    std::int64_t expectedNextTopSample = -1;
+    std::uint32_t lastTopSampleRate = 0;
+    std::string lastTopSeqId;
+
+    // Pre-allocated mix scratch buffers for top-level non-recursive mixing
+    std::vector<float> trackMixScratch;
+    std::vector<float> topClipRawBuf;
+    std::vector<float> topClipScratch;
+    std::array<float, 512 * 2U> zeroMeterChunk{};
 
     Impl(std::size_t cap, AudioMediaPathResolver r)
-        : maxDecoders(std::max<std::size_t>(1, cap)), resolver(std::move(r)) {}
+        : maxDecoders(std::max<std::size_t>(1, cap)),
+          resolver(std::move(r)),
+          trackMixScratch(kDefaultScratchFrames * 2U, 0.0f),
+          topClipRawBuf(kDefaultScratchFrames * 2U, 0.0f),
+          topClipScratch(kDefaultScratchFrames * 2U, 0.0f) {}
+
+    BusDspSlot* acquireTrackDspSlot(std::string_view trackId) noexcept {
+        const std::uint64_t h = hashTrackId64(trackId);
+        if (h == 0ULL) {
+            return nullptr;
+        }
+        std::size_t emptyIdx = kMaxTrackDspSlots;
+        for (std::size_t i = 0; i < kMaxTrackDspSlots; ++i) {
+            const std::uint64_t cur = trackDspPool[i].trackHash.load(std::memory_order_acquire);
+            if (cur == h) {
+                return &trackDspPool[i];
+            }
+            if (cur == 0ULL && emptyIdx == kMaxTrackDspSlots) {
+                emptyIdx = i;
+            }
+        }
+        const std::size_t chosen =
+            (emptyIdx < kMaxTrackDspSlots) ? emptyIdx : (h % kMaxTrackDspSlots);
+        trackDspPool[chosen].resetAll();
+        trackDspPool[chosen].trackHash.store(h, std::memory_order_release);
+        return &trackDspPool[chosen];
+    }
+
+    const BusDspSlot* findTrackDspSlot(std::string_view trackId) const noexcept {
+        const std::uint64_t h = hashTrackId64(trackId);
+        if (h == 0ULL) {
+            return nullptr;
+        }
+        for (const BusDspSlot& slot : trackDspPool) {
+            if (slot.trackHash.load(std::memory_order_acquire) == h) {
+                return &slot;
+            }
+        }
+        return nullptr;
+    }
+
+    void feedSilenceToMeter(LevelMeter& meter,
+                            std::size_t frameCount,
+                            std::uint32_t sampleRate) noexcept {
+        meter.configure(sampleRate);
+        std::size_t rem = frameCount;
+        while (rem > 0U) {
+            const std::size_t step = std::min<std::size_t>(rem, 512U);
+            meter.processBlock(zeroMeterChunk.data(), step, 0.0f);
+            rem -= step;
+        }
+    }
 
     CachedDecoderEntry* getOrOpenDecoderEntry(const std::string& scopeKey,
                                               const core::ClipId& clipId,
@@ -164,6 +290,26 @@ struct MultiTrackMixer::Impl {
         return &(insIt->second);
     }
 
+    // Finds or creates `map[key]`, dropping the entry used longest ago when the map is full.
+    template <typename Entry>
+    Entry& acquireBounded(std::unordered_map<std::string, Entry>& map, const std::string& key) {
+        auto it = map.find(key);
+        if (it == map.end()) {
+            while (map.size() >= maxDecoders) {
+                map.erase(std::min_element(map.begin(), map.end(), [](const auto& a, const auto& b) {
+                    return a.second.lastUse < b.second.lastUse;
+                }));
+            }
+            it = map.try_emplace(key).first;
+        }
+        it->second.lastUse = ++useCounter;
+        return it->second;
+    }
+
+    VoiceChainEntry& getVoiceChain(const std::string& key) {
+        return acquireBounded(voiceChains, key);
+    }
+
     void mixSequenceRecursive(const core::SequenceSnapshot& seq,
                               std::int64_t seqStartSample,
                               std::size_t frameCount,
@@ -176,14 +322,26 @@ struct MultiTrackMixer::Impl {
             return;
         }
 
+        // Reset stateful track & master DSP filters cleanly when seeking / jumping non-contiguously
+        if (depth == 0) {
+            if (seqStartSample != expectedNextTopSample || sampleRate != lastTopSampleRate ||
+                seq.id().value() != lastTopSeqId) {
+                for (BusDspSlot& slot : trackDspPool) {
+                    slot.resetDspState();
+                }
+                masterDsp.resetDspState();
+                lastTopSampleRate = sampleRate;
+                lastTopSeqId = seq.id().value();
+            }
+            expectedNextTopSample = seqStartSample + static_cast<std::int64_t>(frameCount);
+        }
+
         const auto sr64 = static_cast<std::int64_t>(sampleRate);
         const core::TimeRange queryRange{
             core::RationalTime::fromSamples(seqStartSample, sr64),
             core::RationalTime::fromSamples(static_cast<std::int64_t>(frameCount), sr64),
         };
 
-        // Identify linkGroupIds that have an explicit clip on an Audio track so embedded audio
-        // on a linked Video track clip is not mixed twice.
         std::unordered_set<core::LinkGroupId> linkGroupsWithDedicatedAudioClip;
         bool anySoloTrack = false;
         for (const core::TrackSnapshot& track : seq.tracks()) {
@@ -202,23 +360,59 @@ struct MultiTrackMixer::Impl {
             }
         }
 
-        std::vector<float> clipRawBuf;
-        std::vector<float> nestedScratch;
+        std::vector<float> localClipRawBuf;
+        std::vector<float> localClipScratch;
+        std::vector<float> localTrackMixBuf;
 
+        std::vector<float>& clipRawBuf = (depth == 0) ? topClipRawBuf : localClipRawBuf;
+        std::vector<float>& nestedScratch = (depth == 0) ? topClipScratch : localClipScratch;
+        std::vector<float>& curTrackBuf = (depth == 0) ? trackMixScratch : localTrackMixBuf;
+        if (curTrackBuf.size() < frameCount * 2U) {
+            curTrackBuf.resize(frameCount * 2U, 0.0f);
+        }
+
+        // Ducked tracks go last, so the level of their key tracks is known by then
+        struct DuckedTrack {
+            const core::TrackSnapshot* track = nullptr;
+            std::vector<float> keyPower;
+        };
+        std::vector<DuckedTrack> ducked;
+        std::vector<const core::TrackSnapshot*> mixOrder;
         for (const core::TrackSnapshot& track : seq.tracks()) {
             if (track.type() == core::TrackType::Caption) {
                 continue;
             }
-            if (anySoloTrack) {
-                if (!track.solo() || track.muted()) {
-                    continue;
+            if (track.channelStrip().ducking.enabled) {
+                ducked.push_back({&track, std::vector<float>(frameCount, 0.0f)});
+            } else {
+                mixOrder.push_back(&track);
+            }
+        }
+        for (const DuckedTrack& d : ducked) {
+            mixOrder.push_back(d.track);
+        }
+
+        for (const core::TrackSnapshot* trackPtr : mixOrder) {
+            const core::TrackSnapshot& track = *trackPtr;
+            BusDspSlot* trackSlot =
+                (depth == 0) ? acquireTrackDspSlot(track.id().value()) : nullptr;
+
+            const bool trackAudible =
+                !track.channelStrip().muted &&
+                (anySoloTrack ? (track.solo() && !track.muted()) : !track.muted());
+            if (!trackAudible) {
+                if (trackSlot != nullptr) {
+                    feedSilenceToMeter(trackSlot->meter, frameCount, sampleRate);
                 }
-            } else if (track.muted()) {
                 continue;
             }
 
             const auto activeClips = track.activeClipsInRange(queryRange);
-            if (activeClips.empty()) {
+            const bool stripHasDsp = core::hasActiveChannelStripDsp(track.channelStrip());
+            if (activeClips.empty() && !stripHasDsp) {
+                if (trackSlot != nullptr) {
+                    feedSilenceToMeter(trackSlot->meter, frameCount, sampleRate);
+                }
                 continue;
             }
 
@@ -228,8 +422,14 @@ struct MultiTrackMixer::Impl {
             const auto [trackBalL, trackBalR] =
                 stereoBusBalanceGains(track.channelStrip().pan.evaluate(midSeqTime));
             if (trackGain <= 0.0f) {
+                if (trackSlot != nullptr) {
+                    feedSilenceToMeter(trackSlot->meter, frameCount, sampleRate);
+                }
                 continue;
             }
+
+            std::memset(curTrackBuf.data(), 0, frameCount * 2U * sizeof(float));
+            bool mixedAnyClipOnTrack = false;
 
             for (const core::Clip* clip : activeClips) {
                 if (clip == nullptr || !clip->enabled || clip->audioSettings.muted) {
@@ -271,7 +471,6 @@ struct MultiTrackMixer::Impl {
                     clipDurSamples);
                 const std::int64_t fadeOutStart = clipDurSamples - fadeOutSamples;
 
-                // Freeze-frame holds (`0x`) and extreme constant speeds (`< 0.1x` or `> 8.0x`) output silence cleanly!
                 if (clip->timeRemap.isFreezeFrame()) {
                     continue;
                 }
@@ -305,7 +504,6 @@ struct MultiTrackMixer::Impl {
                 const double clipSourceSpanSec =
                     static_cast<double>(clipSourceSpanSamples) / srDouble;
 
-                // Continuous forward virtual-source position mapper `[0 .. clipSourceSpanSamples]`
                 auto mapOutputFrameToVirtualSource = [&](std::int64_t clipLocalFrame) -> double {
                     if (!isSpeedRamp) {
                         return static_cast<double>(clipLocalFrame) * speedRate;
@@ -317,24 +515,24 @@ struct MultiTrackMixer::Impl {
                            srDouble;
                 };
 
-                // Shared continuous variable-rate & constant-rate resampler (Catmull-Rom varispeed + anchored WSOLA)
                 auto renderRemappedSource = [&](const StereoSourceReader& directionalReader,
-                                                CachedDecoderEntry* optCacheEntry) {
+                                                CachedDecoderEntry* optCacheEntry,
+                                                std::int64_t spanStart,
+                                                std::size_t spanFrames) {
                     constexpr std::size_t kRampSubBlock = 64U;
                     const float gainStepPerSample =
-                        1.0f / std::max(16.0f, static_cast<float>(sampleRate) * 0.0015f); // 1.5 ms de-click!
+                        1.0f / std::max(16.0f, static_cast<float>(sampleRate) * 0.0015f);
 
                     if (!isSpeedRamp && std::abs(speedRate - 1.0) < 1e-5) {
-                        directionalReader(clipLocalStartSample, overlapFrames, nestedScratch.data());
+                        directionalReader(spanStart, spanFrames, nestedScratch.data());
                         return;
                     }
 
                     if (!preservePitch) {
-                        // Continuous Catmull-Rom Cubic Hermite Varispeed along `mapToSourceTime()`
-                        for (std::size_t bPos = 0; bPos < overlapFrames; bPos += kRampSubBlock) {
-                            const std::size_t bLen = std::min(kRampSubBlock, overlapFrames - bPos);
+                        for (std::size_t bPos = 0; bPos < spanFrames; bPos += kRampSubBlock) {
+                            const std::size_t bLen = std::min(kRampSubBlock, spanFrames - bPos);
                             const std::int64_t f0 =
-                                clipLocalStartSample + static_cast<std::int64_t>(bPos);
+                                spanStart + static_cast<std::int64_t>(bPos);
                             const std::int64_t f1 = f0 + static_cast<std::int64_t>(bLen);
 
                             const double p0 = mapOutputFrameToVirtualSource(f0);
@@ -360,7 +558,9 @@ struct MultiTrackMixer::Impl {
                             const auto rawCount = static_cast<std::size_t>(
                                 std::max<std::int64_t>(4, maxVirt - minVirt));
 
-                            clipRawBuf.resize(rawCount * 2U);
+                            if (clipRawBuf.size() < rawCount * 2U) {
+                                clipRawBuf.resize(rawCount * 2U);
+                            }
                             directionalReader(minVirt, rawCount, clipRawBuf.data());
 
                             float curAudibleGain =
@@ -374,7 +574,6 @@ struct MultiTrackMixer::Impl {
 
                             const double invLen = 1.0 / bSpan;
                             for (std::size_t i = 0; i < bLen; ++i) {
-                                // Cubic Hermite phase trajectory `p(tau)` matching endpoints & slopes
                                 const double tau = static_cast<double>(i) * invLen;
                                 const double tau2 = tau * tau;
                                 const double tau3 = tau2 * tau;
@@ -414,7 +613,6 @@ struct MultiTrackMixer::Impl {
                         return;
                     }
 
-                    // Pitch-Preserving Stereo Phase-Locked WSOLA (anchored hop-by-hop to `mapToSourceTime`!)
                     WsolaTimeStretcher localStretcher;
                     WsolaTimeStretcher* stretcherPtr = &localStretcher;
 
@@ -422,7 +620,7 @@ struct MultiTrackMixer::Impl {
                         stretcherPtr = &optCacheEntry->stretcher;
                         const bool needsReset =
                             !optCacheEntry->stretcherInitialized ||
-                            stretcherPtr->nextOutputFrame() != clipLocalStartSample ||
+                            stretcherPtr->nextOutputFrame() != spanStart ||
                             stretcherPtr->sampleRate() != sampleRate ||
                             optCacheEntry->stretcherClipDurSamples != clipDurSamples ||
                             optCacheEntry->stretcherSourceIn != sourceInSample ||
@@ -432,13 +630,13 @@ struct MultiTrackMixer::Impl {
                         if (needsReset) {
                             if (isSpeedRamp) {
                                 stretcherPtr->resetAnchored(sampleRate,
-                                                            clipLocalStartSample,
+                                                            spanStart,
                                                             mapOutputFrameToVirtualSource,
                                                             directionalReader);
                             } else {
                                 stretcherPtr->reset(sampleRate,
                                                     speedRate,
-                                                    clipLocalStartSample,
+                                                    spanStart,
                                                     directionalReader);
                             }
                             optCacheEntry->stretcherInitialized = true;
@@ -450,35 +648,34 @@ struct MultiTrackMixer::Impl {
                     } else {
                         if (isSpeedRamp) {
                             stretcherPtr->resetAnchored(sampleRate,
-                                                        clipLocalStartSample,
+                                                        spanStart,
                                                         mapOutputFrameToVirtualSource,
                                                         directionalReader);
                         } else {
                             stretcherPtr->reset(
-                                sampleRate, speedRate, clipLocalStartSample, directionalReader);
+                                sampleRate, speedRate, spanStart, directionalReader);
                         }
                     }
 
                     if (isSpeedRamp) {
-                        stretcherPtr->pullFramesAnchored(overlapFrames,
+                        stretcherPtr->pullFramesAnchored(spanFrames,
                                                          nestedScratch.data(),
                                                          mapOutputFrameToVirtualSource,
                                                          directionalReader);
 
-                        // Apply 1.5 ms smooth mute/unmute ramp across any extreme `> 8.0x` spikes
                         float curAudibleGain =
                             (optCacheEntry != nullptr &&
-                             optCacheEntry->lastGainOutputSample == clipLocalStartSample)
+                             optCacheEntry->lastGainOutputSample == spanStart)
                                 ? optCacheEntry->extremeSpeedGain
                                 : ((clip->timeRemap.evaluateInstantaneousSpeed(
-                                        core::RationalTime::fromSamples(clipLocalStartSample, sr64),
+                                        core::RationalTime::fromSamples(spanStart, sr64),
                                         clip->duration) <= WsolaTimeStretcher::kMaxAudibleSpeed)
                                        ? 1.0f
                                        : 0.0f);
-                        for (std::size_t bPos = 0; bPos < overlapFrames; bPos += kRampSubBlock) {
-                            const std::size_t bLen = std::min(kRampSubBlock, overlapFrames - bPos);
+                        for (std::size_t bPos = 0; bPos < spanFrames; bPos += kRampSubBlock) {
+                            const std::size_t bLen = std::min(kRampSubBlock, spanFrames - bPos);
                             const std::int64_t midF =
-                                clipLocalStartSample +
+                                spanStart +
                                 static_cast<std::int64_t>(bPos + bLen / 2U);
                             const double instSpd = clip->timeRemap.evaluateInstantaneousSpeed(
                                 core::RationalTime::fromSamples(midF, sr64), clip->duration);
@@ -499,30 +696,68 @@ struct MultiTrackMixer::Impl {
                         if (optCacheEntry != nullptr) {
                             optCacheEntry->extremeSpeedGain = curAudibleGain;
                             optCacheEntry->lastGainOutputSample =
-                                clipLocalStartSample + static_cast<std::int64_t>(overlapFrames);
+                                spanStart + static_cast<std::int64_t>(spanFrames);
                         }
                     } else {
                         stretcherPtr->pullFrames(
-                            overlapFrames, nestedScratch.data(), directionalReader);
+                            spanFrames, nestedScratch.data(), directionalReader);
                     }
                 };
 
-                // Fetch or synthesize clip's unattenuated stereo source samples into `nestedScratch`
-                nestedScratch.assign(overlapFrames * 2U, 0.0f);
                 bool hasAudioSamples = false;
+
+                // Fills `nestedScratch` with the clip's sound for this block. Voice processing lags
+                // behind its input, so the source is read ahead by that much and stays in sync.
+                auto renderClipSound = [&](auto&& renderSpan) {
+                    auto renderInto = [&](std::int64_t start, std::size_t frames) {
+                        if (nestedScratch.size() < frames * 2U) {
+                            nestedScratch.resize(frames * 2U, 0.0f);
+                        }
+                        std::memset(nestedScratch.data(), 0, frames * 2U * sizeof(float));
+                        renderSpan(start, frames);
+                    };
+                    if (!ClipVoiceChain::isNeeded(clip->audioSettings)) {
+                        renderInto(clipLocalStartSample, overlapFrames);
+                        return;
+                    }
+                    VoiceChainEntry& voice =
+                        getVoiceChain(scopePrefix + "|" + clip->id.value());
+                    voice.chain.configure(clip->audioSettings, sampleRate);
+                    const auto latency = static_cast<std::int64_t>(voice.chain.latencyFrames());
+                    if (voice.nextClipSample != clipLocalStartSample || voice.latency != latency ||
+                        voice.sampleRate != sampleRate) {
+                        // After a seek, run a little earlier sound through it so that its noise and
+                        // level estimates have settled
+                        voice.chain.reset();
+                        const std::int64_t ready = clipLocalStartSample + latency;
+                        for (std::int64_t at =
+                                 std::max<std::int64_t>(0, clipLocalStartSample - sr64 / 5);
+                             at < ready;) {
+                            const auto step = std::min<std::int64_t>(4096, ready - at);
+                            renderInto(at, static_cast<std::size_t>(step));
+                            voice.chain.processBlock(nestedScratch.data(),
+                                                     static_cast<std::size_t>(step));
+                            at += step;
+                        }
+                        voice.latency = latency;
+                        voice.sampleRate = sampleRate;
+                    }
+                    renderInto(clipLocalStartSample + latency, overlapFrames);
+                    voice.chain.processBlock(nestedScratch.data(), overlapFrames);
+                    voice.nextClipSample =
+                        clipLocalStartSample + static_cast<std::int64_t>(overlapFrames);
+                };
 
                 if (const auto* mediaSrc = std::get_if<core::MediaClipSource>(&clip->source)) {
                     const core::MediaAsset* asset = seq.findAsset(mediaSrc->assetId);
                     if (asset != nullptr && asset->audio.has_value()) {
                         const std::filesystem::path mediaPath =
                             resolver ? resolver(*asset) : asset->filePath;
-                        CachedDecoderEntry* entry =
+                        CachedDecoderEntry* clipCacheEntry =
                             getOrOpenDecoderEntry(scopePrefix, clip->id, mediaPath, sampleRate);
-                        if (entry != nullptr && entry->decoder != nullptr) {
-                            AudioClipDecoder* dec = entry->decoder.get();
+                        if (clipCacheEntry != nullptr && clipCacheEntry->decoder != nullptr) {
+                            AudioClipDecoder* dec = clipCacheEntry->decoder.get();
 
-                            // Bounded directional clip source reader: maps virtual clip-source frame
-                            // `[0 .. clipSourceSpanSamples)` to forward or reversed media PCM!
                             StereoSourceReader readDirectionalSource = [&](std::int64_t virtualStart,
                                                                            std::size_t count,
                                                                            float* dstStereo) {
@@ -559,7 +794,10 @@ struct MultiTrackMixer::Impl {
                                 }
                             };
 
-                            renderRemappedSource(readDirectionalSource, entry);
+                            renderClipSound([&](std::int64_t start, std::size_t frames) {
+                                renderRemappedSource(
+                                    readDirectionalSource, clipCacheEntry, start, frames);
+                            });
                             hasAudioSamples = true;
                         }
                     }
@@ -567,14 +805,15 @@ struct MultiTrackMixer::Impl {
                                std::get_if<core::SequenceClipSource>(&clip->source)) {
                     if (const auto nestedSnap = seq.findNestedSequence(nestedSrc->sequenceId)) {
                         if (!isSpeedRamp && std::abs(speedRate - 1.0) < 1e-5 && !isReversed) {
-                            const std::int64_t nestedStart = sourceInSample + clipLocalStartSample;
-                            mixSequenceRecursive(*nestedSnap,
-                                                 nestedStart,
-                                                 overlapFrames,
-                                                 sampleRate,
-                                                 nestedScratch.data(),
-                                                 depth + 1,
-                                                 scopePrefix + ">" + clip->id.value());
+                            renderClipSound([&](std::int64_t start, std::size_t frames) {
+                                mixSequenceRecursive(*nestedSnap,
+                                                     sourceInSample + start,
+                                                     frames,
+                                                     sampleRate,
+                                                     nestedScratch.data(),
+                                                     depth + 1,
+                                                     scopePrefix + ">" + clip->id.value());
+                            });
                             hasAudioSamples = true;
                         } else {
                             StereoSourceReader readNestedDirectional = [&](std::int64_t virtualStart,
@@ -621,7 +860,9 @@ struct MultiTrackMixer::Impl {
                                 }
                             };
 
-                            renderRemappedSource(readNestedDirectional, nullptr);
+                            renderClipSound([&](std::int64_t start, std::size_t frames) {
+                                renderRemappedSource(readNestedDirectional, nullptr, start, frames);
+                            });
                             hasAudioSamples = true;
                         }
                     }
@@ -631,12 +872,16 @@ struct MultiTrackMixer::Impl {
                     continue;
                 }
 
-                // Apply keyframed clip gain, equal-power pan, fade-in/out, and track bus in 64-sample sub-blocks
+                // Accumulate clip (with keyframed clip gain, equal-power pan & fades) into `curTrackBuf`
                 constexpr std::size_t kSubBlock = 64;
                 const bool animatedGain = clip->audioSettings.gainDb.isAnimated();
                 const bool animatedPan = clip->audioSettings.pan.isAnimated();
 
-                float staticClipGain = dbToLinear(clip->audioSettings.gainDb.staticValue());
+                const float loudnessGain = clip->audioSettings.loudness.enabled
+                                               ? dbToLinear(clip->audioSettings.loudness.gainDb)
+                                               : 1.0f;
+                float staticClipGain =
+                    loudnessGain * dbToLinear(clip->audioSettings.gainDb.staticValue());
                 auto [staticPanL, staticPanR] =
                     equalPowerClipPanGains(clip->audioSettings.pan.staticValue());
 
@@ -653,8 +898,8 @@ struct MultiTrackMixer::Impl {
                         const core::RationalTime t1 = core::RationalTime::fromSamples(
                             clipLocalStartSample + static_cast<std::int64_t>(pos + count), sr64);
 
-                        const float cg0 = dbToLinear(clip->audioSettings.gainDb.evaluate(t0));
-                        const float cg1 = dbToLinear(clip->audioSettings.gainDb.evaluate(t1));
+                        const float cg0 = loudnessGain * dbToLinear(clip->audioSettings.gainDb.evaluate(t0));
+                        const float cg1 = loudnessGain * dbToLinear(clip->audioSettings.gainDb.evaluate(t1));
                         const auto [p0L, p0R] =
                             equalPowerClipPanGains(clip->audioSettings.pan.evaluate(t0));
                         const auto [p1L, p1R] =
@@ -682,11 +927,10 @@ struct MultiTrackMixer::Impl {
                             fade *= static_cast<float>(clipDurSamples - localS) /
                                     static_cast<float>(fadeOutSamples);
                         }
-                        // 1.5 ms micro de-click ramp on reversed / stretched / speed-ramped clip boundaries
                         if ((isReversed || isSpeedRamp || std::abs(speedRate - 1.0) > 1e-5) &&
                             clipDurSamples > 256) {
                             const auto microRamp =
-                                std::max<std::int64_t>(16, sr64 * 15 / 10000); // ~72 samples at 48 kHz
+                                std::max<std::int64_t>(16, sr64 * 15 / 10000);
                             if (fadeInSamples == 0 && localS < microRamp) {
                                 fade *= static_cast<float>(localS) / static_cast<float>(microRamp);
                             }
@@ -699,33 +943,170 @@ struct MultiTrackMixer::Impl {
 
                         const std::size_t srcIdx = (pos + s) * 2U;
                         const std::size_t dstIdx = (dstOffsetFrames + pos + s) * 2U;
-                        outStereo[dstIdx + 0] +=
-                            nestedScratch[srcIdx + 0] * clipGainL * fade * trackGain * trackBalL;
-                        outStereo[dstIdx + 1] +=
-                            nestedScratch[srcIdx + 1] * clipGainR * fade * trackGain * trackBalR;
+                        curTrackBuf[dstIdx + 0] += nestedScratch[srcIdx + 0] * clipGainL * fade;
+                        curTrackBuf[dstIdx + 1] += nestedScratch[srcIdx + 1] * clipGainR * fade;
                     }
                 }
+                mixedAnyClipOnTrack = true;
+            }
+
+            if (!mixedAnyClipOnTrack && !stripHasDsp) {
+                if (trackSlot != nullptr) {
+                    feedSilenceToMeter(trackSlot->meter, frameCount, sampleRate);
+                }
+                continue;
+            }
+
+            // Per-Track Channel Strip DSP (`Denoise -> 5-Band EQ -> Compressor -> Limiter -> Fader/Balance -> Meter`)
+            float trackGrDb = 0.0f;
+            const core::AudioChannelStrip& tStrip = track.channelStrip();
+            if (stripHasDsp) {
+                if (trackSlot != nullptr) {
+                    trackSlot->denoiser.processWithSettings(
+                        curTrackBuf.data(), frameCount, tStrip.denoise, sampleRate);
+                    trackSlot->eq.configure(tStrip.eqBands, tStrip.eqEnabled, sampleRate);
+                    trackSlot->eq.processBlock(curTrackBuf.data(), frameCount);
+                    trackSlot->compressor.configure(tStrip.compressor, sampleRate);
+                    trackSlot->compressor.processBlock(curTrackBuf.data(), frameCount);
+                    trackSlot->limiter.configure(tStrip.limiter, sampleRate);
+                    trackSlot->limiter.processBlock(curTrackBuf.data(), frameCount);
+                    trackGrDb = trackSlot->compressor.gainReductionDb() +
+                                (tStrip.limiter.enabled ? trackSlot->limiter.gainReductionDb() : 0.0f);
+                } else {
+                    // Nested sequence track DSP (>0 depth)
+                    SpectralDenoiser tmpDen;
+                    BiquadEQ tmpEq;
+                    DynamicsCompressor tmpComp;
+                    BrickwallLimiter tmpLim;
+                    tmpDen.processWithSettings(
+                        curTrackBuf.data(), frameCount, tStrip.denoise, sampleRate);
+                    tmpEq.configure(tStrip.eqBands, tStrip.eqEnabled, sampleRate);
+                    tmpEq.processBlock(curTrackBuf.data(), frameCount);
+                    tmpComp.configure(tStrip.compressor, sampleRate);
+                    tmpComp.processBlock(curTrackBuf.data(), frameCount);
+                    tmpLim.configure(tStrip.limiter, sampleRate);
+                    tmpLim.processBlock(curTrackBuf.data(), frameCount);
+                }
+            }
+
+            const core::DuckingSettings& ducking = tStrip.ducking;
+            if (ducking.enabled) {
+                const auto self = std::find_if(ducked.begin(), ducked.end(), [&](const DuckedTrack& d) {
+                    return d.track == trackPtr;
+                });
+                SidechainDucker& ducker =
+                    trackSlot != nullptr
+                        ? trackSlot->ducker
+                        : acquireBounded(nestedDuckers, scopePrefix + "|" + track.id().value()).ducker;
+                ducker.processBlock(
+                    curTrackBuf.data(), self->keyPower.data(), frameCount, ducking, sampleRate);
+                trackGrDb += ducker.gainReductionDb();
+            }
+
+            const float tGainL = trackGain * trackBalL;
+            const float tGainR = trackGain * trackBalR;
+            for (std::size_t i = 0; i < frameCount; ++i) {
+                curTrackBuf[i * 2U + 0] *= tGainL;
+                curTrackBuf[i * 2U + 1] *= tGainR;
+                outStereo[i * 2U + 0] += curTrackBuf[i * 2U + 0];
+                outStereo[i * 2U + 1] += curTrackBuf[i * 2U + 1];
+            }
+            for (DuckedTrack& d : ducked) {
+                const core::TrackId& key = d.track->channelStrip().ducking.keyTrackId;
+                if (ducking.enabled || (!key.empty() && key != track.id())) {
+                    continue;
+                }
+                for (std::size_t i = 0; i < frameCount; ++i) {
+                    const float l = curTrackBuf[i * 2U];
+                    const float r = curTrackBuf[i * 2U + 1U];
+                    d.keyPower[i] += 0.5f * (l * l + r * r);
+                }
+            }
+
+            if (trackSlot != nullptr) {
+                trackSlot->meter.configure(sampleRate);
+                trackSlot->meter.processBlock(curTrackBuf.data(), frameCount, trackGrDb);
             }
         }
 
-        // Apply sequence master bus gain & balance
+        // Sequence Master Bus DSP (`Denoise -> 5-Band EQ -> Compressor -> Master Fader/Balance -> Brickwall Limiter -> Meter`)
+        const core::AudioChannelStrip& mBus = seq.masterBus();
+        if (mBus.muted) {
+            std::memset(outStereo, 0, frameCount * 2U * sizeof(float));
+            if (depth == 0) {
+                feedSilenceToMeter(masterDsp.meter, frameCount, sampleRate);
+            }
+            return;
+        }
+
         const core::RationalTime masterEvalTime = core::RationalTime::fromSamples(
             seqStartSample + static_cast<std::int64_t>(frameCount / 2U), sr64);
-        const float masterGain = dbToLinear(seq.masterBus().gainDb.evaluate(masterEvalTime));
+        const float masterGain = dbToLinear(mBus.gainDb.evaluate(masterEvalTime));
         const auto [masterBalL, masterBalR] =
-            stereoBusBalanceGains(seq.masterBus().pan.evaluate(masterEvalTime));
+            stereoBusBalanceGains(mBus.pan.evaluate(masterEvalTime));
         const float mL = masterGain * masterBalL;
         const float mR = masterGain * masterBalR;
 
         if (depth == 0) {
-            for (std::size_t i = 0; i < frameCount; ++i) {
-                outStereo[i * 2U + 0] = sanitizeAndSoftLimit(outStereo[i * 2U + 0] * mL);
-                outStereo[i * 2U + 1] = sanitizeAndSoftLimit(outStereo[i * 2U + 1] * mR);
+            float masterGrDb = 0.0f;
+            if (mBus.denoise.isEnabled()) {
+                masterDsp.denoiser.processWithSettings(
+                    outStereo, frameCount, mBus.denoise, sampleRate);
             }
-        } else {
+            masterDsp.eq.configure(mBus.eqBands, mBus.eqEnabled, sampleRate);
+            if (masterDsp.eq.hasActiveStages()) {
+                masterDsp.eq.processBlock(outStereo, frameCount);
+            }
+            masterDsp.compressor.configure(mBus.compressor, sampleRate);
+            if (mBus.compressor.enabled) {
+                masterDsp.compressor.processBlock(outStereo, frameCount);
+                masterGrDb += masterDsp.compressor.gainReductionDb();
+            }
+
             for (std::size_t i = 0; i < frameCount; ++i) {
                 outStereo[i * 2U + 0] *= mL;
                 outStereo[i * 2U + 1] *= mR;
+            }
+
+            masterDsp.limiter.configure(mBus.limiter, sampleRate);
+            if (mBus.limiter.enabled) {
+                masterDsp.limiter.processBlock(outStereo, frameCount);
+                masterGrDb += masterDsp.limiter.gainReductionDb();
+                for (std::size_t i = 0; i < frameCount * 2U; ++i) {
+                    if (!std::isfinite(outStereo[i])) outStereo[i] = 0.0f;
+                    outStereo[i] = std::clamp(outStereo[i], -1.0f, 1.0f);
+                }
+            } else {
+                for (std::size_t i = 0; i < frameCount; ++i) {
+                    outStereo[i * 2U + 0] = sanitizeAndSoftLimit(outStereo[i * 2U + 0]);
+                    outStereo[i * 2U + 1] = sanitizeAndSoftLimit(outStereo[i * 2U + 1]);
+                }
+            }
+
+            masterDsp.meter.configure(sampleRate);
+            masterDsp.meter.processBlock(outStereo, frameCount, masterGrDb);
+        } else {
+            if (core::hasActiveChannelStripDsp(mBus)) {
+                SpectralDenoiser subDen;
+                BiquadEQ subEq;
+                DynamicsCompressor subComp;
+                BrickwallLimiter subLim;
+                subDen.processWithSettings(outStereo, frameCount, mBus.denoise, sampleRate);
+                subEq.configure(mBus.eqBands, mBus.eqEnabled, sampleRate);
+                subEq.processBlock(outStereo, frameCount);
+                subComp.configure(mBus.compressor, sampleRate);
+                subComp.processBlock(outStereo, frameCount);
+                for (std::size_t i = 0; i < frameCount; ++i) {
+                    outStereo[i * 2U + 0] *= mL;
+                    outStereo[i * 2U + 1] *= mR;
+                }
+                subLim.configure(mBus.limiter, sampleRate);
+                subLim.processBlock(outStereo, frameCount);
+            } else {
+                for (std::size_t i = 0; i < frameCount; ++i) {
+                    outStereo[i * 2U + 0] *= mL;
+                    outStereo[i * 2U + 1] *= mR;
+                }
             }
         }
     }
@@ -759,9 +1140,36 @@ std::vector<float> MultiTrackMixer::renderRangeToFloat(const core::SequenceSnaps
     return out;
 }
 
+BusMeterSnapshot MultiTrackMixer::readMasterMeter() const noexcept {
+    return impl_->masterDsp.meter.readSnapshot();
+}
+
+BusMeterSnapshot MultiTrackMixer::readTrackMeter(std::string_view trackId) const noexcept {
+    if (const auto* slot = impl_->findTrackDspSlot(trackId)) {
+        return slot->meter.readSnapshot();
+    }
+    return BusMeterSnapshot{};
+}
+
+void MultiTrackMixer::resetAllMeters() noexcept {
+    for (auto& slot : impl_->trackDspPool) {
+        slot.meter.reset();
+    }
+    impl_->masterDsp.meter.reset();
+}
+
+void MultiTrackMixer::resetClipAndHoldIndicators() noexcept {
+    for (auto& slot : impl_->trackDspPool) {
+        slot.meter.resetClipAndHold();
+    }
+    impl_->masterDsp.meter.resetClipAndHold();
+}
+
 void MultiTrackMixer::clearDecoderCache() {
     impl_->lruKeys.clear();
     impl_->decoderCache.clear();
+    impl_->voiceChains.clear();
+    impl_->nestedDuckers.clear();
 }
 
 } // namespace cutpro::audio

@@ -1,8 +1,14 @@
 add_library(cutpro_export STATIC
     export_module.cpp
+    presets/export_options.cpp
     presets/export_preset_registry.cpp
+    encoders/encoder_support.cpp
     encoders/hw_sw_encoder_selector.cpp
     pipeline/export_session.cpp
+    pipeline/file_converter.cpp
+    pipeline/cover_frame_exporter.cpp
+    pipeline/still_image_io.cpp
+    pipeline/stock_media_writer.cpp
 )
 add_library(cutpro::export ALIAS cutpro_export)
 
@@ -17,8 +23,8 @@ target_link_libraries(cutpro_export
         cutpro::media
         cutpro::render
         cutpro::audio
-    PRIVATE
         cutpro::ai
+    PRIVATE
         cutpro::ffmpeg
 )
 

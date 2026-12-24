@@ -38,6 +38,125 @@ struct TextBoxStyle {
                                          const TextBoxStyle&) noexcept = default;
 };
 
+// Second contour drawn outside the glyph stroke (double-outline looks).
+struct TextOutlineStyle {
+    static constexpr float kMaxWidth = 30.0f;
+
+    bool enabled = false;
+    ColorRGBA color{1.0f, 0.85f, 0.10f, 1.0f}; // Visible around white text and black strokes
+    float width = 5.0f; // Reference 1080p pixels, added on top of the stroke width
+
+    [[nodiscard]] friend bool operator==(const TextOutlineStyle&,
+                                         const TextOutlineStyle&) noexcept = default;
+};
+
+// Linear fill from `CaptionStyle::fillColor` to `endColor` across the text block.
+struct TextGradientStyle {
+    bool enabled = false;
+    ColorRGBA endColor{1.0f, 0.55f, 0.10f, 1.0f};
+    float angleDegrees = 90.0f; // 0 = left to right, 90 = top to bottom
+
+    [[nodiscard]] friend bool operator==(const TextGradientStyle&,
+                                         const TextGradientStyle&) noexcept = default;
+};
+
+// 3D block letters: the glyph silhouette is extruded along `angleDegrees` and the face is beveled.
+struct TextExtrusionStyle {
+    static constexpr float kMaxDepth = 60.0f;
+
+    bool enabled = false;
+    ColorRGBA color{0.16f, 0.18f, 0.26f, 1.0f};
+    float depth = 14.0f;        // Reference 1080p pixels
+    float angleDegrees = 60.0f; // Direction the sides recede: 0 = right, 90 = down
+    float bevel = 0.4f;         // [0.0 .. 1.0] lit / shaded edge strength
+
+    [[nodiscard]] friend bool operator==(const TextExtrusionStyle&,
+                                         const TextExtrusionStyle&) noexcept = default;
+};
+
+// Styling of every line after the first one, so a "Name\nRole" lower third stays a single clip.
+struct TextSecondaryLineStyle {
+    static constexpr float kMinSizeScale = 0.2f;
+    static constexpr float kMaxSizeScale = 2.0f;
+
+    bool enabled = false;
+    ColorRGBA color{0.80f, 0.84f, 0.92f, 1.0f};
+    float sizeScale = 0.55f; // Relative to `CaptionStyle::fontSize`
+    bool bold = false;
+    float letterSpacing = 0.0f; // Reference 1080p pixels
+
+    [[nodiscard]] friend bool operator==(const TextSecondaryLineStyle&,
+                                         const TextSecondaryLineStyle&) noexcept = default;
+};
+
+// Look of the words marked as keywords (`TimedWord::emphasized`).
+struct TextKeywordStyle {
+    static constexpr float kMinSizeScale = 1.0f;
+    static constexpr float kMaxSizeScale = 1.6f;
+
+    bool enabled = true;
+    ColorRGBA color{1.0f, 0.42f, 0.36f, 1.0f};
+    float sizeScale = 1.0f; // Relative to the rest of the caption
+
+    [[nodiscard]] friend bool operator==(const TextKeywordStyle&,
+                                         const TextKeywordStyle&) noexcept = default;
+};
+
+enum class TextAccentType : std::uint8_t {
+    None = 0,
+    LeftBar = 1,
+    Underline = 2,
+    Overline = 3,
+    Frame = 4,
+};
+
+// Solid bar or frame drawn around the text (or around its background box when that is enabled).
+struct TextAccentStyle {
+    static constexpr float kMaxThickness = 40.0f;
+    static constexpr float kMaxGap = 80.0f;
+
+    TextAccentType type = TextAccentType::None;
+    ColorRGBA color{0.15f, 0.45f, 1.0f, 1.0f};
+    float thickness = 6.0f; // Reference 1080p pixels
+    float gap = 14.0f;      // Reference 1080p pixels
+
+    [[nodiscard]] friend bool operator==(const TextAccentStyle&,
+                                         const TextAccentStyle&) noexcept = default;
+};
+
+enum class TextUnitAnimationType : std::uint8_t {
+    None = 0,
+    Typewriter = 1, // Hard reveal, one unit at a time, without the text re-flowing
+    Fade = 2,
+    Rise = 3,
+    Drop = 4,
+    Slide = 5,
+    Pop = 6,
+    Spin = 7,
+    Wave = 8,      // Continuous
+    Highlight = 9, // `highlightColor` (and pill) sweeps word by word
+};
+
+enum class TextAnimationUnit : std::uint8_t {
+    Character = 0,
+    Word = 1,
+    Line = 2,
+};
+
+// Letter / word / line animation inside one text clip, independent of the whole-clip In / Out /
+// Combo animation. Caption cues with word timings animate each word when it is spoken.
+struct TextUnitAnimation {
+    TextUnitAnimationType type = TextUnitAnimationType::None;
+    TextAnimationUnit unit = TextAnimationUnit::Word;
+    RationalTime duration{30, Rational{30, 1}}; // Full reveal of all units; cycle length for Wave
+    float intensity = 1.0f;                     // [0.0 .. 1.0] movement amount
+    bool animateOut = false;                    // Mirror the reveal at the end of the clip
+    bool showCursor = false;                    // Typewriter only
+
+    [[nodiscard]] friend bool operator==(const TextUnitAnimation&,
+                                         const TextUnitAnimation&) noexcept = default;
+};
+
 enum class TextInOutAnimationType : std::uint8_t {
     None = 0,
     Fade = 1,
@@ -77,6 +196,7 @@ struct TimedWord {
     RationalTime startOffset{0, Rational{1, 1}};
     RationalTime duration{0, Rational{1, 1}};
     float confidence = 1.0f;
+    bool emphasized = false; // Keyword, drawn with `CaptionStyle::keyword`
 
     [[nodiscard]] friend bool operator==(const TimedWord&, const TimedWord&) noexcept = default;
 };
@@ -106,6 +226,18 @@ struct CaptionStyle {
     bool wordHighlightPillEnabled = false;
     ColorRGBA wordHighlightPillColor{0.15f, 0.35f, 0.95f, 0.88f};
 
+    // Title design extensions (all off by default; written to JSON only when changed)
+    TextOutlineStyle outline{};
+    TextGradientStyle gradient{};
+    TextExtrusionStyle extrusion{};
+    TextSecondaryLineStyle secondaryLine{};
+    TextAccentStyle accent{};
+    TextUnitAnimation unitAnimation{};
+
+    // Caption extensions (written to JSON only when changed)
+    TextKeywordStyle keyword{};
+    TextSecondaryLineStyle translationLine{true, ColorRGBA{0.80f, 0.84f, 0.92f, 1.0f}, 0.72f, false, 0.0f};
+
     [[nodiscard]] static CaptionStyle defaultAutoCaptionStyle() noexcept {
         CaptionStyle st;
         st.fontFamily = "Segoe UI";
@@ -127,10 +259,19 @@ struct CaptionStyle {
                                          const CaptionStyle&) noexcept = default;
 };
 
+// Which languages of a translated caption are shown.
+enum class CaptionLanguages : std::uint8_t {
+    Both = 0, // The translation goes below the original
+    Original = 1,
+    Translation = 2,
+};
+
 struct CaptionSegment {
     std::string fullText;
-    std::vector<TimedWord> words;
+    std::vector<TimedWord> words; // Of `fullText`
     CaptionStyle style;
+    std::string translation; // Empty: not translated
+    CaptionLanguages languages = CaptionLanguages::Both;
 
     [[nodiscard]] friend bool operator==(const CaptionSegment&,
                                          const CaptionSegment&) noexcept = default;
@@ -160,6 +301,9 @@ struct PlaceholderSlot {
     PlaceholderMediaType expectedMediaType = PlaceholderMediaType::Video;
     std::string hint{};
     bool filled = false;
+    // Part of the canvas that the media fills, cropped where its shape differs. Without it new media
+    // keeps the transform of the clip it replaces.
+    std::optional<RectF> frame{};
 
     [[nodiscard]] friend bool operator==(const PlaceholderSlot&,
                                          const PlaceholderSlot&) noexcept = default;
@@ -179,6 +323,7 @@ struct TemplateManifest {
     std::vector<std::string> tags{};
     RationalTime totalDuration{0, Rational{30, 1}};
     std::string previewHint{};
+    std::string musicId{}; // Item of the built-in sound library that suits the template
 
     [[nodiscard]] const PlaceholderSlot* findSlot(const PlaceholderId& slotId) const noexcept {
         for (const PlaceholderSlot& s : placeholders) {

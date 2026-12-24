@@ -29,6 +29,10 @@ Result<std::shared_ptr<const SequenceSnapshot>> SequenceSnapshot::buildRecursive
     snap->frameRate_ = srcSeq.frameRate;
     snap->width_ = srcSeq.width;
     snap->height_ = srcSeq.height;
+    snap->aspectLabel_ = srcSeq.aspectLabel;
+    snap->defaultScalingMode_ = srcSeq.defaultScalingMode;
+    snap->background_ = srcSeq.background;
+    snap->coverFrameTimestamp_ = srcSeq.coverFrameTimestamp;
     snap->sampleRate_ = srcSeq.sampleRate;
     snap->colorSpace_ = srcSeq.colorSpace;
     snap->masterBus_ = srcSeq.masterBus;

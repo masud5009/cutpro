@@ -365,6 +365,41 @@ RationalTime TimeRemap::mapToSourceTime(const RationalTime& clipLocalTime) const
     return mapToSourceTime(clipLocalTime, RationalTime{0, fallbackRate}, referenceDuration);
 }
 
+RationalTime TimeRemap::mapToExactSourceTime(const RationalTime& clipLocalTime,
+                                             const RationalTime& sourceIn,
+                                             std::optional<RationalTime> clipDuration) const {
+    if (isFreezeFrame()) {
+        if (frozenSourceTime.has_value() && frozenSourceTime->isValid()) {
+            return frozenSourceTime->rescaledTo(kMicroRate, RoundingMode::Nearest);
+        }
+        return sourceIn.isValid() ? sourceIn.rescaledTo(kMicroRate, RoundingMode::Nearest)
+                                  : RationalTime{0, kMicroRate};
+    }
+
+    const std::optional<RationalTime> effDur =
+        clipDuration.has_value() ? clipDuration : referenceDuration;
+    const double durSec =
+        (effDur.has_value() && effDur->isValid() && effDur->toSecondsDouble() > 1e-9)
+            ? effDur->toSecondsDouble()
+            : 1.0;
+    const double localSec = std::clamp(clipLocalTime.toSecondsDouble(), 0.0, durSec);
+    const double spanSec =
+        effDur.has_value() ? effectiveSourceSpan(*effDur).toSecondsDouble()
+                           : (durSec * averageNormalizedSpeed());
+
+    double srcOffsetSec = 0.0;
+    if (!reverse) {
+        srcOffsetSec = evaluateForwardSourceOffsetSeconds(localSec, durSec, spanSec);
+    } else {
+        const double revLocal = std::max(0.0, durSec - localSec);
+        srcOffsetSec = evaluateForwardSourceOffsetSeconds(revLocal, durSec, spanSec);
+    }
+
+    const double totalSrcSec = std::max(0.0, sourceIn.toSecondsDouble() + srcOffsetSec);
+    const auto usTicks = static_cast<std::int64_t>(std::llround(totalSrcSec * 1000000.0));
+    return RationalTime{std::max<std::int64_t>(0, usTicks), kMicroRate};
+}
+
 RationalTime TimeRemap::mapToSourceTime(const RationalTime& clipLocalTime,
                                         const RationalTime& sourceIn,
                                         std::optional<RationalTime> clipDuration) const {

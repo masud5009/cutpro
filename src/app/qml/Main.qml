@@ -2,18 +2,19 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Dialogs
 import QtQuick.Layouts
+import CutPro.App
 
 Window {
     id: root
     required property var workspace
 
-    width: 1380
-    height: 840
+    width: 1400
+    height: 860
     minimumWidth: 1024
     minimumHeight: 660
     visible: true
     title: "CutPro  —  " + root.workspace.project.projectName + (root.workspace.project.isDirty ? " *" : "")
-    color: "#0B0D12"
+    color: Theme.bgCanvas
 
     FileDialog {
         id: openProjectDialog
@@ -34,99 +35,91 @@ Window {
     readonly property bool isTextInputFocused: (root.activeFocusItem instanceof TextEdit) ||
                                                (root.activeFocusItem instanceof TextInput)
 
-    // Standard NLE Keyboard Shortcuts (single-key shortcuts yield cleanly when typing text)
-    Shortcut {
-        sequence: "Space"
-        enabled: !root.isTextInputFocused
-        onActivated: root.workspace.playback.togglePlayPause()
-    }
-    Shortcut {
-        sequence: "Ctrl+Z"
-        onActivated: root.workspace.project.undo()
-    }
-    Shortcut {
-        sequences: ["Ctrl+Y", "Ctrl+Shift+Z"]
-        onActivated: root.workspace.project.redo()
-    }
-    Shortcut {
-        sequence: "Ctrl+S"
-        onActivated: {
-            if (root.workspace.project.currentFilePath.length === 0) {
-                saveProjectAsDialog.open()
-            } else {
-                root.workspace.project.saveProject()
-            }
+    // What the shortcuts and some menu entries do
+    function runAction(actionId) {
+        var w = root.workspace
+        switch (actionId) {
+        case "project.save":
+            if (w.project.currentFilePath.length === 0) saveProjectAsDialog.open()
+            else w.project.saveProject()
+            break
+        case "project.saveAs":       saveProjectAsDialog.open(); break
+        case "project.open":         openProjectDialog.open(); break
+        case "project.export":       exportDialog.open(); break
+        case "project.undo":         w.project.undo(); break
+        case "project.redo":         w.project.redo(); break
+        case "play.toggle":          w.playback.togglePlayPause(); break
+        case "play.back":            w.playback.stepFrames(-1); break
+        case "play.forward":         w.playback.stepFrames(1); break
+        case "play.start":           w.playback.seekToStart(); break
+        case "play.end":             w.playback.seekToEnd(); break
+        case "edit.split":           w.timeline.splitAtPlayhead(); break
+        case "edit.copy":            w.timeline.copySelectedClips(); break
+        case "edit.paste":           w.timeline.pasteClipsAtPlayhead(); break
+        case "edit.duplicate":       w.timeline.duplicateSelectedClips(); break
+        case "edit.copyAttributes":  w.clipTools.copyAttributes(); break
+        case "edit.pasteAttributes": if (w.clipTools.canPasteAttributes) pasteAttributesDialog.open(); break
+        case "edit.replace":         if (w.clipTools.canReplace) replaceClipDialog.open(); break
+        case "edit.delete":          w.timeline.deleteSelectedClip(false); break
+        case "edit.rippleDelete":    w.timeline.deleteSelectedClip(true); break
+        case "edit.group":           w.timeline.groupSelectedClips(); break
+        case "edit.ungroup":         w.timeline.ungroupSelectedClips(); break
+        case "edit.nest":            w.timeline.nestSelectedClips(""); break
+        case "edit.adjustment":      w.timeline.insertAdjustmentLayer(-1.0, 5.0); break
+        case "edit.freeze":          if (w.timeline.canFreezeAtPlayhead) w.timeline.insertFreezeFrameAtPlayhead(3.0); break
+        case "edit.snapping":        w.timeline.snappingEnabled = !w.timeline.snappingEnabled; break
+        case "tool.select":          w.timeline.setActiveToolMode(0); break
+        case "tool.ripple":          w.timeline.setActiveToolMode(1); break
+        case "tool.roll":            w.timeline.setActiveToolMode(2); break
+        case "tool.slip":            w.timeline.setActiveToolMode(3); break
+        case "tool.slide":           w.timeline.setActiveToolMode(4); break
+        case "marker.add":           w.markers.add(-1.0); break
+        case "marker.next":          w.markers.goToNext(); break
+        case "marker.previous":      w.markers.goToPrevious(); break
+        case "view.zoomIn":          w.timeline.zoomIn(); break
+        case "view.zoomOut":         w.timeline.zoomOut(); break
+        case "view.curves":          w.keyframeGraph.togglePanel(); break
+        case "view.scopes":          w.scopes.togglePanel(); break
+        case "view.mixer":           w.audioMixer.togglePanel(); break
+        case "view.cameras":         w.multicam.viewOpen = !w.multicam.viewOpen; break
+        case "app.shortcuts":        shortcutsDialog.open(); break
+        case "app.multicam":
+            w.multicam.prepare()
+            multicamDialog.open()
+            break
+        default:
+            if (actionId.indexOf("camera.cut") === 0) w.multicam.cutTo(Number(actionId.slice(10)))
+            else if (actionId.indexOf("camera.change") === 0) w.multicam.changeTo(Number(actionId.slice(13)))
         }
     }
+
+    Instantiator {
+        model: root.workspace.shortcuts.actions
+        delegate: Shortcut {
+            required property var modelData
+            sequences: modelData.keys
+            enabled: !shortcutsDialog.visible &&
+                     (modelData.worksInText || !root.isTextInputFocused) &&
+                     (!modelData.whileMulticam || root.workspace.multicam.viewOpen)
+            onActivated: root.runAction(modelData.id)
+        }
+    }
+    // Not for the user to change: these finish or leave a drawing tool
     Shortcut {
-        sequence: "Ctrl+B"
-        onActivated: root.workspace.timeline.splitAtPlayhead()
+        sequences: ["Return", "Enter"]
+        enabled: root.workspace.masks.isPenToolActive && !root.isTextInputFocused
+        onActivated: root.workspace.masks.finishPenPath(true)
     }
     Shortcut {
-        sequence: "S"
-        enabled: !root.isTextInputFocused
-        onActivated: root.workspace.timeline.splitAtPlayhead()
-    }
-    // Premiere Pro Trim Tool Shortcuts (`V` Select | `B` Ripple | `N` Roll | `Y` Slip | `U` Slide)
-    Shortcut {
-        sequence: "V"
-        enabled: !root.isTextInputFocused
-        onActivated: root.workspace.timeline.setActiveToolMode(0)
-    }
-    Shortcut {
-        sequence: "B"
-        enabled: !root.isTextInputFocused
-        onActivated: root.workspace.timeline.setActiveToolMode(1)
-    }
-    Shortcut {
-        sequence: "N"
-        enabled: !root.isTextInputFocused
-        onActivated: root.workspace.timeline.setActiveToolMode(2)
-    }
-    Shortcut {
-        sequence: "Y"
-        enabled: !root.isTextInputFocused
-        onActivated: root.workspace.timeline.setActiveToolMode(3)
-    }
-    Shortcut {
-        sequence: "U"
-        enabled: !root.isTextInputFocused
-        onActivated: root.workspace.timeline.setActiveToolMode(4)
-    }
-    Shortcut {
-        sequence: "K"
-        enabled: !root.isTextInputFocused
-        onActivated: root.workspace.keyframeGraph.togglePanel()
-    }
-    Shortcut {
-        sequence: "Delete"
-        enabled: !root.isTextInputFocused
-        onActivated: root.workspace.timeline.deleteSelectedClip(false)
-    }
-    Shortcut {
-        sequence: "Shift+Delete"
-        enabled: !root.isTextInputFocused
-        onActivated: root.workspace.timeline.deleteSelectedClip(true)
-    }
-    Shortcut {
-        sequence: "Left"
-        enabled: !root.isTextInputFocused
-        onActivated: root.workspace.playback.stepFrames(-1)
-    }
-    Shortcut {
-        sequence: "Right"
-        enabled: !root.isTextInputFocused
-        onActivated: root.workspace.playback.stepFrames(1)
-    }
-    Shortcut {
-        sequence: "Home"
-        enabled: !root.isTextInputFocused
-        onActivated: root.workspace.playback.seekToStart()
-    }
-    Shortcut {
-        sequence: "End"
-        enabled: !root.isTextInputFocused
-        onActivated: root.workspace.playback.seekToEnd()
+        sequence: "Escape"
+        enabled: root.workspace.masks.isPenToolActive || root.workspace.vfx.eyedropperActive
+        onActivated: {
+            if (root.workspace.vfx.eyedropperActive) {
+                root.workspace.vfx.eyedropperActive = false
+            } else if (root.workspace.masks.isPenToolActive) {
+                root.workspace.masks.finishPenPath(false)
+            }
+        }
     }
 
     ColumnLayout {
@@ -142,44 +135,59 @@ Window {
                 saveTemplateDialog.prepareForOpen()
                 saveTemplateDialog.open()
             }
+            onRequestOpenSequenceSettings: {
+                sequenceSettingsDialog.prepareForOpen()
+                sequenceSettingsDialog.open()
+            }
             onRequestOpenExportDialog: {
-                root.workspace.exporter.refreshDefaultOutputPath()
                 exportDialog.open()
             }
+            onRequestOpenConvertDialog: convertDialog.open()
+            onActionRequested: function(actionId) { root.runAction(actionId) }
         }
 
-        // Crash-Recovery Autosave Banner
+        // Subtle Crash-Recovery Autosave Banner
         Rectangle {
             Layout.fillWidth: true
-            Layout.preferredHeight: 36
+            Layout.preferredHeight: 34
             visible: root.workspace.project.hasRecoveryAvailable
-            color: "#3B2508"
-            border.color: "#D97706"
+            color: Theme.warningSubtle
+            border.color: Theme.warning
             border.width: 1
 
             RowLayout {
                 anchors.fill: parent
                 anchors.leftMargin: 12
                 anchors.rightMargin: 12
-                spacing: 10
+                spacing: 8
+
+                StudioIcon {
+                    name: "warning"
+                    size: 14
+                    iconColor: Theme.warning
+                }
 
                 Text {
                     text: "Unsaved session recovery found (" + root.workspace.project.recoveryFilePath + ")"
                     color: "#FDE68A"
-                    font.pixelSize: 12
+                    font.family: Theme.fontUi
+                    font.pixelSize: Theme.sizeBody
                     elide: Text.ElideMiddle
                     Layout.fillWidth: true
                 }
 
-                Button {
-                    text: "Recover Session"
-                    implicitHeight: 24
+                StudioButton {
+                    primary: true
+                    controlHeight: 24
+                    fontPixelSize: Theme.sizeSection
+                    text: "Recover"
                     onClicked: root.workspace.project.recoverFromAutosave()
                 }
 
-                Button {
+                StudioButton {
+                    controlHeight: 24
+                    fontPixelSize: Theme.sizeSection
                     text: "Discard"
-                    implicitHeight: 24
                     onClicked: root.workspace.project.discardRecovery()
                 }
             }
@@ -191,26 +199,36 @@ Window {
             Layout.fillHeight: true
             orientation: Qt.Vertical
 
-            handle: Rectangle {
+            handle: Item {
                 implicitHeight: 5
-                color: SplitHandle.hovered || SplitHandle.pressed ? "#3B82F6" : "#181C26"
+                Rectangle {
+                    anchors.verticalCenter: parent.verticalCenter
+                    width: parent.width
+                    height: (SplitHandle.hovered || SplitHandle.pressed) ? 2 : 1
+                    color: (SplitHandle.hovered || SplitHandle.pressed) ? Theme.accent : Theme.bgCanvas
+                }
             }
 
-            // Upper Studio Workspace (Media Bin | Video Viewport | Inspector)
+            // Upper Studio Workspace (Left Icon Rail + Browser | Center Viewport | Scopes | Right Inspector)
             SplitView {
                 SplitView.fillWidth: true
-                SplitView.preferredHeight: Math.round(root.height * 0.56)
+                SplitView.preferredHeight: Math.round(root.height * 0.57)
                 SplitView.minimumHeight: 260
                 orientation: Qt.Horizontal
 
-                handle: Rectangle {
+                handle: Item {
                     implicitWidth: 5
-                    color: SplitHandle.hovered || SplitHandle.pressed ? "#3B82F6" : "#181C26"
+                    Rectangle {
+                        anchors.horizontalCenter: parent.horizontalCenter
+                        width: (SplitHandle.hovered || SplitHandle.pressed) ? 2 : 1
+                        height: parent.height
+                        color: (SplitHandle.hovered || SplitHandle.pressed) ? Theme.accent : Theme.bgCanvas
+                    }
                 }
 
                 MediaBinPanel {
-                    SplitView.preferredWidth: 332
-                    SplitView.minimumWidth: 260
+                    SplitView.preferredWidth: 356
+                    SplitView.minimumWidth: 290
                     workspace: root.workspace
                     onRequestOpenSaveTemplateDialog: {
                         saveTemplateDialog.prepareForOpen()
@@ -220,39 +238,63 @@ Window {
 
                 ViewportPanel {
                     SplitView.fillWidth: true
-                    SplitView.minimumWidth: 400
+                    SplitView.minimumWidth: 380
+                    workspace: root.workspace
+                    onRequestOpenSequenceSettings: {
+                        sequenceSettingsDialog.prepareForOpen()
+                        sequenceSettingsDialog.open()
+                    }
+                }
+
+                ScopesPanel {
+                    visible: root.workspace.scopes.panelVisible
+                    SplitView.preferredWidth: 320
+                    SplitView.minimumWidth: 250
                     workspace: root.workspace
                 }
 
                 InspectorPanel {
-                    SplitView.preferredWidth: 290
-                    SplitView.minimumWidth: 235
+                    SplitView.preferredWidth: 312
+                    SplitView.minimumWidth: 264
                     workspace: root.workspace
                 }
             }
 
-            // Lower Virtualized Multi-Track Timeline + Optional Docked Bezier Curve Editor
+            // Lower Virtualized Multi-Track Timeline + Optional Docked Curve Editor / Audio Mixer
             SplitView {
                 SplitView.fillWidth: true
                 SplitView.fillHeight: true
                 SplitView.minimumHeight: 210
                 orientation: Qt.Horizontal
 
-                handle: Rectangle {
+                handle: Item {
                     implicitWidth: 5
-                    color: SplitHandle.hovered || SplitHandle.pressed ? "#3B82F6" : "#181C26"
+                    Rectangle {
+                        anchors.horizontalCenter: parent.horizontalCenter
+                        width: (SplitHandle.hovered || SplitHandle.pressed) ? 2 : 1
+                        height: parent.height
+                        color: (SplitHandle.hovered || SplitHandle.pressed) ? Theme.accent : Theme.bgCanvas
+                    }
                 }
 
                 TimelinePanel {
                     SplitView.fillWidth: true
                     SplitView.minimumWidth: 420
                     workspace: root.workspace
+                    onActionRequested: function(actionId) { root.runAction(actionId) }
                 }
 
                 KeyframeGraphPanel {
                     visible: root.workspace.keyframeGraph.panelVisible
-                    SplitView.preferredWidth: Math.round(root.width * 0.42)
-                    SplitView.minimumWidth: 360
+                    SplitView.preferredWidth: Math.round(root.width * 0.40)
+                    SplitView.minimumWidth: 340
+                    workspace: root.workspace
+                }
+
+                AudioMixerPanel {
+                    visible: root.workspace.audioMixer.panelVisible
+                    SplitView.preferredWidth: Math.round(root.width * 0.46)
+                    SplitView.minimumWidth: 420
                     workspace: root.workspace
                 }
             }
@@ -262,6 +304,35 @@ Window {
     ExportDialog {
         id: exportDialog
         anchors.centerIn: Overlay.overlay
+        workspace: root.workspace
+    }
+
+    ConvertDialog {
+        id: convertDialog
+        anchors.centerIn: Overlay.overlay
+        workspace: root.workspace
+    }
+
+    SequenceSettingsDialog {
+        id: sequenceSettingsDialog
+        anchors.centerIn: Overlay.overlay
+        workspace: root.workspace
+    }
+
+    ReplaceClipDialog {
+        id: replaceClipDialog
+        workspace: root.workspace
+    }
+    PasteAttributesDialog {
+        id: pasteAttributesDialog
+        workspace: root.workspace
+    }
+    MulticamDialog {
+        id: multicamDialog
+        workspace: root.workspace
+    }
+    ShortcutsDialog {
+        id: shortcutsDialog
         workspace: root.workspace
     }
 

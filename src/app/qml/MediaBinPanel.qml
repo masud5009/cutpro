@@ -2,17 +2,43 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Dialogs
 import QtQuick.Layouts
+import CutPro.App
 
+// CapCut Desktop Pro-Style Left Icon Rail (56px) + Clean Studio Content Browser
 Rectangle {
     id: panel
     required property var workspace
     signal requestOpenSaveTemplateDialog()
 
-    // 0 = Media, 1 = Templates, 2 = Captions, 3 = Transitions, 4 = Filters
-    property int activeTab: 0
+    // 0 = Media, 1 = Text, 2 = Stickers, 3 = Effects, 4 = Captions, 5 = Templates, 6 = Audio, 7 = Images, 8 = Stock
+    property int activeRail: 0
+    // Inside Effects (rail 3): 0 = Filters, 1 = Video FX, 2 = Transitions
+    property int effectsSubTab: 0
 
-    color: "#11141B"
-    border.color: "#222736"
+    property string mediaSearchQuery: ""
+    property string effectsSearchQuery: ""
+    property string stickerCategoryFilter: "All"
+    property string filterCategory: "All"
+
+    // "Favorites" is not a category of the catalogs: it picks from all of them
+    readonly property string favoritesName: "Favorites"
+    property bool vfxFavorites: false
+    property bool transitionFavorites: false
+    function withFavorites(categories) {
+        return [categories[0], panel.favoritesName].concat(categories.slice(1))
+    }
+    // The items, or the marked ones among them; `revision` updates the list when a mark changes
+    function onlyFavorites(on, kind, items) {
+        return on && panel.workspace.favorites.revision >= 0 ? panel.workspace.favorites.pick(kind, items) : items
+    }
+
+    // Cards with a 16:9 preview over one line of text
+    function previewCellHeight(cellWidth) {
+        return Math.round((cellWidth - 20) * 9 / 16) + 42
+    }
+
+    color: Theme.bgPanel
+    border.color: Theme.borderSubtle
     border.width: 1
 
     FileDialog {
@@ -20,7 +46,7 @@ Rectangle {
         title: "Import Media Files"
         fileMode: FileDialog.OpenFiles
         nameFilters: [
-            "Media Files (*.mp4 *.mov *.mkv *.avi *.webm *.m4v *.wav *.mp3 *.m4a *.aac *.flac)",
+            "Media Files (*.mp4 *.mov *.mkv *.avi *.webm *.m4v *.wav *.mp3 *.m4a *.aac *.flac *.png *.jpg *.jpeg)",
             "All Files (*)"
         ]
         onAccepted: panel.workspace.mediaBin.importUrls(selectedFiles)
@@ -28,7 +54,7 @@ Rectangle {
 
     FileDialog {
         id: importStickerDialog
-        title: "Import Custom Sticker (PNG / GIF / SVG / JPEG)"
+        title: "Import Custom Sticker / Graphic"
         fileMode: FileDialog.OpenFile
         nameFilters: [
             "Stickers & Images (*.png *.gif *.svg *.jpg *.jpeg *.bmp *.ico *.json)",
@@ -38,78 +64,60 @@ Rectangle {
     }
 
     FileDialog {
-        id: importTemplateDialog
-        title: "Import CutPro Template (.cptpl)"
+        id: importTransitionDialog
+        title: "Import Transition Preset (.cptran)"
         fileMode: FileDialog.OpenFile
-        nameFilters: ["CutPro Template (*.cptpl)", "All Files (*)"]
-        onAccepted: panel.workspace.templates.importTemplateUrl(selectedFile)
+        nameFilters: ["CutPro Transition Preset (*.cptran)"]
+        onAccepted: panel.workspace.transitionPresets.importPresetUrl(selectedFile, false)
     }
 
     FileDialog {
-        id: browseWhisperModelDialog
-        title: "Select Local Whisper GGML Model (.bin)"
-        fileMode: FileDialog.OpenFile
-        nameFilters: ["Whisper GGML Models (*.bin)", "All Files (*)"]
-        onAccepted: panel.workspace.captions.setCustomModelFileUrl(selectedFile)
-    }
-
-    FileDialog {
-        id: importSubtitlesDialog
-        title: "Import Subtitles (.srt / .vtt)"
-        fileMode: FileDialog.OpenFile
-        nameFilters: ["Subtitles (*.srt *.vtt)", "All Files (*)"]
-        onAccepted: panel.workspace.captions.importSubtitlesUrl(selectedFile)
-    }
-
-    FileDialog {
-        id: exportSrtDialog
-        title: "Export SubRip Subtitles (.srt)"
+        id: exportTransitionDialog
+        property string presetId: ""
+        title: "Export Transition Preset (.cptran)"
         fileMode: FileDialog.SaveFile
-        nameFilters: ["SubRip Subtitles (*.srt)"]
-        onAccepted: panel.workspace.captions.exportSubtitlesUrl(selectedFile)
-    }
-
-    FileDialog {
-        id: exportVttDialog
-        title: "Export WebVTT Subtitles (.vtt)"
-        fileMode: FileDialog.SaveFile
-        nameFilters: ["WebVTT Subtitles (*.vtt)"]
-        onAccepted: panel.workspace.captions.exportSubtitlesUrl(selectedFile)
+        defaultSuffix: "cptran"
+        nameFilters: ["CutPro Transition Preset (*.cptran)"]
+        onAccepted: panel.workspace.transitionPresets.exportPresetToUrl(presetId, selectedFile)
     }
 
     Popup {
-        id: confirmApplyTemplatePopup
-        property string pendingTemplateId: ""
-        property string pendingTemplateName: ""
+        id: confirmDeleteTransitionPopup
+        property string presetId: ""
+        property string presetName: ""
 
         anchors.centerIn: Overlay.overlay
         modal: true
         focus: true
-        width: 390
+        width: 360
         padding: 16
 
         background: Rectangle {
-            radius: 8
-            color: "#161B26"
-            border.color: "#3B4259"
+            radius: Theme.radiusModal
+            color: Theme.bgPopup
+            border.color: Theme.borderStrong
+            border.width: 1
         }
 
         contentItem: ColumnLayout {
-            spacing: 10
+            spacing: 12
 
             Text {
-                text: "Apply Template '" + confirmApplyTemplatePopup.pendingTemplateName + "'?"
-                color: "#F9FAFB"
-                font.pixelSize: 14
-                font.weight: Font.Bold
+                text: "Delete '" + confirmDeleteTransitionPopup.presetName + "'?"
+                textFormat: Text.PlainText
+                color: Theme.textPrimary
+                font.family: Theme.fontUi
+                font.pixelSize: Theme.sizeHeading
+                font.weight: Font.DemiBold
                 Layout.fillWidth: true
-                wrapMode: Text.WordWrap
+                wrapMode: Text.Wrap
             }
 
             Text {
-                text: "Your current project has unsaved changes. Applying a template will start a fresh project from this template."
-                color: "#D1D5DB"
-                font.pixelSize: 11
+                text: "The preset is removed from your library. Transitions already on a timeline keep their look."
+                color: Theme.textSecondary
+                font.family: Theme.fontUi
+                font.pixelSize: Theme.sizeBody
                 Layout.fillWidth: true
                 wrapMode: Text.WordWrap
             }
@@ -119,31 +127,98 @@ Rectangle {
                 spacing: 8
                 Item { Layout.fillWidth: true }
 
-                Button {
+                StudioButton {
                     text: "Cancel"
-                    onClicked: confirmApplyTemplatePopup.close()
+                    onClicked: confirmDeleteTransitionPopup.close()
                 }
 
-                Button {
-                    text: "Replace & Apply"
+                StudioButton {
+                    danger: true
+                    text: "Delete"
                     onClicked: {
-                        panel.workspace.templates.applyTemplate(confirmApplyTemplatePopup.pendingTemplateId)
-                        confirmApplyTemplatePopup.close()
+                        panel.workspace.transitionPresets.deletePreset(confirmDeleteTransitionPopup.presetId)
+                        confirmDeleteTransitionPopup.close()
                     }
-                    background: Rectangle {
-                        radius: 5
-                        color: parent.hovered ? "#4F46E5" : "#4338CA"
-                    }
-                    contentItem: Text {
-                        leftPadding: 10
-                        rightPadding: 10
-                        text: parent.text
-                        color: "#FFFFFF"
-                        font.pixelSize: 11
-                        font.weight: Font.Bold
-                        horizontalAlignment: Text.AlignHCenter
-                        verticalAlignment: Text.AlignVCenter
-                    }
+                }
+            }
+        }
+    }
+
+    // Asset Right-Click Context Menu (keeps asset cards calm & uncluttered!)
+    Menu {
+        id: assetContextMenu
+        property string targetAssetId: ""
+        property bool targetHasVideo: false
+        property int targetProxyCode: 0
+        width: 205
+        topPadding: 4
+        bottomPadding: 4
+        leftPadding: 4
+        rightPadding: 4
+
+        delegate: MenuItem {
+            id: cmItem
+            implicitHeight: 28
+            contentItem: Text {
+                text: cmItem.text
+                font.family: Theme.fontUi
+                font.pixelSize: Theme.sizeBody
+                color: !cmItem.enabled
+                       ? Theme.textMuted
+                       : (cmItem.highlighted ? Theme.textPrimary : Theme.textSecondary)
+                leftPadding: 8
+                verticalAlignment: Text.AlignVCenter
+            }
+            background: Rectangle {
+                radius: 4
+                color: cmItem.highlighted && cmItem.enabled ? Theme.bgHover : "transparent"
+            }
+        }
+
+        background: Rectangle {
+            radius: Theme.radiusCard
+            color: Theme.bgPopup
+            border.color: Theme.borderStrong
+            border.width: 1
+        }
+
+        MenuItem {
+            text: "Add to Timeline"
+            onTriggered: {
+                panel.workspace.mediaBin.selectedAssetId = assetContextMenu.targetAssetId
+                panel.workspace.timeline.addAssetToTimeline(assetContextMenu.targetAssetId, "", -1.0)
+            }
+        }
+
+        MenuItem {
+            text: "Replace Selected Clip"
+            enabled: panel.workspace.clipTools.canReplace
+            onTriggered: panel.workspace.clipTools.replaceWith(assetContextMenu.targetAssetId, 0.0, false)
+        }
+
+        MenuItem {
+            text: "Insert & Detect Scene Cuts"
+            enabled: assetContextMenu.targetHasVideo && !panel.workspace.vfx.isDetectingScenes
+            onTriggered: {
+                panel.workspace.mediaBin.selectedAssetId = assetContextMenu.targetAssetId
+                panel.workspace.vfx.insertAndDetectScenesForAsset(assetContextMenu.targetAssetId)
+            }
+        }
+
+        MenuSeparator {
+            contentItem: Rectangle { implicitHeight: 1; color: Theme.divider }
+        }
+
+        MenuItem {
+            text: (assetContextMenu.targetProxyCode === 1 || assetContextMenu.targetProxyCode === 2)
+                  ? "Stop Proxy Generation"
+                  : "Generate 540p Proxy"
+            enabled: assetContextMenu.targetHasVideo && assetContextMenu.targetProxyCode !== 3
+            onTriggered: {
+                if (assetContextMenu.targetProxyCode === 1 || assetContextMenu.targetProxyCode === 2) {
+                    panel.workspace.mediaBin.cancelProxy(assetContextMenu.targetAssetId)
+                } else {
+                    panel.workspace.mediaBin.generateProxy(assetContextMenu.targetAssetId)
                 }
             }
         }
@@ -153,1447 +228,1443 @@ Rectangle {
         anchors.fill: parent
         onDropped: function(drop) {
             if (drop.hasUrls) {
-                panel.activeTab = 0
+                panel.activeRail = 0
                 panel.workspace.mediaBin.importUrls(drop.urls)
             }
         }
     }
 
-    component PanelTabBtn: Button {
-        id: tabBtn
-        required property int tabIndex
+    component RailItem: Item {
+        id: railBtn
+        required property int railIndex
+        required property string iconName
+        required property string label
+        property int badgeCount: 0
+
+        readonly property bool isCurrent: panel.activeRail === railBtn.railIndex
         Layout.fillWidth: true
-        implicitHeight: 28
-        onClicked: panel.activeTab = tabBtn.tabIndex
-        background: Rectangle {
-            radius: 5
-            color: panel.activeTab === tabBtn.tabIndex ? "#2563EB" : (tabBtn.hovered ? "#1E2434" : "#151924")
-            border.color: panel.activeTab === tabBtn.tabIndex ? "#60A5FA" : "#283044"
+        implicitHeight: 50
+
+        Rectangle {
+            anchors.fill: parent
+            anchors.margins: 4
+            radius: Theme.radiusControl
+            color: railBtn.isCurrent
+                   ? Theme.bgHover
+                   : (railMouse.containsMouse ? "#151923" : "transparent")
         }
-        contentItem: Text {
-            text: tabBtn.text
-            color: panel.activeTab === tabBtn.tabIndex ? "#FFFFFF" : "#9CA3AF"
-            font.pixelSize: 10
-            font.weight: panel.activeTab === tabBtn.tabIndex ? Font.Bold : Font.Medium
-            elide: Text.ElideRight
-            horizontalAlignment: Text.AlignHCenter
-            verticalAlignment: Text.AlignVCenter
+
+        // Crisp left active accent bar
+        Rectangle {
+            visible: railBtn.isCurrent
+            width: 3
+            height: 22
+            radius: 1.5
+            x: 1
+            anchors.verticalCenter: parent.verticalCenter
+            color: Theme.accent
+        }
+
+        ColumnLayout {
+            anchors.centerIn: parent
+            spacing: 3
+
+            Item {
+                Layout.alignment: Qt.AlignHCenter
+                width: 20
+                height: 18
+
+                StudioIcon {
+                    anchors.centerIn: parent
+                    name: railBtn.iconName
+                    size: 17
+                    iconColor: railBtn.isCurrent
+                               ? Theme.accent
+                               : (railMouse.containsMouse ? Theme.textPrimary : Theme.textSecondary)
+                }
+
+                Rectangle {
+                    visible: railBtn.badgeCount > 0
+                    anchors.right: parent.right
+                    anchors.top: parent.top
+                    anchors.rightMargin: -6
+                    anchors.topMargin: -3
+                    width: 13
+                    height: 13
+                    radius: 6.5
+                    color: Theme.accent
+
+                    Text {
+                        anchors.centerIn: parent
+                        text: String(Math.min(99, railBtn.badgeCount))
+                        color: "#FFFFFF"
+                        font.family: Theme.fontMono
+                        font.pixelSize: 8
+                        font.weight: Font.Bold
+                    }
+                }
+            }
+
+            Text {
+                Layout.alignment: Qt.AlignHCenter
+                text: railBtn.label
+                color: railBtn.isCurrent
+                       ? Theme.textPrimary
+                       : (railMouse.containsMouse ? Theme.textSecondary : Theme.textMuted)
+                font.family: Theme.fontUi
+                font.pixelSize: Theme.sizeMicro
+                font.weight: railBtn.isCurrent ? Font.DemiBold : Font.Medium
+            }
+        }
+
+        MouseArea {
+            id: railMouse
+            anchors.fill: parent
+            hoverEnabled: true
+            cursorShape: Qt.PointingHandCursor
+            onClicked: function(mouse) {
+                void(mouse)
+                panel.activeRail = railBtn.railIndex
+            }
         }
     }
 
-    ColumnLayout {
+    RowLayout {
         anchors.fill: parent
-        anchors.margins: 10
-        spacing: 8
-
-        // Top 5-Tab Studio Switcher: Media | Templates | Captions | Transitions | Filters
-        RowLayout {
-            Layout.fillWidth: true
-            spacing: 3
-
-            PanelTabBtn { tabIndex: 0; text: "Media (" + panel.workspace.mediaBin.count + ")" }
-            PanelTabBtn {
-                tabIndex: 1
-                text: panel.workspace.templates.unfilledSlotCount > 0
-                      ? ("Templates (" + panel.workspace.templates.unfilledSlotCount + ")")
-                      : "Templates"
-            }
-            PanelTabBtn {
-                tabIndex: 2
-                text: panel.workspace.captions.cueCount > 0
-                      ? ("Captions (" + panel.workspace.captions.cueCount + ")")
-                      : "Captions"
-            }
-            PanelTabBtn { tabIndex: 3; text: "Transitions" }
-            PanelTabBtn { tabIndex: 4; text: "Filters" }
-        }
+        spacing: 0
 
         // =========================================================
-        // TAB 0: MEDIA BIN + TITLES & STICKERS
+        // FAR-LEFT 56px VERTICAL STUDIO ICON RAIL
         // =========================================================
-        ColumnLayout {
-            Layout.fillWidth: true
+        Rectangle {
+            Layout.preferredWidth: 56
             Layout.fillHeight: true
-            spacing: 8
-            visible: panel.activeTab === 0
+            color: Theme.bgRecessed
 
-            RowLayout {
-                Layout.fillWidth: true
-                spacing: 6
+            ColumnLayout {
+                anchors.fill: parent
+                anchors.topMargin: 6
+                anchors.bottomMargin: 8
+                spacing: 2
 
-                Button {
-                    Layout.fillWidth: true
-                    implicitHeight: 30
-                    text: panel.workspace.mediaBin.busyImporting ? "Importing..." : "+ Import Media"
-                    onClicked: importMediaDialog.open()
-                    background: Rectangle {
-                        radius: 6
-                        color: parent.down ? "#1E3A8A" : (parent.hovered ? "#1F2E52" : "#19233C")
-                        border.color: "#2F477A"
-                    }
-                    contentItem: Text {
-                        text: parent.text
-                        color: "#93C5FD"
-                        font.pixelSize: 12
-                        font.weight: Font.DemiBold
-                        horizontalAlignment: Text.AlignHCenter
-                        verticalAlignment: Text.AlignVCenter
-                    }
+                RailItem {
+                    railIndex: 0
+                    iconName: "media"
+                    label: "Media"
+                    badgeCount: panel.workspace.mediaBin.count
+                }
+                RailItem {
+                    railIndex: 6
+                    iconName: "music"
+                    label: "Audio"
+                }
+                RailItem {
+                    railIndex: 1
+                    iconName: "text"
+                    label: "Text"
+                }
+                RailItem {
+                    railIndex: 8
+                    iconName: "folder"
+                    label: "Stock"
+                }
+                RailItem {
+                    railIndex: 7
+                    iconName: "image"
+                    label: "Images"
+                }
+                RailItem {
+                    railIndex: 2
+                    iconName: "sticker"
+                    label: "Stickers"
+                }
+                RailItem {
+                    railIndex: 3
+                    iconName: "effects"
+                    label: "Effects"
+                }
+                RailItem {
+                    railIndex: 4
+                    iconName: "captions"
+                    label: "Captions"
+                    badgeCount: panel.workspace.captions.cueCount
+                }
+                RailItem {
+                    railIndex: 5
+                    iconName: "templates"
+                    label: "Templates"
+                    badgeCount: panel.workspace.templates.unfilledSlotCount
                 }
 
-                CheckBox {
-                    id: autoProxyChk
-                    checked: panel.workspace.mediaBin.autoGenerateProxies
-                    onToggled: panel.workspace.mediaBin.autoGenerateProxies = checked
-                    indicator: Rectangle {
-                        implicitWidth: 14
-                        implicitHeight: 14
-                        y: parent.height / 2 - height / 2
-                        radius: 3
-                        color: autoProxyChk.checked ? "#2563EB" : "#1A1E29"
-                        border.color: autoProxyChk.checked ? "#60A5FA" : "#3B4256"
-                    }
-                    contentItem: Text {
-                        leftPadding: autoProxyChk.indicator.width + 5
-                        text: "Auto Proxy"
-                        color: "#9CA3AF"
-                        font.pixelSize: 11
-                        verticalAlignment: Text.AlignVCenter
-                    }
-                }
+                Item { Layout.fillHeight: true }
             }
 
-            // Creative Titles & Stickers Quick Strip
             Rectangle {
-                Layout.fillWidth: true
-                implicitHeight: 66
-                radius: 6
-                color: "#151924"
-                border.color: "#252C3E"
-
-                ColumnLayout {
-                    anchors.fill: parent
-                    anchors.margins: 6
-                    spacing: 5
-
-                    RowLayout {
-                        Layout.fillWidth: true
-                        spacing: 5
-
-                        Text {
-                            text: "TITLES & STICKERS"
-                            color: "#9CA3AF"
-                            font.pixelSize: 9
-                            font.weight: Font.Bold
-                            Layout.fillWidth: true
-                        }
-
-                        Button {
-                            text: "+ Title"
-                            implicitHeight: 22
-                            implicitWidth: 58
-                            onClicked: panel.workspace.timeline.addTextClip("Title Text", -1.0, 3.0)
-                            background: Rectangle {
-                                radius: 4
-                                color: parent.hovered ? "#7E22CE" : "#6B21A8"
-                            }
-                            contentItem: Text {
-                                text: parent.text
-                                color: "#FFFFFF"
-                                font.pixelSize: 10
-                                font.weight: Font.Bold
-                                horizontalAlignment: Text.AlignHCenter
-                                verticalAlignment: Text.AlignVCenter
-                            }
-                        }
-
-                        Button {
-                            text: "+ File..."
-                            implicitHeight: 22
-                            implicitWidth: 58
-                            onClicked: importStickerDialog.open()
-                            background: Rectangle {
-                                radius: 4
-                                color: parent.hovered ? "#2B3348" : "#1F2536"
-                                border.color: "#38415C"
-                            }
-                            contentItem: Text {
-                                text: parent.text
-                                color: "#E5E7EB"
-                                font.pixelSize: 10
-                                horizontalAlignment: Text.AlignHCenter
-                                verticalAlignment: Text.AlignVCenter
-                            }
-                        }
-                    }
-
-                    RowLayout {
-                        Layout.fillWidth: true
-                        spacing: 4
-
-                        Repeater {
-                            model: panel.workspace.timeline.builtInStickers
-
-                            delegate: Button {
-                                id: stkBtn
-                                required property var modelData
-                                Layout.fillWidth: true
-                                implicitHeight: 22
-                                text: (modelData.animated ? "✦ " : "") + modelData.name.split(" ")[0]
-                                onClicked: panel.workspace.timeline.addStickerClip(modelData.id, -1.0, 3.0)
-                                background: Rectangle {
-                                    radius: 4
-                                    color: stkBtn.hovered ? "#3A2618" : "#261B14"
-                                    border.color: "#9A3412"
-                                }
-                                contentItem: Text {
-                                    text: stkBtn.text
-                                    color: "#FDBA74"
-                                    font.pixelSize: 10
-                                    elide: Text.ElideRight
-                                    horizontalAlignment: Text.AlignHCenter
-                                    verticalAlignment: Text.AlignVCenter
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-
-            Item {
-                Layout.fillWidth: true
-                Layout.fillHeight: true
-
-                Text {
-                    anchors.centerIn: parent
-                    width: parent.width - 24
-                    visible: panel.workspace.mediaBin.count === 0
-                    text: "Drop video or audio files here\nor click '+ Import Media'"
-                    color: "#6B7280"
-                    font.pixelSize: 12
-                    horizontalAlignment: Text.AlignHCenter
-                    wrapMode: Text.WordWrap
-                }
-
-                ListView {
-                    id: assetList
-                    anchors.fill: parent
-                    clip: true
-                    spacing: 6
-                    model: panel.workspace.mediaBin
-
-                    delegate: Rectangle {
-                        id: card
-                        required property string assetId
-                        required property string name
-                        required property string durationText
-                        required property string resolutionText
-                        required property bool isVfr
-                        required property bool hasVideo
-                        required property string thumbnailUrl
-                        required property string proxyStatusText
-                        required property int proxyStatusCode
-
-                        readonly property bool isSelectedAsset: panel.workspace.mediaBin.selectedAssetId === card.assetId
-
-                        width: assetList.width
-                        height: 76
-                        radius: 6
-                        color: isSelectedAsset ? "#1C2438" : (cardHover.hovered ? "#1B202C" : "#161A24")
-                        border.color: isSelectedAsset ? "#60A5FA" : "#272D3D"
-                        border.width: isSelectedAsset ? 2 : 1
-
-                        HoverHandler { id: cardHover }
-
-                        MouseArea {
-                            anchors.fill: parent
-                            onClicked: panel.workspace.mediaBin.selectedAssetId = card.assetId
-                        }
-
-                        // Floating scene-wide drag proxy for dropping onto Template Slots or Timeline SLOT clips
-                        Rectangle {
-                            id: dragProxy
-                            property string cutproAssetId: card.assetId
-                            parent: (assetDragArea.drag.active && card.Window.contentItem)
-                                    ? card.Window.contentItem
-                                    : card
-                            visible: assetDragArea.drag.active
-                            z: 999
-                            width: 148
-                            height: 26
-                            radius: 5
-                            color: "#E61E3A8A"
-                            border.color: "#93C5FD"
-
-                            Drag.active: assetDragArea.drag.active
-                            Drag.source: dragProxy
-                            Drag.hotSpot.x: 16
-                            Drag.hotSpot.y: 13
-                            Drag.keys: ["text/x-cutpro-asset-id"]
-
-                            Text {
-                                anchors.centerIn: parent
-                                width: parent.width - 12
-                                text: "🎬 " + card.name
-                                color: "#FFFFFF"
-                                font.pixelSize: 10
-                                font.weight: Font.Bold
-                                elide: Text.ElideMiddle
-                                horizontalAlignment: Text.AlignHCenter
-                            }
-                        }
-
-                        RowLayout {
-                            anchors.fill: parent
-                            anchors.margins: 6
-                            spacing: 8
-
-                            Rectangle {
-                                Layout.preferredWidth: 90
-                                Layout.preferredHeight: 60
-                                radius: 4
-                                color: "#0B0D12"
-                                border.color: "#252B3B"
-                                clip: true
-
-                                Image {
-                                    anchors.fill: parent
-                                    source: card.thumbnailUrl
-                                    fillMode: Image.PreserveAspectCrop
-                                    asynchronous: true
-                                    visible: card.thumbnailUrl.length > 0
-                                }
-
-                                Text {
-                                    anchors.centerIn: parent
-                                    visible: card.thumbnailUrl.length === 0
-                                    text: card.hasVideo ? "VIDEO" : "AUDIO"
-                                    color: "#4B5563"
-                                    font.pixelSize: 10
-                                    font.weight: Font.Bold
-                                }
-
-                                Rectangle {
-                                    anchors.right: parent.right
-                                    anchors.bottom: parent.bottom
-                                    anchors.margins: 3
-                                    radius: 3
-                                    color: "#CC090B10"
-                                    width: durTxt.implicitWidth + 8
-                                    height: 15
-
-                                    Text {
-                                        id: durTxt
-                                        anchors.centerIn: parent
-                                        text: card.durationText
-                                        color: "#E5E7EB"
-                                        font.pixelSize: 10
-                                    }
-                                }
-                            }
-
-                            ColumnLayout {
-                                Layout.fillWidth: true
-                                Layout.fillHeight: true
-                                spacing: 3
-
-                                RowLayout {
-                                    Layout.fillWidth: true
-                                    spacing: 4
-
-                                    Text {
-                                        Layout.fillWidth: true
-                                        text: card.name
-                                        color: "#F3F4F6"
-                                        font.pixelSize: 12
-                                        font.weight: Font.Medium
-                                        elide: Text.ElideMiddle
-                                    }
-
-                                    // Drag handle pill for dragging media onto Template Slots / Timeline SLOT clips
-                                    Rectangle {
-                                        implicitWidth: 38
-                                        implicitHeight: 16
-                                        radius: 3
-                                        color: assetDragArea.containsMouse || assetDragArea.pressed ? "#312E81" : "#1E2436"
-                                        border.color: "#4F46E5"
-
-                                        Text {
-                                            anchors.centerIn: parent
-                                            text: "⠿ Slot"
-                                            color: "#C7D2FE"
-                                            font.pixelSize: 9
-                                            font.weight: Font.Bold
-                                        }
-
-                                        MouseArea {
-                                            id: assetDragArea
-                                            anchors.fill: parent
-                                            hoverEnabled: true
-                                            cursorShape: pressed ? Qt.ClosedHandCursor : Qt.OpenHandCursor
-                                            drag.target: dragProxy
-
-                                            onPressed: function(mouse) {
-                                                panel.workspace.mediaBin.selectedAssetId = card.assetId
-                                                if (card.Window.contentItem) {
-                                                    var scenePt = assetDragArea.mapToItem(
-                                                        card.Window.contentItem, mouse.x, mouse.y)
-                                                    dragProxy.x = scenePt.x - 16
-                                                    dragProxy.y = scenePt.y - 13
-                                                }
-                                            }
-                                            onReleased: {
-                                                dragProxy.Drag.drop()
-                                                dragProxy.x = 0
-                                                dragProxy.y = 0
-                                            }
-                                            onCanceled: {
-                                                dragProxy.x = 0
-                                                dragProxy.y = 0
-                                            }
-                                        }
-                                    }
-                                }
-
-                                RowLayout {
-                                    spacing: 5
-                                    Text {
-                                        text: card.resolutionText
-                                        color: "#9CA3AF"
-                                        font.pixelSize: 10
-                                    }
-
-                                    Rectangle {
-                                        visible: card.isVfr
-                                        radius: 3
-                                        color: "#422006"
-                                        border.color: "#D97706"
-                                        implicitWidth: 28
-                                        implicitHeight: 14
-
-                                        Text {
-                                            anchors.centerIn: parent
-                                            text: "VFR"
-                                            color: "#FBBF24"
-                                            font.pixelSize: 9
-                                            font.weight: Font.Bold
-                                        }
-                                    }
-                                }
-
-                                RowLayout {
-                                    Layout.fillWidth: true
-                                    spacing: 5
-
-                                    Rectangle {
-                                        radius: 3
-                                        color: card.proxyStatusCode === 3 ? "#0F3528" :
-                                               (card.proxyStatusCode === 1 || card.proxyStatusCode === 2 ? "#3B280C" : "#1F2433")
-                                        implicitWidth: proxyLbl.implicitWidth + 8
-                                        implicitHeight: 16
-
-                                        Text {
-                                            id: proxyLbl
-                                            anchors.centerIn: parent
-                                            text: card.proxyStatusText
-                                            color: card.proxyStatusCode === 3 ? "#6EE7B7" :
-                                                   (card.proxyStatusCode === 1 || card.proxyStatusCode === 2 ? "#FCD34D" : "#9CA3AF")
-                                            font.pixelSize: 9
-                                        }
-                                    }
-
-                                    Item { Layout.fillWidth: true }
-
-                                    Button {
-                                        visible: card.hasVideo && card.proxyStatusCode !== 3
-                                        implicitHeight: 20
-                                        implicitWidth: 46
-                                        text: (card.proxyStatusCode === 1 || card.proxyStatusCode === 2) ? "Stop" : "Proxy"
-                                        onClicked: {
-                                            if (card.proxyStatusCode === 1 || card.proxyStatusCode === 2) {
-                                                panel.workspace.mediaBin.cancelProxy(card.assetId)
-                                            } else {
-                                                panel.workspace.mediaBin.generateProxy(card.assetId)
-                                            }
-                                        }
-                                        background: Rectangle {
-                                            radius: 4
-                                            color: parent.hovered ? "#2A3144" : "#202636"
-                                            border.color: "#363F57"
-                                        }
-                                        contentItem: Text {
-                                            text: parent.text
-                                            color: "#D1D5DB"
-                                            font.pixelSize: 10
-                                            horizontalAlignment: Text.AlignHCenter
-                                            verticalAlignment: Text.AlignVCenter
-                                        }
-                                    }
-
-                                    Button {
-                                        implicitHeight: 20
-                                        implicitWidth: 46
-                                        text: "+ Add"
-                                        onClicked: {
-                                            panel.workspace.mediaBin.selectedAssetId = card.assetId
-                                            panel.workspace.timeline.addAssetToTimeline(card.assetId, "", -1.0)
-                                        }
-                                        background: Rectangle {
-                                            radius: 4
-                                            color: parent.hovered ? "#2563EB" : "#1D4ED8"
-                                        }
-                                        contentItem: Text {
-                                            text: parent.text
-                                            color: "#FFFFFF"
-                                            font.pixelSize: 10
-                                            font.weight: Font.DemiBold
-                                            horizontalAlignment: Text.AlignHCenter
-                                            verticalAlignment: Text.AlignVCenter
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
+                anchors.right: parent.right
+                anchors.top: parent.top
+                anchors.bottom: parent.bottom
+                width: 1
+                color: Theme.borderSubtle
             }
         }
 
         // =========================================================
-        // TAB 1: REUSABLE PROJECT TEMPLATES & PLACEHOLDER SLOTS
+        // RIGHT CONTENT BROWSER PANE
         // =========================================================
-        ColumnLayout {
+        Item {
             Layout.fillWidth: true
             Layout.fillHeight: true
-            spacing: 8
-            visible: panel.activeTab === 1
 
-            RowLayout {
-                Layout.fillWidth: true
-                spacing: 6
+            // -----------------------------------------------------
+            // RAIL 0: MEDIA LIBRARY
+            // -----------------------------------------------------
+            ColumnLayout {
+                anchors.fill: parent
+                anchors.margins: Theme.sp12
+                spacing: Theme.sp8
+                visible: panel.activeRail === 0
 
-                Button {
+                RowLayout {
                     Layout.fillWidth: true
-                    implicitHeight: 28
-                    text: "+ Import .cptpl"
-                    onClicked: importTemplateDialog.open()
-                    background: Rectangle {
-                        radius: 5
-                        color: parent.hovered ? "#232B3E" : "#181E2C"
-                        border.color: "#34405A"
-                    }
-                    contentItem: Text {
-                        text: parent.text
-                        color: "#E5E7EB"
-                        font.pixelSize: 11
-                        font.weight: Font.Medium
-                        horizontalAlignment: Text.AlignHCenter
-                        verticalAlignment: Text.AlignVCenter
-                    }
-                }
-
-                Button {
-                    Layout.fillWidth: true
-                    implicitHeight: 28
-                    text: "Save as Template..."
-                    onClicked: panel.requestOpenSaveTemplateDialog()
-                    background: Rectangle {
-                        radius: 5
-                        color: parent.hovered ? "#4338CA" : "#312E81"
-                        border.color: "#6366F1"
-                    }
-                    contentItem: Text {
-                        text: parent.text
-                        color: "#E0E7FF"
-                        font.pixelSize: 11
-                        font.weight: Font.DemiBold
-                        horizontalAlignment: Text.AlignHCenter
-                        verticalAlignment: Text.AlignVCenter
-                    }
-                }
-            }
-
-            // Active Project Placeholder Slots Section
-            Rectangle {
-                Layout.fillWidth: true
-                Layout.preferredHeight: Math.min(230, slotsInnerCol.implicitHeight + 16)
-                visible: panel.workspace.templates.activeProjectHasPlaceholders
-                radius: 6
-                color: "#141927"
-                border.color: "#3730A3"
-
-                ColumnLayout {
-                    id: slotsInnerCol
-                    anchors.fill: parent
-                    anchors.margins: 8
                     spacing: 6
-
-                    RowLayout {
-                        Layout.fillWidth: true
-                        spacing: 6
-
-                        Text {
-                            Layout.fillWidth: true
-                            text: "ACTIVE SLOTS (" + panel.workspace.templates.filledSlotCount +
-                                  "/" + panel.workspace.templates.totalSlotCount + ")"
-                            color: "#A5B4FC"
-                            font.pixelSize: 10
-                            font.weight: Font.Bold
-                        }
-
-                        Button {
-                            implicitHeight: 20
-                            text: "Trim"
-                            onClicked: panel.workspace.templates.durationPolicyIndex = 0
-                            background: Rectangle {
-                                radius: 3
-                                color: panel.workspace.templates.durationPolicyIndex === 0 ? "#4338CA" : "#1E2436"
-                                border.color: "#4F46E5"
-                            }
-                            contentItem: Text {
-                                leftPadding: 6
-                                rightPadding: 6
-                                text: parent.text
-                                color: "#FFFFFF"
-                                font.pixelSize: 9
-                            }
-                        }
-
-                        Button {
-                            implicitHeight: 20
-                            text: "Fit Speed"
-                            onClicked: panel.workspace.templates.durationPolicyIndex = 1
-                            background: Rectangle {
-                                radius: 3
-                                color: panel.workspace.templates.durationPolicyIndex === 1 ? "#4338CA" : "#1E2436"
-                                border.color: "#4F46E5"
-                            }
-                            contentItem: Text {
-                                leftPadding: 6
-                                rightPadding: 6
-                                text: parent.text
-                                color: "#FFFFFF"
-                                font.pixelSize: 9
-                            }
-                        }
-                    }
 
                     Text {
+                        text: "MEDIA"
+                        color: Theme.textSecondary
+                        font.family: Theme.fontUi
+                        font.pixelSize: Theme.sizeSection
+                        font.weight: Font.Bold
+                        font.letterSpacing: 0.8
                         Layout.fillWidth: true
-                        visible: panel.workspace.templates.lastSwapWarning.length > 0
-                        text: "⚠ " + panel.workspace.templates.lastSwapWarning
-                        color: "#FBBF24"
-                        font.pixelSize: 10
-                        wrapMode: Text.WordWrap
+                    }
+
+                    StudioToggle {
+                        label: "Proxy"
+                        checked: panel.workspace.mediaBin.autoGenerateProxies
+                        onToggled: function(on) { panel.workspace.mediaBin.autoGenerateProxies = on }
+                    }
+
+                    StudioButton {
+                        primary: true
+                        controlHeight: 26
+                        iconName: "plus"
+                        iconSize: 13
+                        text: panel.workspace.mediaBin.busyImporting ? "Importing..." : "Import"
+                        onClicked: importMediaDialog.open()
+                    }
+                }
+
+                // Search bar
+                Rectangle {
+                    Layout.fillWidth: true
+                    height: 28
+                    radius: Theme.radiusControl
+                    color: Theme.bgRecessed
+                    border.color: mediaSearchField.activeFocus ? Theme.borderFocus : Theme.borderSubtle
+                    border.width: 1
+
+                    RowLayout {
+                        anchors.fill: parent
+                        anchors.leftMargin: 8
+                        anchors.rightMargin: 6
+                        spacing: 6
+
+                        StudioIcon {
+                            name: "search"
+                            size: 13
+                            iconColor: Theme.textMuted
+                        }
+
+                        TextInput {
+                            id: mediaSearchField
+                            Layout.fillWidth: true
+                            color: Theme.textPrimary
+                            font.family: Theme.fontUi
+                            font.pixelSize: Theme.sizeBody
+                            selectByMouse: true
+                            clip: true
+                            onTextChanged: panel.mediaSearchQuery = text
+
+                            Text {
+                                visible: mediaSearchField.text.length === 0
+                                text: "Search imported media..."
+                                color: Theme.textMuted
+                                font.family: Theme.fontUi
+                                font.pixelSize: Theme.sizeBody
+                            }
+                        }
+
+                        StudioIconButton {
+                            visible: mediaSearchField.text.length > 0
+                            iconName: "close"
+                            buttonSize: 18
+                            iconSize: 11
+                            onClicked: mediaSearchField.text = ""
+                        }
+                    }
+                }
+
+                Item {
+                    Layout.fillWidth: true
+                    Layout.fillHeight: true
+
+                    ColumnLayout {
+                        anchors.centerIn: parent
+                        width: parent.width - 24
+                        spacing: 8
+                        visible: panel.workspace.mediaBin.count === 0
+
+                        StudioIcon {
+                            Layout.alignment: Qt.AlignHCenter
+                            name: "media"
+                            size: 28
+                            iconColor: Theme.textMuted
+                        }
+
+                        Text {
+                            Layout.fillWidth: true
+                            text: "Drop video, audio, or image files here\nor click Import to start editing"
+                            color: Theme.textMuted
+                            font.family: Theme.fontUi
+                            font.pixelSize: Theme.sizeBody
+                            horizontalAlignment: Text.AlignHCenter
+                            wrapMode: Text.WordWrap
+                        }
                     }
 
                     ListView {
-                        id: activeSlotsList
-                        Layout.fillWidth: true
-                        Layout.fillHeight: true
-                        implicitHeight: Math.min(168, contentHeight)
+                        id: assetList
+                        anchors.fill: parent
                         clip: true
-                        spacing: 5
-                        model: panel.workspace.templates.activePlaceholderSlots
+                        spacing: 6
+                        model: panel.workspace.mediaBin
+                        ScrollBar.vertical: StudioScrollBar {}
 
-                        delegate: Rectangle {
-                            id: slotCard
-                            required property var modelData
-                            width: activeSlotsList.width
-                            height: 48
-                            radius: 5
-                            color: slotDropArea.containsDrag
-                                   ? "#262E52"
-                                   : (slotCard.modelData.filled ? "#122620" : "#1A2033")
-                            border.width: slotDropArea.containsDrag ? 2 : 1
-                            border.color: slotDropArea.containsDrag
-                                          ? "#818CF8"
-                                          : (slotCard.modelData.filled ? "#10B981" : "#4F46E5")
+                        delegate: Item {
+                            id: cardWrap
+                            required property string assetId
+                            required property string name
+                            required property string durationText
+                            required property string resolutionText
+                            required property bool isVfr
+                            required property bool hasVideo
+                            required property string thumbnailUrl
+                            required property string proxyStatusText
+                            required property int proxyStatusCode
 
-                            DropArea {
-                                id: slotDropArea
+                            readonly property bool matchesFilter:
+                                panel.mediaSearchQuery.trim().length === 0 ||
+                                cardWrap.name.toLowerCase().indexOf(panel.mediaSearchQuery.trim().toLowerCase()) >= 0
+                            readonly property bool isSelectedAsset:
+                                panel.workspace.mediaBin.selectedAssetId === cardWrap.assetId
+
+                            visible: matchesFilter
+                            width: assetList.width
+                            height: matchesFilter ? 68 : 0
+
+                            Rectangle {
+                                id: card
                                 anchors.fill: parent
-                                keys: ["text/x-cutpro-asset-id"]
-                                onDropped: function(drop) {
-                                    var aid = (drop.source && drop.source.cutproAssetId)
-                                              ? drop.source.cutproAssetId
-                                              : ""
-                                    if (aid.length > 0) {
-                                        panel.workspace.templates.replacePlaceholderSlot(
-                                            slotCard.modelData.slotId, aid, -1)
-                                        drop.acceptProposedAction()
+                                radius: Theme.radiusCard
+                                color: cardWrap.isSelectedAsset
+                                       ? "#1C2436"
+                                       : (cardHover.hovered ? Theme.bgHover : Theme.bgElevated)
+                                border.width: 1
+                                border.color: cardWrap.isSelectedAsset ? Theme.accent : Theme.borderSubtle
+
+                                HoverHandler { id: cardHover }
+
+                                // Floating drag proxy for dropping onto Template Slots
+                                Rectangle {
+                                    id: dragProxy
+                                    property string cutproAssetId: cardWrap.assetId
+                                    parent: (cardMouseArea.drag.active && card.Window.contentItem)
+                                            ? card.Window.contentItem
+                                            : card
+                                    visible: cardMouseArea.drag.active
+                                    z: 999
+                                    width: 156
+                                    height: 28
+                                    radius: Theme.radiusControl
+                                    color: Theme.accentSubtle
+                                    border.color: Theme.accent
+
+                                    Drag.active: cardMouseArea.drag.active
+                                    Drag.source: dragProxy
+                                    Drag.hotSpot.x: 16
+                                    Drag.hotSpot.y: 14
+                                    Drag.keys: ["text/x-cutpro-asset-id"]
+
+                                    RowLayout {
+                                        anchors.fill: parent
+                                        anchors.leftMargin: 8
+                                        anchors.rightMargin: 8
+                                        spacing: 6
+
+                                        StudioIcon {
+                                            name: "media"
+                                            size: 13
+                                            iconColor: Theme.accent
+                                        }
+
+                                        Text {
+                                            Layout.fillWidth: true
+                                            text: cardWrap.name
+                                            color: Theme.textPrimary
+                                            font.family: Theme.fontUi
+                                            font.pixelSize: Theme.sizeSection
+                                            font.weight: Font.DemiBold
+                                            elide: Text.ElideMiddle
+                                        }
+                                    }
+                                }
+
+                                MouseArea {
+                                    id: cardMouseArea
+                                    anchors.fill: parent
+                                    acceptedButtons: Qt.LeftButton | Qt.RightButton
+                                    drag.target: dragProxy
+                                    onPressed: function(mouse) {
+                                        panel.workspace.mediaBin.selectedAssetId = cardWrap.assetId
+                                        if (mouse.button === Qt.LeftButton && card.Window.contentItem) {
+                                            var pt = cardMouseArea.mapToItem(card.Window.contentItem, mouse.x, mouse.y)
+                                            dragProxy.x = pt.x - 16
+                                            dragProxy.y = pt.y - 14
+                                        }
+                                    }
+                                    onClicked: function(mouse) {
+                                        if (mouse.button === Qt.RightButton) {
+                                            assetContextMenu.targetAssetId = cardWrap.assetId
+                                            assetContextMenu.targetHasVideo = cardWrap.hasVideo
+                                            assetContextMenu.targetProxyCode = cardWrap.proxyStatusCode
+                                            assetContextMenu.popup()
+                                        }
+                                    }
+                                    onDoubleClicked: function(mouse) {
+                                        if (mouse.button === Qt.LeftButton) {
+                                            panel.workspace.timeline.addAssetToTimeline(cardWrap.assetId, "", -1.0)
+                                        }
+                                    }
+                                    onReleased: function(mouse) {
+                                        void(mouse)
+                                        if (dragProxy.Drag.active) {
+                                            dragProxy.Drag.drop()
+                                        }
+                                        dragProxy.x = 0
+                                        dragProxy.y = 0
+                                    }
+                                    onCanceled: {
+                                        dragProxy.x = 0
+                                        dragProxy.y = 0
+                                    }
+                                }
+
+                                RowLayout {
+                                    anchors.fill: parent
+                                    anchors.margins: 6
+                                    spacing: 8
+
+                                    // 16:9 Thumbnail + Corner Monospace Duration Pill
+                                    Rectangle {
+                                        Layout.preferredWidth: 92
+                                        Layout.preferredHeight: 54
+                                        radius: 5
+                                        color: Theme.bgCanvas
+                                        border.color: Theme.borderSubtle
+                                        clip: true
+
+                                        Image {
+                                            anchors.fill: parent
+                                            source: cardWrap.thumbnailUrl
+                                            fillMode: Image.PreserveAspectCrop
+                                            asynchronous: true
+                                            visible: cardWrap.thumbnailUrl.length > 0
+                                        }
+
+                                        StudioIcon {
+                                            anchors.centerIn: parent
+                                            visible: cardWrap.thumbnailUrl.length === 0
+                                            name: cardWrap.hasVideo ? "media" : "volume"
+                                            size: 18
+                                            iconColor: Theme.textMuted
+                                        }
+
+                                        Rectangle {
+                                            anchors.right: parent.right
+                                            anchors.bottom: parent.bottom
+                                            anchors.margins: 3
+                                            radius: 3
+                                            color: "#D90B0D11"
+                                            implicitWidth: durTxt.implicitWidth + 8
+                                            implicitHeight: 15
+
+                                            Text {
+                                                id: durTxt
+                                                anchors.centerIn: parent
+                                                text: cardWrap.durationText
+                                                color: Theme.textPrimary
+                                                font.family: Theme.fontMono
+                                                font.pixelSize: Theme.sizeMicro
+                                            }
+                                        }
+                                    }
+
+                                    ColumnLayout {
+                                        Layout.fillWidth: true
+                                        Layout.fillHeight: true
+                                        spacing: 3
+
+                                        Text {
+                                            Layout.fillWidth: true
+                                            text: cardWrap.name
+                                            color: Theme.textPrimary
+                                            font.family: Theme.fontUi
+                                            font.pixelSize: Theme.sizeBody
+                                            font.weight: Font.Medium
+                                            elide: Text.ElideMiddle
+                                        }
+
+                                        RowLayout {
+                                            Layout.fillWidth: true
+                                            spacing: 5
+
+                                            Text {
+                                                text: cardWrap.resolutionText
+                                                color: Theme.textSecondary
+                                                font.family: Theme.fontMono
+                                                font.pixelSize: Theme.sizeMicro
+                                            }
+
+                                            StudioBadge {
+                                                visible: cardWrap.isVfr
+                                                text: "VFR"
+                                                pillColor: Theme.warningSubtle
+                                                pillBorder: "#78350F"
+                                                labelColor: "#FCD34D"
+                                            }
+
+                                            StudioBadge {
+                                                visible: cardWrap.proxyStatusCode === 3
+                                                text: "Proxy"
+                                                pillColor: Theme.tealSubtle
+                                                pillBorder: "#115E59"
+                                                labelColor: "#5EEAD4"
+                                            }
+
+                                            StudioBadge {
+                                                visible: cardWrap.proxyStatusCode === 1 || cardWrap.proxyStatusCode === 2
+                                                text: cardWrap.proxyStatusText
+                                                pillColor: Theme.warningSubtle
+                                                pillBorder: "#78350F"
+                                                labelColor: "#FDE68A"
+                                            }
+                                        }
+                                    }
+
+                                    // Clean Hover Action Cluster (`•••` Menu + `+` Add to Timeline)
+                                    RowLayout {
+                                        spacing: 3
+                                        opacity: (cardHover.hovered || cardWrap.isSelectedAsset) ? 1.0 : 0.0
+                                        Behavior on opacity { NumberAnimation { duration: 100 } }
+
+                                        StudioIconButton {
+                                            iconName: "more-horizontal"
+                                            buttonSize: 24
+                                            iconSize: 13
+                                            tooltipText: "Proxy & Scene Detection Options"
+                                            onClicked: {
+                                                assetContextMenu.targetAssetId = cardWrap.assetId
+                                                assetContextMenu.targetHasVideo = cardWrap.hasVideo
+                                                assetContextMenu.targetProxyCode = cardWrap.proxyStatusCode
+                                                assetContextMenu.popup()
+                                            }
+                                        }
+
+                                        Rectangle {
+                                            width: 24
+                                            height: 24
+                                            radius: 12
+                                            color: addHover.hovered ? Theme.accentHover : Theme.accent
+
+                                            HoverHandler { id: addHover }
+
+                                            StudioIcon {
+                                                anchors.centerIn: parent
+                                                name: "plus"
+                                                size: 13
+                                                iconColor: "#FFFFFF"
+                                                strokeWidth: 2.0
+                                            }
+
+                                            MouseArea {
+                                                anchors.fill: parent
+                                                cursorShape: Qt.PointingHandCursor
+                                                onClicked: function(mouse) {
+                                                    void(mouse)
+                                                    panel.workspace.mediaBin.selectedAssetId = cardWrap.assetId
+                                                    panel.workspace.timeline.addAssetToTimeline(cardWrap.assetId, "", -1.0)
+                                                }
+                                            }
+
+                                            ToolTip.visible: addHover.hovered
+                                            ToolTip.text: "Add to Timeline"
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // -----------------------------------------------------
+            // RAIL 6: MUSIC, SOUND EFFECTS & RECORDING
+            // -----------------------------------------------------
+            AudioBrowser {
+                anchors.fill: parent
+                anchors.margins: Theme.sp12
+                visible: panel.activeRail === 6
+                workspace: panel.workspace
+            }
+
+            ImagePanel {
+                anchors.fill: parent
+                anchors.margins: Theme.sp12
+                visible: panel.activeRail === 7
+                workspace: panel.workspace
+            }
+
+            // -----------------------------------------------------
+            // RAIL 1: TEXT & TITLES
+            // -----------------------------------------------------
+            TextPresetBrowser {
+                anchors.fill: parent
+                anchors.margins: Theme.sp12
+                visible: panel.activeRail === 1
+                workspace: panel.workspace
+            }
+
+            // -----------------------------------------------------
+            // RAIL 2: STICKERS & ELEMENTS
+            // -----------------------------------------------------
+            ColumnLayout {
+                anchors.fill: parent
+                anchors.margins: Theme.sp12
+                spacing: Theme.sp8
+                visible: panel.activeRail === 2
+
+                RowLayout {
+                    Layout.fillWidth: true
+                    Text {
+                        text: "STICKERS & ELEMENTS"
+                        color: Theme.textSecondary
+                        font.family: Theme.fontUi
+                        font.pixelSize: Theme.sizeSection
+                        font.weight: Font.Bold
+                        font.letterSpacing: 0.8
+                        Layout.fillWidth: true
+                    }
+
+                    StudioButton {
+                        controlHeight: 26
+                        iconName: "folder"
+                        iconSize: 13
+                        text: "Import..."
+                        tooltipText: "Import PNG, GIF, SVG, or Sprite Sheet Sticker"
+                        onClicked: importStickerDialog.open()
+                    }
+                }
+
+                StudioTextField {
+                    id: stickerSearch
+                    Layout.fillWidth: true
+                    placeholderText: "Search stickers..."
+                }
+
+                StudioChips {
+                    Layout.fillWidth: true
+                    model: panel.withFavorites(panel.workspace.timeline.stickerCategories)
+                    current: panel.stickerCategoryFilter
+                    onSelected: function(name) { panel.stickerCategoryFilter = name }
+                }
+
+                // Scrollable 2-Column Creator Stickers & Elements Grid
+                Flickable {
+                    Layout.fillWidth: true
+                    Layout.fillHeight: true
+                    contentWidth: width
+                    contentHeight: stkGrid.implicitHeight
+                    clip: true
+                    ScrollBar.vertical: StudioScrollBar {}
+
+                    GridLayout {
+                        id: stkGrid
+                        width: parent.width
+                        columns: 2
+                        rowSpacing: 8
+                        columnSpacing: 8
+
+                        Repeater {
+                            model: panel.onlyFavorites(
+                                       panel.stickerCategoryFilter === panel.favoritesName, "sticker",
+                                       panel.workspace.timeline.queryBuiltInStickers(
+                                           panel.stickerCategoryFilter === panel.favoritesName
+                                               ? "All" : panel.stickerCategoryFilter,
+                                           stickerSearch.text))
+
+                            delegate: Rectangle {
+                                id: stkCard
+                                required property var modelData
+                                readonly property string svgSrc: String(modelData.svgUrl || "")
+                                readonly property bool isAnim: Boolean(modelData.animated)
+
+                                Layout.fillWidth: true
+                                height: 84
+                                radius: Theme.radiusCard
+                                color: stkHover.hovered ? Theme.bgHover : Theme.bgElevated
+                                border.color: stkHover.hovered ? Theme.accentBorder : Theme.borderSubtle
+                                border.width: 1
+
+                                HoverHandler { id: stkHover }
+
+                                ColumnLayout {
+                                    anchors.fill: parent
+                                    anchors.margins: 6
+                                    spacing: 5
+
+                                    Rectangle {
+                                        Layout.fillWidth: true
+                                        Layout.fillHeight: true
+                                        radius: 5
+                                        color: Theme.bgCanvas
+                                        clip: true
+
+                                        Image {
+                                            anchors.fill: parent
+                                            anchors.margins: 6
+                                            visible: stkCard.svgSrc.length > 0
+                                            source: stkCard.svgSrc
+                                            fillMode: Image.PreserveAspectFit
+                                            sourceSize.width: 160
+                                            sourceSize.height: 96
+                                            asynchronous: true
+                                        }
+
+                                        StudioIcon {
+                                            anchors.centerIn: parent
+                                            visible: stkCard.svgSrc.length === 0
+                                            name: stkCard.isAnim ? "wand" : "sticker"
+                                            size: 18
+                                            iconColor: stkCard.isAnim ? Theme.teal : Theme.accent
+                                        }
+
+                                        StudioBadge {
+                                            visible: stkCard.isAnim
+                                            anchors.left: parent.left
+                                            anchors.top: parent.top
+                                            anchors.margins: 4
+                                            text: "MOTION"
+                                            pillColor: Theme.tealSubtle
+                                            pillBorder: "#115E59"
+                                            labelColor: "#5EEAD4"
+                                        }
+
+                                        Rectangle {
+                                            anchors.right: parent.right
+                                            anchors.bottom: parent.bottom
+                                            anchors.margins: 4
+                                            width: 18
+                                            height: 18
+                                            radius: 4
+                                            color: stkHover.hovered ? Theme.accent : "#AA0B0D11"
+                                            border.width: 1
+                                            border.color: stkHover.hovered ? Theme.accentHover : "#44FFFFFF"
+
+                                            StudioIcon {
+                                                anchors.centerIn: parent
+                                                name: "plus"
+                                                size: 11
+                                                iconColor: "#FFFFFF"
+                                            }
+                                        }
+                                    }
+
+                                    Text {
+                                        Layout.fillWidth: true
+                                        text: String(stkCard.modelData.name)
+                                        color: Theme.textPrimary
+                                        font.family: Theme.fontUi
+                                        font.pixelSize: Theme.sizeSection
+                                        font.weight: Font.Medium
+                                        elide: Text.ElideRight
+                                    }
+                                }
+
+                                MouseArea {
+                                    anchors.fill: parent
+                                    cursorShape: Qt.PointingHandCursor
+                                    onClicked: function(mouse) {
+                                        void(mouse)
+                                        panel.workspace.timeline.addStickerClip(
+                                            String(stkCard.modelData.id), -1.0, 3.0)
+                                    }
+                                }
+
+                                FavoriteButton {
+                                    anchors.right: parent.right
+                                    anchors.top: parent.top
+                                    anchors.margins: 9
+                                    favorites: panel.workspace.favorites
+                                    kind: "sticker"
+                                    itemId: String(stkCard.modelData.id)
+                                    cardHovered: stkHover.hovered
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // -----------------------------------------------------
+            // RAIL 3: EFFECTS (FILTERS | VIDEO FX | TRANSITIONS)
+            // -----------------------------------------------------
+            ColumnLayout {
+                anchors.fill: parent
+                anchors.margins: Theme.sp12
+                spacing: Theme.sp8
+                visible: panel.activeRail === 3
+
+                StudioSegmentedControl {
+                    Layout.fillWidth: true
+                    currentValue: panel.effectsSubTab
+                    items: [
+                        { label: "Filters",     value: 0, icon: "color-wheels" },
+                        { label: "Video FX",    value: 1, icon: "effects" },
+                        { label: "Transitions", value: 2, icon: "transition" }
+                    ]
+                    onSelected: function(val) { panel.effectsSubTab = val }
+                }
+
+                // Search bar for Filters / Video FX / Transitions
+                Rectangle {
+                    Layout.fillWidth: true
+                    height: 28
+                    radius: Theme.radiusControl
+                    color: Theme.bgRecessed
+                    border.color: fxSearchInput.activeFocus ? Theme.borderFocus : Theme.borderSubtle
+                    border.width: 1
+
+                    RowLayout {
+                        anchors.fill: parent
+                        anchors.leftMargin: 8
+                        anchors.rightMargin: 6
+                        spacing: 6
+
+                        StudioIcon { name: "search"; size: 13; iconColor: Theme.textMuted }
+
+                        TextInput {
+                            id: fxSearchInput
+                            Layout.fillWidth: true
+                            color: Theme.textPrimary
+                            font.family: Theme.fontUi
+                            font.pixelSize: Theme.sizeBody
+                            selectByMouse: true
+                            clip: true
+                            onTextChanged: {
+                                panel.effectsSearchQuery = text
+                                panel.workspace.vfx.videoFxSearchQuery = text
+                                panel.workspace.transitionPresets.searchQuery = text
+                            }
+
+                            Text {
+                                visible: fxSearchInput.text.length === 0
+                                text: panel.effectsSubTab === 0
+                                      ? "Search color filters..."
+                                      : (panel.effectsSubTab === 1
+                                         ? "Search 30 procedural GPU effects..."
+                                         : "Search transitions...")
+                                color: Theme.textMuted
+                                font.family: Theme.fontUi
+                                font.pixelSize: Theme.sizeBody
+                            }
+                        }
+
+                        StudioIconButton {
+                            visible: fxSearchInput.text.length > 0
+                            iconName: "close"
+                            buttonSize: 18
+                            iconSize: 11
+                            onClicked: fxSearchInput.text = ""
+                        }
+                    }
+                }
+
+                // Active Filter Intensity Strip
+                Rectangle {
+                    visible: panel.effectsSubTab === 0 && panel.workspace.inspector.hasActiveFilter
+                    Layout.fillWidth: true
+                    implicitHeight: activeFltCol.implicitHeight + 14
+                    radius: Theme.radiusCard
+                    color: Theme.bgElevated
+                    border.color: Theme.accentBorder
+
+                    ColumnLayout {
+                        id: activeFltCol
+                        anchors.fill: parent
+                        anchors.margins: 7
+                        spacing: 4
+
+                        RowLayout {
+                            Layout.fillWidth: true
+                            Text {
+                                text: panel.workspace.inspector.activeFilterName
+                                color: Theme.textPrimary
+                                font.family: Theme.fontUi
+                                font.pixelSize: Theme.sizeSection
+                                font.weight: Font.DemiBold
+                                Layout.fillWidth: true
+                            }
+                            StudioButton {
+                                controlHeight: 20
+                                fontPixelSize: Theme.sizeMicro
+                                text: "Remove"
+                                onClicked: panel.workspace.inspector.clearFilter()
+                            }
+                        }
+
+                        StudioSlider {
+                            label: "Intensity"
+                            value: panel.workspace.inspector.filterIntensity * 100.0
+                            minVal: 0.0
+                            maxVal: 100.0
+                            defaultValue: 100.0
+                            decimals: 0
+                            suffix: "%"
+                            onEdited: function(v) { panel.workspace.inspector.filterIntensity = v / 100.0 }
+                        }
+                    }
+                }
+
+                StudioChips {
+                    visible: panel.effectsSubTab === 0
+                    Layout.fillWidth: true
+                    model: panel.withFavorites(panel.workspace.timeline.filterCategories)
+                    current: panel.filterCategory
+                    onSelected: function(name) { panel.filterCategory = name }
+                }
+
+                // Sub-Tab 0: Filters on a sample picture. GridView only creates the cards in view.
+                GridView {
+                    id: filterGrid
+                    visible: panel.effectsSubTab === 0
+                    Layout.fillWidth: true
+                    Layout.fillHeight: true
+                    clip: true
+                    cellWidth: Math.floor(width / 2)
+                    cellHeight: panel.previewCellHeight(cellWidth)
+                    model: panel.onlyFavorites(
+                               panel.filterCategory === panel.favoritesName, "filter",
+                               panel.workspace.timeline.queryFilterPresets(
+                                   panel.filterCategory === panel.favoritesName ? "All" : panel.filterCategory,
+                                   panel.effectsSearchQuery))
+                    ScrollBar.vertical: StudioScrollBar {}
+
+                    Text {
+                        anchors.centerIn: parent
+                        visible: filterGrid.count === 0
+                        text: panel.filterCategory === panel.favoritesName ? "Click the heart on a card to keep it here" : "No matching filters"
+                        color: Theme.textMuted
+                        font.family: Theme.fontUi
+                        font.pixelSize: Theme.sizeBody
+                    }
+
+                    delegate: Item {
+                        id: fltCell
+                        required property var modelData
+                        width: filterGrid.cellWidth
+                        height: filterGrid.cellHeight
+
+                        Rectangle {
+                            id: fltCard
+                            readonly property bool isCur:
+                                panel.workspace.inspector.activeFilterId === String(fltCell.modelData.id)
+
+                            anchors.fill: parent
+                            anchors.rightMargin: 8
+                            anchors.bottomMargin: 8
+                            radius: Theme.radiusCard
+                            color: fltCard.isCur ? Theme.accentSubtle : (fltHov.hovered ? Theme.bgHover : Theme.bgElevated)
+                            border.width: fltCard.isCur ? 1.5 : 1
+                            border.color: fltCard.isCur ? Theme.accent : Theme.borderSubtle
+
+                            HoverHandler { id: fltHov }
+                            ToolTip.visible: fltHov.hovered && !panel.workspace.inspector.isVisualClip
+                            ToolTip.delay: 380
+                            ToolTip.text: "Select a clip first"
+
+                            ColumnLayout {
+                                anchors.fill: parent
+                                anchors.margins: 6
+                                spacing: 5
+
+                                LibraryPreview {
+                                    Layout.fillWidth: true
+                                    Layout.fillHeight: true
+                                    kind: "filter"
+                                    itemId: fltCell.modelData.id
+                                }
+                                RowLayout {
+                                    Layout.fillWidth: true
+                                    Text {
+                                        text: String(fltCell.modelData.name)
+                                        color: Theme.textPrimary
+                                        font.family: Theme.fontUi
+                                        font.pixelSize: Theme.sizeSection
+                                        font.weight: fltCard.isCur ? Font.DemiBold : Font.Medium
+                                        elide: Text.ElideRight
+                                        Layout.fillWidth: true
+                                    }
+                                    StudioIcon {
+                                        visible: fltCard.isCur
+                                        name: "check"
+                                        size: 12
+                                        iconColor: Theme.accent
                                     }
                                 }
                             }
 
-                            RowLayout {
+                            MouseArea {
                                 anchors.fill: parent
-                                anchors.leftMargin: 8
-                                anchors.rightMargin: 8
-                                spacing: 6
+                                enabled: panel.workspace.inspector.isVisualClip
+                                cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
+                                onClicked: function(mouse) {
+                                    void(mouse)
+                                    panel.workspace.inspector.applyFilterPreset(String(fltCell.modelData.id), 1.0)
+                                }
+                            }
 
-                                ColumnLayout {
+                            FavoriteButton {
+                                anchors.right: parent.right
+                                anchors.top: parent.top
+                                anchors.margins: 9
+                                favorites: panel.workspace.favorites
+                                kind: "filter"
+                                itemId: String(fltCell.modelData.id)
+                                cardHovered: fltHov.hovered
+                            }
+                        }
+                    }
+                }
+
+                // Sub-Tab 1: Procedural GPU Video FX (Scrollable Category Pills + 2-Col Cards)
+                ColumnLayout {
+                    visible: panel.effectsSubTab === 1
+                    Layout.fillWidth: true
+                    Layout.fillHeight: true
+                    spacing: 8
+
+                    StudioChips {
+                        Layout.fillWidth: true
+                        model: panel.withFavorites(panel.workspace.vfx.videoFxCategories)
+                        current: panel.vfxFavorites ? panel.favoritesName : panel.workspace.vfx.videoFxCategoryFilter
+                        onSelected: function(name) {
+                            panel.vfxFavorites = name === panel.favoritesName
+                            panel.workspace.vfx.videoFxCategoryFilter = panel.vfxFavorites ? "All" : name
+                        }
+                    }
+
+                    // Active Clip Stack Summary Strip
+                    Rectangle {
+                        visible: panel.workspace.vfx.activeClipVideoFxCount > 0
+                        Layout.fillWidth: true
+                        height: 26
+                        radius: Theme.radiusControl
+                        color: Theme.bgElevated
+                        border.color: Theme.accentBorder
+                        border.width: 1
+
+                        RowLayout {
+                            anchors.fill: parent
+                            anchors.leftMargin: 8
+                            anchors.rightMargin: 8
+                            spacing: 6
+
+                            StudioIcon {
+                                name: "effects"
+                                size: 12
+                                iconColor: Theme.accent
+                            }
+
+                            Text {
+                                Layout.fillWidth: true
+                                text: panel.workspace.vfx.activeClipVideoFxCount +
+                                      " Video FX stacked on clip"
+                                color: Theme.textPrimary
+                                font.family: Theme.fontUi
+                                font.pixelSize: Theme.sizeSection
+                                elide: Text.ElideRight
+                            }
+
+                            Text {
+                                text: "Inspector -> FX"
+                                color: Theme.textMuted
+                                font.family: Theme.fontMono
+                                font.pixelSize: Theme.sizeMicro
+                            }
+                        }
+                    }
+
+                    // 2-Column Procedural GPU Video FX Card Grid
+                    Flickable {
+                        Layout.fillWidth: true
+                        Layout.fillHeight: true
+                        contentWidth: width
+                        contentHeight: vfxGrid.implicitHeight
+                        clip: true
+                        ScrollBar.vertical: StudioScrollBar {}
+
+                        GridLayout {
+                            id: vfxGrid
+                            width: parent.width
+                            columns: 2
+                            rowSpacing: 8
+                            columnSpacing: 8
+
+                            Repeater {
+                                id: vfxCards
+                                model: panel.onlyFavorites(panel.vfxFavorites, "effect", panel.workspace.vfx.filteredVideoFx)
+
+                                delegate: Rectangle {
+                                    id: vfxCard
+                                    required property var modelData
+                                    readonly property bool canAdd: panel.workspace.vfx.canApplyVideoFx
+
                                     Layout.fillWidth: true
-                                    spacing: 2
+                                    implicitHeight: panel.previewCellHeight(vfxGrid.width / 2) - 8
+                                    radius: Theme.radiusCard
+                                    color: vfxHov.hovered && vfxCard.canAdd ? Theme.bgHover : Theme.bgElevated
+                                    border.width: 1
+                                    border.color: vfxHov.hovered && vfxCard.canAdd
+                                                  ? Theme.accentBorder
+                                                  : Theme.borderSubtle
 
-                                    RowLayout {
-                                        Layout.fillWidth: true
+                                    HoverHandler { id: vfxHov }
+
+                                    ColumnLayout {
+                                        anchors.fill: parent
+                                        anchors.margins: 6
                                         spacing: 5
 
-                                        Rectangle {
-                                            radius: 3
-                                            color: slotCard.modelData.filled ? "#065F46" : "#312E81"
-                                            implicitWidth: stTxt.implicitWidth + 8
-                                            implicitHeight: 14
-                                            Text {
-                                                id: stTxt
-                                                anchors.centerIn: parent
-                                                text: slotCard.modelData.filled ? "FILLED" : "EMPTY"
-                                                color: slotCard.modelData.filled ? "#A7F3D0" : "#C7D2FE"
-                                                font.pixelSize: 8
-                                                font.weight: Font.Bold
+                                        LibraryPreview {
+                                            Layout.fillWidth: true
+                                            Layout.fillHeight: true
+                                            kind: "effect"
+                                            itemId: vfxCard.modelData.id
+                                            playing: vfxHov.hovered
+
+                                            // Subtle `HOT` pill on Trending picks (zero emojis!)
+                                            Rectangle {
+                                                visible: Boolean(vfxCard.modelData.isTrending)
+                                                anchors.left: parent.left
+                                                anchors.top: parent.top
+                                                anchors.margins: 4
+                                                height: 14
+                                                width: hotLbl.implicitWidth + 8
+                                                radius: 3
+                                                color: "#B80B0D11"
+                                                border.width: 1
+                                                border.color: "#66F59E0B"
+
+                                                Text {
+                                                    id: hotLbl
+                                                    anchors.centerIn: parent
+                                                    text: "HOT"
+                                                    color: "#FCD34D"
+                                                    font.family: Theme.fontMono
+                                                    font.pixelSize: 8
+                                                    font.weight: Font.Bold
+                                                }
+                                            }
+
+                                            // 1-Click `+` Badge on Hover
+                                            Rectangle {
+                                                visible: vfxCard.canAdd
+                                                anchors.right: parent.right
+                                                anchors.bottom: parent.bottom
+                                                anchors.margins: 4
+                                                width: 18
+                                                height: 18
+                                                radius: 4
+                                                color: vfxHov.hovered ? Theme.accent : "#AA0B0D11"
+                                                border.width: 1
+                                                border.color: vfxHov.hovered ? Theme.accentHover : "#44FFFFFF"
+
+                                                StudioIcon {
+                                                    anchors.centerIn: parent
+                                                    name: "plus"
+                                                    size: 11
+                                                    iconColor: "#FFFFFF"
+                                                }
                                             }
                                         }
 
                                         Text {
                                             Layout.fillWidth: true
-                                            text: slotCard.modelData.label
-                                            color: "#F3F4F6"
-                                            font.pixelSize: 11
-                                            font.weight: Font.DemiBold
+                                            text: String(vfxCard.modelData.name)
+                                            color: vfxCard.canAdd ? Theme.textPrimary : Theme.textMuted
+                                            font.family: Theme.fontUi
+                                            font.pixelSize: Theme.sizeSection
+                                            font.weight: Font.Medium
                                             elide: Text.ElideRight
                                         }
                                     }
 
-                                    Text {
-                                        Layout.fillWidth: true
-                                        text: slotCard.modelData.expectedType + " • " +
-                                              slotCard.modelData.durationText +
-                                              (slotCard.modelData.filled && slotCard.modelData.assetName.length > 0
-                                               ? (" • " + slotCard.modelData.assetName)
-                                               : (slotCard.modelData.hint.length > 0 ? (" • " + slotCard.modelData.hint) : ""))
-                                        color: "#9CA3AF"
-                                        font.pixelSize: 9
-                                        elide: Text.ElideRight
-                                    }
-                                }
-
-                                Button {
-                                    text: "Replace"
-                                    implicitHeight: 24
-                                    implicitWidth: 58
-                                    onClicked: {
-                                        if (panel.workspace.mediaBin.count === 0) {
-                                            importMediaDialog.open()
-                                        } else {
-                                            panel.workspace.templates.replacePlaceholderSlot(
-                                                slotCard.modelData.slotId, "", -1)
+                                    MouseArea {
+                                        anchors.fill: parent
+                                        enabled: vfxCard.canAdd
+                                        cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
+                                        onClicked: function(mouse) {
+                                            void(mouse)
+                                            panel.workspace.vfx.addVideoFx(String(vfxCard.modelData.id))
                                         }
                                     }
-                                    background: Rectangle {
-                                        radius: 4
-                                        color: parent.hovered ? "#4F46E5" : "#4338CA"
+
+                                    FavoriteButton {
+                                        anchors.right: parent.right
+                                        anchors.top: parent.top
+                                        anchors.margins: 9
+                                        favorites: panel.workspace.favorites
+                                        kind: "effect"
+                                        itemId: String(vfxCard.modelData.id)
+                                        cardHovered: vfxHov.hovered
                                     }
-                                    contentItem: Text {
-                                        text: parent.text
-                                        color: "#FFFFFF"
-                                        font.pixelSize: 10
-                                        font.weight: Font.Bold
-                                        horizontalAlignment: Text.AlignHCenter
-                                        verticalAlignment: Text.AlignVCenter
-                                    }
+
+                                    ToolTip.visible: vfxHov.hovered
+                                    ToolTip.delay: 380
+                                    ToolTip.text: vfxCard.canAdd
+                                                  ? ("Add " + String(vfxCard.modelData.name) + " to selected clip / Adjustment Layer")
+                                                  : "Select a timeline clip or Adjustment Layer first"
                                 }
                             }
                         }
                     }
                 }
-            }
 
-            Text {
-                text: "STARTER & USER TEMPLATES"
-                color: "#9CA3AF"
-                font.pixelSize: 10
-                font.weight: Font.Bold
-            }
-
-            ListView {
-                id: templateCatalogList
-                Layout.fillWidth: true
-                Layout.fillHeight: true
-                clip: true
-                spacing: 6
-                model: panel.workspace.templates.availableTemplates
-
-                delegate: Rectangle {
-                    id: tplCard
-                    required property var modelData
-                    width: templateCatalogList.width
-                    height: 68
-                    radius: 6
-                    color: tplHover.hovered ? "#1D2231" : "#161A25"
-                    border.color: "#283046"
-
-                    HoverHandler { id: tplHover }
-
-                    RowLayout {
-                        anchors.fill: parent
-                        anchors.leftMargin: 10
-                        anchors.rightMargin: 8
-                        spacing: 8
-
-                        ColumnLayout {
-                            Layout.fillWidth: true
-                            spacing: 2
-
-                            RowLayout {
-                                Layout.fillWidth: true
-                                spacing: 5
-
-                                Rectangle {
-                                    radius: 3
-                                    color: tplCard.modelData.aspectLabel === "9:16" ? "#4C1D95" : "#1E3A8A"
-                                    implicitWidth: aspTxt.implicitWidth + 8
-                                    implicitHeight: 15
-                                    Text {
-                                        id: aspTxt
-                                        anchors.centerIn: parent
-                                        text: tplCard.modelData.aspectLabel
-                                        color: "#E0E7FF"
-                                        font.pixelSize: 9
-                                        font.weight: Font.Bold
-                                    }
-                                }
-
-                                Text {
-                                    Layout.fillWidth: true
-                                    text: tplCard.modelData.name
-                                    color: "#F3F4F6"
-                                    font.pixelSize: 12
-                                    font.weight: Font.DemiBold
-                                    elide: Text.ElideRight
-                                }
-                            }
-
-                            Text {
-                                Layout.fillWidth: true
-                                text: tplCard.modelData.category + "  •  " +
-                                      tplCard.modelData.durationText + "  •  " +
-                                      tplCard.modelData.slotCount + " slots"
-                                color: "#93C5FD"
-                                font.pixelSize: 10
-                                elide: Text.ElideRight
-                            }
-
-                            Text {
-                                Layout.fillWidth: true
-                                text: tplCard.modelData.description
-                                color: "#9CA3AF"
-                                font.pixelSize: 9
-                                elide: Text.ElideRight
-                            }
-                        }
-
-                        Button {
-                            text: "Use"
-                            implicitHeight: 26
-                            implicitWidth: 48
-                            onClicked: {
-                                if (panel.workspace.project.isDirty) {
-                                    confirmApplyTemplatePopup.pendingTemplateId = tplCard.modelData.templateId
-                                    confirmApplyTemplatePopup.pendingTemplateName = tplCard.modelData.name
-                                    confirmApplyTemplatePopup.open()
-                                } else {
-                                    panel.workspace.templates.applyTemplate(tplCard.modelData.templateId)
-                                }
-                            }
-                            background: Rectangle {
-                                radius: 4
-                                color: parent.hovered ? "#2563EB" : "#1D4ED8"
-                            }
-                            contentItem: Text {
-                                text: parent.text
-                                color: "#FFFFFF"
-                                font.pixelSize: 10
-                                font.weight: Font.Bold
-                                horizontalAlignment: Text.AlignHCenter
-                                verticalAlignment: Text.AlignVCenter
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        // =========================================================
-        // TAB 2: ON-DEVICE AUTO CAPTIONS (whisper.cpp) & CUE EDITOR
-        // =========================================================
-        ColumnLayout {
-            Layout.fillWidth: true
-            Layout.fillHeight: true
-            spacing: 7
-            visible: panel.activeTab === 2
-
-            Rectangle {
-                Layout.fillWidth: true
-                implicitHeight: aiCapCol.implicitHeight + 16
-                radius: 6
-                color: "#151924"
-                border.color: "#26314A"
-
+                // Sub-Tab 2: Transition Browser (category chips, built-in + custom preset cards)
                 ColumnLayout {
-                    id: aiCapCol
-                    anchors.fill: parent
-                    anchors.margins: 8
-                    spacing: 6
+                    id: transBrowser
+                    readonly property var presets: panel.workspace.transitionPresets
+
+                    visible: panel.effectsSubTab === 2
+                    Layout.fillWidth: true
+                    Layout.fillHeight: true
+                    spacing: 8
+
+                    StudioChips {
+                        Layout.fillWidth: true
+                        model: panel.withFavorites(transBrowser.presets.categories)
+                        current: panel.transitionFavorites ? panel.favoritesName : transBrowser.presets.categoryFilter
+                        onSelected: function(name) {
+                            panel.transitionFavorites = name === panel.favoritesName
+                            transBrowser.presets.categoryFilter = panel.transitionFavorites ? "All" : name
+                        }
+                    }
 
                     RowLayout {
                         Layout.fillWidth: true
                         spacing: 6
 
                         Text {
-                            text: "AUTO CAPTIONS (WHISPER)"
-                            color: "#93C5FD"
-                            font.pixelSize: 10
-                            font.weight: Font.Bold
                             Layout.fillWidth: true
+                            text: transBrowser.presets.statusText.length > 0
+                                  ? transBrowser.presets.statusText
+                                  : (transGrid.count + " transitions")
+                            textFormat: Text.PlainText
+                            color: transBrowser.presets.statusIsError ? Theme.warning : Theme.textMuted
+                            font.family: Theme.fontUi
+                            font.pixelSize: Theme.sizeMicro
+                            elide: Text.ElideRight
                         }
-
-                        // Live Ephemeral AI RAM Residency Badge (8–16 GB RAM verification)
-                        Rectangle {
-                            radius: 3
-                            color: panel.workspace.captions.modelCurrentlyLoaded ? "#422006" : "#0F2F24"
-                            border.color: panel.workspace.captions.modelCurrentlyLoaded ? "#F59E0B" : "#10B981"
-                            implicitWidth: ramBadgeTxt.implicitWidth + 10
-                            implicitHeight: 16
-
-                            Text {
-                                id: ramBadgeTxt
-                                anchors.centerIn: parent
-                                text: panel.workspace.captions.modelCurrentlyLoaded
-                                      ? ("AI RAM: " + Math.round(panel.workspace.captions.loadedModelMegabytes) + " MB")
-                                      : "AI RAM: 0 MB (Idle)"
-                                color: panel.workspace.captions.modelCurrentlyLoaded ? "#FDE68A" : "#6EE7B7"
-                                font.pixelSize: 9
-                                font.weight: Font.Bold
-                            }
+                        StudioIconButton {
+                            visible: transBrowser.presets.statusText.length > 0
+                            iconName: "close"
+                            buttonSize: 18
+                            iconSize: 10
+                            tooltipText: "Dismiss"
+                            onClicked: transBrowser.presets.clearStatus()
                         }
-                    }
-
-                    RowLayout {
-                        Layout.fillWidth: true
-                        spacing: 5
-
-                        ComboBox {
-                            id: whisperModelCombo
-                            Layout.fillWidth: true
-                            implicitHeight: 26
-                            enabled: !panel.workspace.captions.isTranscribing
-                            model: panel.workspace.captions.modelPresets
-                            textRole: "name"
-                            valueRole: "id"
-                            Component.onCompleted: {
-                                var idx = indexOfValue(panel.workspace.captions.selectedModelId)
-                                if (idx >= 0) currentIndex = idx
-                            }
-                            onActivated: panel.workspace.captions.selectedModelId = currentValue
-                        }
-
-                        Button {
-                            text: ".bin..."
-                            implicitHeight: 26
-                            implicitWidth: 48
-                            enabled: !panel.workspace.captions.isTranscribing
-                            onClicked: browseWhisperModelDialog.open()
+                        StudioButton {
+                            controlHeight: 22
+                            fontPixelSize: Theme.sizeMicro
+                            text: "Import .cptran..."
+                            onClicked: importTransitionDialog.open()
                         }
                     }
 
-                    Text {
+                    // GridView only creates the cards in view
+                    GridView {
+                        id: transGrid
                         Layout.fillWidth: true
-                        text: panel.workspace.captions.modelStatusHint
-                        color: panel.workspace.captions.selectedModelAvailable ? "#6EE7B7" : "#9CA3AF"
-                        font.pixelSize: 9
-                        elide: Text.ElideMiddle
-                    }
+                        Layout.fillHeight: true
+                        clip: true
+                        cellWidth: Math.floor(width / 2)
+                        cellHeight: panel.previewCellHeight(cellWidth)
+                        model: panel.onlyFavorites(panel.transitionFavorites, "transition", transBrowser.presets.transitions)
+                        ScrollBar.vertical: StudioScrollBar {}
 
-                    RowLayout {
-                        Layout.fillWidth: true
-                        spacing: 5
-
-                        ComboBox {
-                            Layout.fillWidth: true
-                            implicitHeight: 26
-                            enabled: !panel.workspace.captions.isTranscribing
-                            model: panel.workspace.captions.supportedLanguages
-                            textRole: "label"
-                            valueRole: "code"
-                            onActivated: panel.workspace.captions.selectedLanguage = currentValue
+                        Text {
+                            anchors.centerIn: parent
+                            visible: transGrid.count === 0
+                            text: panel.transitionFavorites ? "Click the heart on a card to keep it here" : "No matching transitions"
+                            color: Theme.textMuted
+                            font.family: Theme.fontUi
+                            font.pixelSize: Theme.sizeBody
                         }
 
-                        Button {
-                            implicitHeight: 26
-                            text: panel.workspace.captions.sourceMode === 0 ? "Src: Timeline" : "Src: Clip"
-                            enabled: !panel.workspace.captions.isTranscribing
-                            onClicked: panel.workspace.captions.sourceMode =
-                                       (panel.workspace.captions.sourceMode === 0 ? 1 : 0)
-                            background: Rectangle {
-                                radius: 4
-                                color: "#1E2538"
-                                border.color: "#36415C"
-                            }
-                            contentItem: Text {
-                                leftPadding: 8
-                                rightPadding: 8
-                                text: parent.text
-                                color: "#E5E7EB"
-                                font.pixelSize: 10
-                                horizontalAlignment: Text.AlignHCenter
-                                verticalAlignment: Text.AlignVCenter
-                            }
-                        }
-                    }
+                        delegate: Item {
+                            id: trCell
+                            required property var modelData
+                            width: transGrid.cellWidth
+                            height: transGrid.cellHeight
 
-                    RowLayout {
-                        Layout.fillWidth: true
-                        spacing: 6
+                            Rectangle {
+                                id: trCard
+                                readonly property bool canApplyTr:
+                                    panel.workspace.timeline.selectedClipId.length > 0 ||
+                                    panel.workspace.timeline.selectedTransitionId.length > 0
 
-                        CheckBox {
-                            id: whChk
-                            checked: panel.workspace.captions.wordHighlightEnabled
-                            onToggled: panel.workspace.captions.wordHighlightEnabled = checked
-                            contentItem: Text {
-                                leftPadding: whChk.indicator.width + 4
-                                text: "Word Highlight"
-                                color: "#D1D5DB"
-                                font.pixelSize: 10
-                                verticalAlignment: Text.AlignVCenter
-                            }
-                        }
+                                anchors.fill: parent
+                                anchors.rightMargin: 8
+                                anchors.bottomMargin: 8
+                                radius: Theme.radiusCard
+                                color: trHov.hovered && canApplyTr ? Theme.bgHover : Theme.bgElevated
+                                border.color: trHov.hovered && canApplyTr ? Theme.borderStrong : Theme.borderSubtle
+                                border.width: 1
 
-                        CheckBox {
-                            id: whPillChk
-                            checked: panel.workspace.captions.wordHighlightPillEnabled
-                            enabled: panel.workspace.captions.wordHighlightEnabled
-                            onToggled: panel.workspace.captions.wordHighlightPillEnabled = checked
-                            contentItem: Text {
-                                leftPadding: whPillChk.indicator.width + 4
-                                text: "Pill"
-                                color: "#D1D5DB"
-                                font.pixelSize: 10
-                                verticalAlignment: Text.AlignVCenter
-                            }
-                        }
+                                HoverHandler { id: trHov }
 
-                        Item { Layout.fillWidth: true }
-
-                        Repeater {
-                            model: ["#FFD91A", "#38BDF8", "#4ADE80", "#F472B6"]
-                            delegate: Rectangle {
-                                required property string modelData
-                                width: 14
-                                height: 14
-                                radius: 7
-                                color: modelData
-                                border.width: panel.workspace.captions.highlightColorHex === modelData ? 2 : 1
-                                border.color: panel.workspace.captions.highlightColorHex === modelData ? "#FFFFFF" : "#11141B"
                                 MouseArea {
                                     anchors.fill: parent
-                                    cursorShape: Qt.PointingHandCursor
-                                    onClicked: panel.workspace.captions.highlightColorHex = parent.modelData
+                                    enabled: trCard.canApplyTr
+                                    cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
+                                    onClicked: function(mouse) {
+                                        void(mouse)
+                                        transBrowser.presets.applyTransition(String(trCell.modelData.id))
+                                    }
                                 }
-                            }
-                        }
-                    }
 
-                    RowLayout {
-                        Layout.fillWidth: true
-                        spacing: 6
+                                ColumnLayout {
+                                    anchors.fill: parent
+                                    anchors.margins: 6
+                                    spacing: 5
 
-                        Button {
-                            Layout.fillWidth: true
-                            implicitHeight: 28
-                            visible: !panel.workspace.captions.isTranscribing
-                            text: "✦ Generate Auto Captions"
-                            onClicked: panel.workspace.captions.startAutoCaptions()
-                            background: Rectangle {
-                                radius: 5
-                                color: parent.hovered ? "#0284C7" : "#0369A1"
-                                border.color: "#38BDF8"
-                            }
-                            contentItem: Text {
-                                text: parent.text
-                                color: "#FFFFFF"
-                                font.pixelSize: 11
-                                font.weight: Font.Bold
-                                horizontalAlignment: Text.AlignHCenter
-                                verticalAlignment: Text.AlignVCenter
-                            }
-                        }
+                                    LibraryPreview {
+                                        Layout.fillWidth: true
+                                        Layout.fillHeight: true
+                                        kind: "transition"
+                                        itemId: trCell.modelData.previewId
+                                        playing: trHov.hovered
+                                        frameMs: 80
 
-                        Button {
-                            Layout.fillWidth: true
-                            implicitHeight: 28
-                            visible: panel.workspace.captions.isTranscribing
-                            text: "Cancel (" + Math.round(panel.workspace.captions.progress * 100) + "%)"
-                            onClicked: panel.workspace.captions.cancelAutoCaptions()
-                            background: Rectangle {
-                                radius: 5
-                                color: parent.hovered ? "#B91C1C" : "#991B1B"
-                                border.color: "#F87171"
-                            }
-                            contentItem: Text {
-                                text: parent.text
-                                color: "#FFFFFF"
-                                font.pixelSize: 11
-                                font.weight: Font.Bold
-                                horizontalAlignment: Text.AlignHCenter
-                                verticalAlignment: Text.AlignVCenter
-                            }
-                        }
-                    }
+                                        Text {
+                                            anchors.right: parent.right
+                                            anchors.bottom: parent.bottom
+                                            anchors.margins: 4
+                                            text: Number(trCell.modelData.defaultDurationSec).toFixed(1) + "s"
+                                            color: "#FFFFFF"
+                                            style: Text.Outline
+                                            styleColor: "#A0000000"
+                                            font.family: Theme.fontMono
+                                            font.pixelSize: 9
+                                        }
 
-                    ProgressBar {
-                        Layout.fillWidth: true
-                        visible: panel.workspace.captions.isTranscribing
-                        from: 0.0
-                        to: 1.0
-                        value: panel.workspace.captions.progress
-                    }
-                }
-            }
+                                        FavoriteButton {
+                                            anchors.left: parent.left
+                                            anchors.top: parent.top
+                                            anchors.margins: 3
+                                            favorites: panel.workspace.favorites
+                                            kind: "transition"
+                                            itemId: String(trCell.modelData.id)
+                                            cardHovered: trHov.hovered
+                                        }
 
-            // Subtitle Import / Export Toolbar (.srt / .vtt)
-            RowLayout {
-                Layout.fillWidth: true
-                spacing: 5
+                                        Row {
+                                            visible: trCell.modelData.isPreset && trHov.hovered
+                                            anchors.right: parent.right
+                                            anchors.top: parent.top
+                                            anchors.margins: 2
+                                            spacing: 2
 
-                Button {
-                    Layout.fillWidth: true
-                    implicitHeight: 24
-                    text: "Import .srt/.vtt"
-                    onClicked: importSubtitlesDialog.open()
-                }
-
-                Button {
-                    implicitHeight: 24
-                    text: "Export .srt"
-                    enabled: panel.workspace.captions.cueCount > 0
-                    onClicked: exportSrtDialog.open()
-                }
-
-                Button {
-                    implicitHeight: 24
-                    text: "Export .vtt"
-                    enabled: panel.workspace.captions.cueCount > 0
-                    onClicked: exportVttDialog.open()
-                }
-            }
-
-            // Scrollable Inline Caption Cue List
-            Item {
-                Layout.fillWidth: true
-                Layout.fillHeight: true
-
-                Text {
-                    anchors.centerIn: parent
-                    width: parent.width - 20
-                    visible: panel.workspace.captions.cueCount === 0
-                    text: "No captions yet.\nGenerate Auto Captions or import a .srt / .vtt file."
-                    color: "#6B7280"
-                    font.pixelSize: 11
-                    horizontalAlignment: Text.AlignHCenter
-                    wrapMode: Text.WordWrap
-                }
-
-                ListView {
-                    id: cueListView
-                    anchors.fill: parent
-                    clip: true
-                    spacing: 5
-                    model: panel.workspace.captions.captionCues
-
-                    delegate: Rectangle {
-                        id: cueRow
-                        required property var modelData
-                        readonly property bool activeAtPlayhead:
-                            panel.workspace.playback.playheadSeconds >= modelData.startSec &&
-                            panel.workspace.playback.playheadSeconds < modelData.endSec
-
-                        width: cueListView.width
-                        height: 60
-                        radius: 5
-                        color: activeAtPlayhead ? "#132E3D" : "#161A25"
-                        border.width: activeAtPlayhead ? 2 : 1
-                        border.color: activeAtPlayhead ? "#22D3EE" : "#273046"
-
-                        ColumnLayout {
-                            anchors.fill: parent
-                            anchors.margins: 6
-                            spacing: 4
-
-                            RowLayout {
-                                Layout.fillWidth: true
-                                spacing: 6
-
-                                Rectangle {
-                                    radius: 3
-                                    color: "#0E4152"
-                                    implicitWidth: tsLbl.implicitWidth + 10
-                                    implicitHeight: 16
+                                            StudioIconButton {
+                                                iconName: "export"
+                                                buttonSize: 18
+                                                iconSize: 10
+                                                tooltipText: "Export .cptran..."
+                                                onClicked: {
+                                                    exportTransitionDialog.presetId = trCell.modelData.id
+                                                    exportTransitionDialog.open()
+                                                }
+                                            }
+                                            StudioIconButton {
+                                                iconName: "trash"
+                                                buttonSize: 18
+                                                iconSize: 10
+                                                tooltipText: "Delete preset"
+                                                onClicked: {
+                                                    confirmDeleteTransitionPopup.presetId = trCell.modelData.id
+                                                    confirmDeleteTransitionPopup.presetName = trCell.modelData.name
+                                                    confirmDeleteTransitionPopup.open()
+                                                }
+                                            }
+                                        }
+                                    }
 
                                     Text {
-                                        id: tsLbl
-                                        anchors.centerIn: parent
-                                        text: "#" + cueRow.modelData.index + "  " + cueRow.modelData.timeRangeText
-                                        color: "#A5F3FC"
-                                        font.family: "Consolas"
-                                        font.pixelSize: 9
-                                        font.weight: Font.Bold
+                                        Layout.fillWidth: true
+                                        text: String(trCell.modelData.name)
+                                        textFormat: Text.PlainText
+                                        color: trCard.canApplyTr ? Theme.textPrimary : Theme.textMuted
+                                        font.family: Theme.fontUi
+                                        font.pixelSize: Theme.sizeSection
+                                        elide: Text.ElideRight
                                     }
-
-                                    MouseArea {
-                                        anchors.fill: parent
-                                        cursorShape: Qt.PointingHandCursor
-                                        onClicked: panel.workspace.captions.seekToCue(cueRow.modelData.clipId)
-                                    }
-                                }
-
-                                Item { Layout.fillWidth: true }
-
-                                Button {
-                                    text: "✕"
-                                    implicitWidth: 20
-                                    implicitHeight: 16
-                                    onClicked: panel.workspace.captions.deleteCue(cueRow.modelData.clipId)
-                                }
-                            }
-
-                            TextField {
-                                Layout.fillWidth: true
-                                implicitHeight: 24
-                                text: cueRow.modelData.text
-                                color: "#F3F4F6"
-                                font.pixelSize: 11
-                                selectByMouse: true
-                                onEditingFinished: {
-                                    if (text !== cueRow.modelData.text) {
-                                        panel.workspace.captions.updateCueText(cueRow.modelData.clipId, text)
-                                    }
-                                }
-                                background: Rectangle {
-                                    radius: 4
-                                    color: "#0E1118"
-                                    border.color: "#283248"
                                 }
                             }
                         }
                     }
                 }
             }
-        }
 
-        // =========================================================
-        // TAB 3: GPU TRANSITIONS CATALOG
-        // =========================================================
-        ColumnLayout {
-            Layout.fillWidth: true
-            Layout.fillHeight: true
-            spacing: 6
-            visible: panel.activeTab === 3
-
-            Text {
-                Layout.fillWidth: true
-                text: "Select a clip or cut on the timeline, then click Apply:"
-                color: "#9CA3AF"
-                font.pixelSize: 11
-                wrapMode: Text.WordWrap
+            // -----------------------------------------------------
+            // RAIL 4: CAPTIONS, TRANSCRIPT, TRANSLATION & SPEECH
+            // -----------------------------------------------------
+            CaptionsPanel {
+                anchors.fill: parent
+                anchors.margins: Theme.sp12
+                visible: panel.activeRail === 4
+                workspace: panel.workspace
             }
 
-            ListView {
-                id: transList
-                Layout.fillWidth: true
-                Layout.fillHeight: true
-                clip: true
-                spacing: 5
-                model: panel.workspace.timeline.builtInTransitions
-
-                delegate: Rectangle {
-                    id: trCard
-                    required property var modelData
-                    width: transList.width
-                    height: 44
-                    radius: 6
-                    color: trHover.hovered ? "#1D2231" : "#161A25"
-                    border.color: "#283046"
-
-                    HoverHandler { id: trHover }
-
-                    RowLayout {
-                        anchors.fill: parent
-                        anchors.leftMargin: 10
-                        anchors.rightMargin: 8
-                        spacing: 8
-
-                        ColumnLayout {
-                            Layout.fillWidth: true
-                            spacing: 1
-
-                            Text {
-                                text: trCard.modelData.name
-                                color: "#F3F4F6"
-                                font.pixelSize: 12
-                                font.weight: Font.Medium
-                            }
-                            Text {
-                                text: trCard.modelData.category + "  •  " + trCard.modelData.defaultDurationSec.toFixed(1) + "s"
-                                color: "#9CA3AF"
-                                font.pixelSize: 10
-                            }
-                        }
-
-                        Button {
-                            text: "Apply"
-                            implicitHeight: 24
-                            implicitWidth: 54
-                            enabled: panel.workspace.timeline.selectedClipId.length > 0 ||
-                                     panel.workspace.timeline.selectedTransitionId.length > 0
-                            onClicked: panel.workspace.timeline.applyTransitionToSelection(trCard.modelData.id, -1.0)
-                            background: Rectangle {
-                                radius: 4
-                                color: !parent.enabled ? "#1E222F" : (parent.hovered ? "#DB2777" : "#BE185D")
-                            }
-                            contentItem: Text {
-                                text: parent.text
-                                color: parent.enabled ? "#FFFFFF" : "#6B7280"
-                                font.pixelSize: 10
-                                font.weight: Font.Bold
-                                horizontalAlignment: Text.AlignHCenter
-                                verticalAlignment: Text.AlignVCenter
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        // =========================================================
-        // TAB 4: 1-CLICK VISUAL FILTERS CATALOG
-        // =========================================================
-        ColumnLayout {
-            Layout.fillWidth: true
-            Layout.fillHeight: true
-            spacing: 6
-            visible: panel.activeTab === 4
-
-            RowLayout {
-                Layout.fillWidth: true
-                spacing: 6
-
-                Text {
-                    Layout.fillWidth: true
-                    text: panel.workspace.inspector.hasActiveFilter
-                          ? ("Active: " + panel.workspace.inspector.activeFilterName)
-                          : "Select a visual clip to apply a 1-click filter"
-                    color: panel.workspace.inspector.hasActiveFilter ? "#38BDF8" : "#9CA3AF"
-                    font.pixelSize: 11
-                    elide: Text.ElideRight
-                }
-
-                Button {
-                    visible: panel.workspace.inspector.hasActiveFilter
-                    text: "Clear"
-                    implicitHeight: 22
-                    implicitWidth: 48
-                    onClicked: panel.workspace.inspector.clearFilter()
-                }
+            // -----------------------------------------------------
+            // RAIL 5: TEMPLATES & THEIR OPEN PLACES
+            // -----------------------------------------------------
+            TemplateBrowser {
+                anchors.fill: parent
+                anchors.margins: Theme.sp12
+                visible: panel.activeRail === 5
+                workspace: panel.workspace
+                onSaveRequested: panel.requestOpenSaveTemplateDialog()
+                onMediaRequested: importMediaDialog.open()
             }
 
-            RowLayout {
-                Layout.fillWidth: true
-                visible: panel.workspace.inspector.hasActiveFilter
-                spacing: 6
-
-                Text { text: "Intensity:"; color: "#9CA3AF"; font.pixelSize: 11 }
-                Slider {
-                    Layout.fillWidth: true
-                    from: 0.0
-                    to: 1.0
-                    value: panel.workspace.inspector.filterIntensity
-                    onMoved: panel.workspace.inspector.filterIntensity = value
-                }
-                Text {
-                    text: Math.round(panel.workspace.inspector.filterIntensity * 100) + "%"
-                    color: "#E5E7EB"
-                    font.family: "Consolas"
-                    font.pixelSize: 11
-                }
-            }
-
-            ListView {
-                id: filterList
-                Layout.fillWidth: true
-                Layout.fillHeight: true
-                clip: true
-                spacing: 5
-                model: panel.workspace.timeline.builtInFilterPresets
-
-                delegate: Rectangle {
-                    id: fltCard
-                    required property var modelData
-                    readonly property bool isCurrent: panel.workspace.inspector.activeFilterId === modelData.id
-
-                    width: filterList.width
-                    height: 44
-                    radius: 6
-                    color: isCurrent ? "#172E47" : (fltHover.hovered ? "#1D2231" : "#161A25")
-                    border.width: isCurrent ? 2 : 1
-                    border.color: isCurrent ? "#38BDF8" : "#283046"
-
-                    HoverHandler { id: fltHover }
-
-                    RowLayout {
-                        anchors.fill: parent
-                        anchors.leftMargin: 10
-                        anchors.rightMargin: 8
-                        spacing: 8
-
-                        ColumnLayout {
-                            Layout.fillWidth: true
-                            spacing: 1
-
-                            Text {
-                                text: fltCard.modelData.name
-                                color: "#F3F4F6"
-                                font.pixelSize: 12
-                                font.weight: Font.Medium
-                            }
-                            Text {
-                                text: fltCard.modelData.category
-                                color: "#9CA3AF"
-                                font.pixelSize: 10
-                            }
-                        }
-
-                        Button {
-                            text: fltCard.isCurrent ? "Applied" : "Apply"
-                            implicitHeight: 24
-                            implicitWidth: 58
-                            enabled: panel.workspace.inspector.isVisualClip
-                            onClicked: panel.workspace.inspector.applyFilterPreset(fltCard.modelData.id, 1.0)
-                            background: Rectangle {
-                                radius: 4
-                                color: !parent.enabled ? "#1E222F" : (fltCard.isCurrent ? "#0284C7" : (parent.hovered ? "#2563EB" : "#1D4ED8"))
-                            }
-                            contentItem: Text {
-                                text: parent.text
-                                color: parent.enabled ? "#FFFFFF" : "#6B7280"
-                                font.pixelSize: 10
-                                font.weight: Font.Bold
-                                horizontalAlignment: Text.AlignHCenter
-                                verticalAlignment: Text.AlignVCenter
-                            }
-                        }
-                    }
-                }
+            // -----------------------------------------------------
+            // RAIL 8: STOCK VIDEOS & PICTURES
+            // -----------------------------------------------------
+            StockBrowser {
+                anchors.fill: parent
+                anchors.margins: Theme.sp12
+                visible: panel.activeRail === 8
+                workspace: panel.workspace
             }
         }
     }

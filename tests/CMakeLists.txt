@@ -11,13 +11,28 @@ add_executable(cutpro_core_tests
     core/jobs_test.cpp
     core/text_sticker_and_gizmo_test.cpp
     core/transitions_and_filters_test.cpp
+    core/transition_suite_test.cpp
     core/speed_reverse_and_freeze_test.cpp
     core/templates_test.cpp
+    core/library_suite_test.cpp
     core/subtitle_and_captions_test.cpp
+    core/caption_suite_test.cpp
+    core/image_suite_test.cpp
+    core/text_design_test.cpp
     core/background_removal_test.cpp
     core/trim_tools_test.cpp
     core/keyframe_editor_test.cpp
     core/speed_ramp_test.cpp
+    core/color_grade_test.cpp
+    core/nest_adj_blend_test.cpp
+    core/masks_and_tracking_test.cpp
+    core/audio_mixer_core_test.cpp
+    core/audio_ops_test.cpp
+    core/canvas_clipboard_group_cover_test.cpp
+    core/vfx_and_stabilization_core_test.cpp
+    core/video_fx_catalog_test.cpp
+    core/clip_animation_and_3d_test.cpp
+    core/editing_tools_test.cpp
 )
 
 target_link_libraries(cutpro_core_tests
@@ -68,7 +83,19 @@ endif()
 add_executable(cutpro_render_tests
     render/render_compositor_test.cpp
     render/text_and_sticker_render_test.cpp
+    render/caption_render_test.cpp
+    render/text_design_render_test.cpp
     render/transitions_and_filters_render_test.cpp
+    render/transition_suite_render_test.cpp
+    render/color_grade_and_scopes_test.cpp
+    render/nest_adj_blend_render_test.cpp
+    render/masks_render_test.cpp
+    render/flip_and_canvas_bg_render_test.cpp
+    render/vfx_render_test.cpp
+    render/video_fx_render_test.cpp
+    render/clip_animation_3d_render_test.cpp
+    render/stock_render_test.cpp
+    render/library_preview_test.cpp
 )
 
 target_link_libraries(cutpro_render_tests
@@ -94,6 +121,9 @@ endif()
 # Qt-free Real-Time Audio Engine, RingBuffer, MasterClock & MultiTrackMixer tests
 add_executable(cutpro_audio_tests
     audio/audio_engine_test.cpp
+    audio/audio_suite_test.cpp
+    audio/sound_sync_test.cpp
+    audio/pro_audio_dsp_test.cpp
 )
 
 target_link_libraries(cutpro_audio_tests
@@ -119,8 +149,12 @@ endif()
 
 # Qt-free AI Auto Captions (`whisper.cpp`), Background Removal (`ONNX Runtime`) & EphemeralModelManager tests
 add_executable(cutpro_ai_tests
+    ai/image_engines_test.cpp
+    ai/speech_and_translation_test.cpp
     ai/whisper_captions_test.cpp
     ai/background_removal_ai_test.cpp
+    ai/motion_tracker_test.cpp
+    ai/scene_and_stabilizer_ai_test.cpp
 )
 
 target_include_directories(cutpro_ai_tests
@@ -154,6 +188,9 @@ endif()
 # Headless Export Pipeline & Presets tests (ZERO QtQuick/QtQml/QtWidgets)
 add_executable(cutpro_export_tests
     export/export_pipeline_test.cpp
+    export/export_suite_test.cpp
+    export/still_image_test.cpp
+    export/stock_media_test.cpp
 )
 
 target_include_directories(cutpro_export_tests
@@ -189,6 +226,9 @@ endif()
 # Headless MVP Desktop Controllers & ViewModels workflow tests (`cutpro_app_logic`)
 add_executable(cutpro_app_tests
     app/app_mvp_workflow_test.cpp
+    app/image_studio_test.cpp
+    app/export_studio_test.cpp
+    app/editing_studio_test.cpp
 )
 
 target_include_directories(cutpro_app_tests

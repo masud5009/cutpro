@@ -240,17 +240,40 @@ void MediaBinModel::importUrls(const QList<QUrl>& fileUrls) {
 }
 
 void MediaBinModel::importFilePaths(const QStringList& filePaths) {
-    if (filePaths.isEmpty()) {
+    std::vector<ImportRequest> requests;
+    for (const QString& p : filePaths) {
+        if (!p.trimmed().isEmpty()) {
+            requests.emplace_back().path = qStringToPath(p.trimmed());
+        }
+    }
+    enqueueImports(std::move(requests));
+}
+
+void MediaBinModel::importFile(ImportRequest request) {
+    std::vector<ImportRequest> requests;
+    requests.push_back(std::move(request));
+    enqueueImports(std::move(requests));
+}
+
+void MediaBinModel::setThumbnail(const core::AssetId& id, const QString& url) {
+    extrasById_[id].thumbnailUrl = url;
+    const auto it = std::find(orderedAssetIds_.begin(), orderedAssetIds_.end(), id);
+    if (it != orderedAssetIds_.end()) {
+        const QModelIndex at = index(static_cast<int>(it - orderedAssetIds_.begin()), 0);
+        Q_EMIT dataChanged(at, at, {ThumbnailUrlRole});
+    }
+}
+
+void MediaBinModel::enqueueImports(std::vector<ImportRequest> requests) {
+    if (requests.empty()) {
         return;
     }
     const bool wasBusy = busyImporting();
     {
         std::scoped_lock lock(importMutex_);
-        for (const QString& p : filePaths) {
-            if (!p.trimmed().isEmpty()) {
-                importQueue_.push_back(qStringToPath(p.trimmed()));
-                ++pendingImports_;
-            }
+        for (ImportRequest& request : requests) {
+            importQueue_.push_back(std::move(request));
+            ++pendingImports_;
         }
     }
     if (wasBusy != busyImporting()) {
@@ -264,7 +287,7 @@ void MediaBinModel::importWorkerLoop(std::stop_token stopToken) {
     QPointer<MediaBinModel> weakSelf(this);
 
     while (!stopToken.stop_requested()) {
-        std::filesystem::path nextPath;
+        ImportRequest request;
         {
             std::unique_lock lock(importMutex_);
             importCv_.wait(lock, [&]() {
@@ -273,9 +296,10 @@ void MediaBinModel::importWorkerLoop(std::stop_token stopToken) {
             if (stopToken.stop_requested()) {
                 return;
             }
-            nextPath = std::move(importQueue_.front());
+            request = std::move(importQueue_.front());
             importQueue_.pop_front();
         }
+        const std::filesystem::path nextPath = request.path;
 
         const auto idNum = nextAssetSeq_.fetch_add(1, std::memory_order_relaxed);
         const core::AssetId newId{"asset_" + std::to_string(idNum) + "_" +
@@ -289,7 +313,7 @@ void MediaBinModel::importWorkerLoop(std::stop_token stopToken) {
             const QString qErr = QString::fromStdString(probedRes.error().message);
             QMetaObject::invokeMethod(
                 this,
-                [weakSelf, qPath, qErr]() {
+                [weakSelf, qPath, qErr, done = std::move(request.done)]() {
                     if (!weakSelf) return;
                     if (weakSelf->pendingImports_ > 0) {
                         --weakSelf->pendingImports_;
@@ -298,6 +322,9 @@ void MediaBinModel::importWorkerLoop(std::stop_token stopToken) {
                     weakSelf->projectController_.setStatusMessage(
                         QStringLiteral("Import failed: ") + qErr);
                     Q_EMIT weakSelf->importFailed(qPath, qErr);
+                    if (done) {
+                        done(qErr);
+                    }
                 },
                 Qt::QueuedConnection);
             continue;
@@ -305,6 +332,11 @@ void MediaBinModel::importWorkerLoop(std::stop_token stopToken) {
 
         CompletedImportJob job;
         job.asset = std::move(probedRes->asset);
+        if (!request.name.empty()) {
+            job.asset.name = request.name;
+        }
+        job.asset.licenseNote = request.licenseNote;
+        job.request = std::move(request);
 
         // Extract thumbnail off-UI-thread if video stream exists
         if (job.asset.video.has_value() && !stopToken.stop_requested()) {
@@ -359,16 +391,30 @@ void MediaBinModel::onBackgroundImportFinished(CompletedImportJob completed) {
 
     const core::AssetId id = completed.asset.id;
     const QString nameQ = QString::fromStdString(completed.asset.name);
-    const bool highResVideo =
-        completed.asset.video.has_value() && completed.asset.video->height > 540;
+    const bool highResVideo = completed.asset.kind != core::MediaKind::Image &&
+                              completed.asset.video.has_value() && completed.asset.video->height > 540;
 
     UiAssetExtras extras;
     extras.thumbnailUrl = std::move(completed.thumbnailUrl);
     extras.normalizedPeaks = std::move(completed.normalizedPeaks);
     extrasById_[id] = std::move(extras);
 
-    if (projectController_.executeCommand(
-            std::make_unique<core::AddAssetCommand>(std::move(completed.asset)))) {
+    ImportRequest& request = completed.request;
+    if (request.prepare) {
+        request.prepare(completed.asset);
+    }
+    std::unique_ptr<core::ICommand> command;
+    if (std::unique_ptr<core::ICommand> place =
+            request.place ? request.place(completed.asset) : nullptr) {
+        auto both = std::make_unique<core::MacroCommand>(place->description());
+        both->addCommand(std::make_unique<core::AddAssetCommand>(std::move(completed.asset)));
+        both->addCommand(std::move(place));
+        command = std::move(both);
+    } else {
+        command = std::make_unique<core::AddAssetCommand>(std::move(completed.asset));
+    }
+    const bool added = projectController_.executeCommand(std::move(command));
+    if (added) {
         syncFromProject();
         if (selectedAssetId_.isEmpty()) {
             setSelectedAssetId(QString::fromStdString(id.value()));
@@ -379,6 +425,11 @@ void MediaBinModel::onBackgroundImportFinished(CompletedImportJob completed) {
         if (autoGenerateProxies_ && highResVideo) {
             generateProxy(QString::fromStdString(id.value()));
         }
+    } else {
+        extrasById_.erase(id);
+    }
+    if (request.done) {
+        request.done(added ? QString() : projectController_.statusMessage());
     }
 }
 
@@ -387,6 +438,7 @@ void MediaBinModel::generateProxy(const QString& assetId) {
     const auto it = projectController_.project().assets.find(id);
     if (it == projectController_.project().assets.end() ||
         it->second.filePath.empty() ||
+        it->second.kind == core::MediaKind::Image ||
         !it->second.video.has_value()) {
         return;
     }

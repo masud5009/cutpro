@@ -1,5 +1,9 @@
 #include <cutpro/render/passes/text_rasterizer.h>
 
+#include <cutpro/core/model/caption_text.h>
+
+#include <cutpro/core/math/text_unit_animation.h>
+#include <cutpro/render/passes/font_registry.h>
 #include <cutpro/render/rhi/rhi_context.h>
 
 #include <QtCore/QPointF>
@@ -7,11 +11,13 @@
 #include <QtCore/QString>
 #include <QtCore/QStringList>
 #include <QtCore/QTextBoundaryFinder>
+#include <QtCore/QtMath>
 #include <QtGui/QColor>
 #include <QtGui/QFont>
 #include <QtGui/QFontMetricsF>
 #include <QtGui/QGlyphRun>
 #include <QtGui/QImage>
+#include <QtGui/QLinearGradient>
 #include <QtGui/QPainter>
 #include <QtGui/QPainterPath>
 #include <QtGui/QPen>
@@ -114,25 +120,27 @@ void blurAlpha8InPlace(QImage& alphaImg, int radius) {
     }
 }
 
-[[nodiscard]] int findActiveCaptionWordIndex(const core::CaptionSegment& seg,
+// Only the first `count` words can be active.
+[[nodiscard]] int findActiveCaptionWordIndex(const std::vector<core::TimedWord>& words,
+                                             std::size_t count,
                                              const core::RationalTime& localTime) noexcept {
-    if (seg.words.empty() || !localTime.isValid()) {
+    if (count == 0 || !localTime.isValid()) {
         return -1;
     }
     const double tSec = std::max(0.0, localTime.toSecondsDouble());
-    for (std::size_t i = 0; i < seg.words.size(); ++i) {
-        const double wStart = seg.words[i].startOffset.toSecondsDouble();
-        const double wEnd = wStart + std::max(0.001, seg.words[i].duration.toSecondsDouble());
+    for (std::size_t i = 0; i < count; ++i) {
+        const double wStart = words[i].startOffset.toSecondsDouble();
+        const double wEnd = wStart + std::max(0.001, words[i].duration.toSecondsDouble());
         if (tSec >= wStart - 1e-4 && tSec < wEnd) {
             return static_cast<int>(i);
         }
     }
     // Bridge tiny natural micro-gaps (< 150ms) between adjacent spoken words smoothly
-    for (std::size_t i = 0; i < seg.words.size(); ++i) {
-        const double wStart = seg.words[i].startOffset.toSecondsDouble();
-        const double wEnd = wStart + std::max(0.001, seg.words[i].duration.toSecondsDouble());
-        const double nextStart = (i + 1 < seg.words.size())
-                                     ? seg.words[i + 1].startOffset.toSecondsDouble()
+    for (std::size_t i = 0; i < count; ++i) {
+        const double wStart = words[i].startOffset.toSecondsDouble();
+        const double wEnd = wStart + std::max(0.001, words[i].duration.toSecondsDouble());
+        const double nextStart = (i + 1 < count)
+                                     ? words[i + 1].startOffset.toSecondsDouble()
                                      : (wEnd + 1.0);
         if (tSec >= wEnd && tSec < nextStart && (tSec - wEnd) <= 0.15) {
             return static_cast<int>(i);
@@ -147,11 +155,16 @@ struct ParagraphWordSpan {
     qsizetype utf16Length = 0;
 };
 
+// Words with a color of their own: the one being spoken and the keywords.
+struct ColoredWord {
+    ParagraphWordSpan span;
+    QColor color;
+};
+
 [[nodiscard]] ParagraphWordSpan locateWordSpanInParagraphs(
     const QStringList& paragraphs,
-    const std::vector<core::TimedWord>& words,
     int targetWordIndex) {
-    if (targetWordIndex < 0 || static_cast<std::size_t>(targetWordIndex) >= words.size()) {
+    if (targetWordIndex < 0) {
         return {};
     }
 
@@ -184,9 +197,205 @@ struct ParagraphWordSpan {
     return {};
 }
 
+[[nodiscard]] std::size_t countWords(const QString& text) {
+    std::size_t count = 0;
+    bool inWord = false;
+    for (const QChar ch : text) {
+        const bool space = ch.isSpace();
+        count += (!space && !inWord) ? 1U : 0U;
+        inWord = !space;
+    }
+    return count;
+}
+
+[[nodiscard]] QFont makeFont(const core::CaptionStyle& st,
+                             float sizeScale,
+                             bool bold,
+                             float letterSpacing,
+                             float scaleK) {
+    const QString family = QString::fromUtf8(st.fontFamily.empty() ? "Segoe UI" : st.fontFamily.c_str());
+    QFont font;
+    // Qt caches font lookups per thread, so a render thread that asked for a family before its file
+    // was imported would keep the fallback forever. Repeating the name changes that cache key.
+    font.setFamilies(QStringList(1 + FontRegistry::generation() % 16, family));
+    const float px = std::clamp(st.fontSize * sizeScale * scaleK, 6.0f, 600.0f);
+    font.setPixelSize(std::max(6, static_cast<int>(std::lround(px))));
+    font.setBold(bold);
+    font.setItalic(st.italic);
+    if (std::abs(letterSpacing) > 1e-3f) {
+        font.setLetterSpacing(QFont::AbsoluteSpacing, static_cast<qreal>(letterSpacing * scaleK));
+    }
+    return font;
+}
+
+// Block-space rectangle of a character range, limited to the line where the range starts.
+[[nodiscard]] QRectF textRangeRect(const QTextLayout& layout, int start, int length) {
+    const QTextLine line = layout.lineForTextPosition(start);
+    if (!line.isValid()) {
+        return {};
+    }
+    const int end = std::min(start + length, line.textStart() + line.textLength());
+    const qreal x0 = line.cursorToX(start);
+    const qreal x1 = line.cursorToX(end);
+    return QRectF(std::min(x0, x1),
+                  line.y(),
+                  std::max<qreal>(4.0, std::abs(x1 - x0)),
+                  line.height());
+}
+
+struct TextPiece {
+    std::size_t paragraph = 0;
+    std::size_t unit = 0;
+    QColor ownColor; // Invalid: the color of its line
+    QRectF rect;        // Block space
+    QPointF unitCenter; // Pivot shared by all pieces of the unit
+    QList<QGlyphRun> runs;
+    QPainterPath path; // Empty for bitmap glyphs (color emoji) or when no path was requested
+};
+
+[[nodiscard]] std::vector<TextPiece> buildTextPieces(
+    const QStringList& paragraphs,
+    const std::vector<std::unique_ptr<QTextLayout>>& layouts,
+    const std::vector<ColoredWord>& coloredWords,
+    std::optional<core::TextAnimationUnit> splitBy,
+    bool withPaths) {
+    std::vector<TextPiece> out;
+    std::size_t nextUnit = 0;
+
+    const auto addPiece = [&](std::size_t p, int start, int end, QColor ownColor, QPointF center) {
+        if (end <= start) {
+            return;
+        }
+        TextPiece piece;
+        piece.paragraph = p;
+        piece.unit = nextUnit;
+        piece.ownColor = ownColor;
+        piece.rect = textRangeRect(*layouts[p], start, end - start);
+        piece.unitCenter = center;
+        piece.runs = layouts[p]->glyphRuns(start, end - start);
+        if (withPaths) {
+            piece.path.setFillRule(Qt::WindingFill);
+            for (const QGlyphRun& run : piece.runs) {
+                const QRawFont rawFont = run.rawFont();
+                const QList<quint32> indices = run.glyphIndexes();
+                const QList<QPointF> positions = run.positions();
+                const qsizetype n = std::min(indices.size(), positions.size());
+                for (qsizetype i = 0; i < n; ++i) {
+                    piece.path.addPath(rawFont.pathForGlyph(indices[i]).translated(positions[i]));
+                }
+            }
+        }
+        out.push_back(std::move(piece));
+    };
+    const auto addUnit = [&](std::size_t p, int start, int end) {
+        const QPointF center = textRangeRect(*layouts[p], start, end - start).center();
+        int pos = start;
+        for (const ColoredWord& word : coloredWords) { // In reading order
+            if (word.span.paragraphIndex != static_cast<int>(p)) {
+                continue;
+            }
+            const int from = std::clamp(static_cast<int>(word.span.utf16Start), pos, end);
+            const int to =
+                std::clamp(static_cast<int>(word.span.utf16Start + word.span.utf16Length), pos, end);
+            addPiece(p, pos, from, QColor(), center);
+            addPiece(p, from, to, word.color, center);
+            pos = to;
+        }
+        addPiece(p, pos, end, QColor(), center);
+        ++nextUnit;
+    };
+
+    for (std::size_t p = 0; p < layouts.size(); ++p) {
+        const QString& text = paragraphs[static_cast<qsizetype>(p)];
+        const int size = static_cast<int>(text.size());
+        if (size == 0) {
+            continue;
+        }
+        if (!splitBy.has_value()) {
+            addUnit(p, 0, size);
+        } else if (*splitBy == core::TextAnimationUnit::Line) {
+            for (int i = 0; i < layouts[p]->lineCount(); ++i) {
+                const QTextLine line = layouts[p]->lineAt(i);
+                addUnit(p, line.textStart(), line.textStart() + line.textLength());
+            }
+        } else if (*splitBy == core::TextAnimationUnit::Word) {
+            int pos = 0;
+            while (pos < size) {
+                while (pos < size && text[pos].isSpace()) ++pos;
+                const int start = pos;
+                while (pos < size && !text[pos].isSpace()) ++pos;
+                if (pos > start) {
+                    addUnit(p, start, pos);
+                }
+            }
+        } else {
+            QTextBoundaryFinder finder(QTextBoundaryFinder::Grapheme, text);
+            int start = 0;
+            while (finder.toNextBoundary() != -1) {
+                const int end = static_cast<int>(finder.position());
+                if (end > start && !text[start].isSpace()) {
+                    addUnit(p, start, end);
+                }
+                start = end;
+            }
+        }
+    }
+    return out;
+}
+
+// `dst = max(dst, src shifted by (dx, dy))` on `Alpha8` images of equal size.
+void maxShiftedMask(const QImage& src, int dx, int dy, QImage& dst) {
+    const int w = src.width();
+    const int h = src.height();
+    const int x0 = std::max(0, dx);
+    const int x1 = std::min(w, w + dx);
+    for (int y = std::max(0, dy); y < std::min(h, h + dy); ++y) {
+        const std::uint8_t* s = src.constScanLine(y - dy);
+        std::uint8_t* d = dst.scanLine(y);
+        for (int x = x0; x < x1; ++x) {
+            d[x] = std::max(d[x], s[x - dx]);
+        }
+    }
+}
+
+// Coverage that the mask loses when it is moved diagonally by `shift` pixels: the top-left edges
+// for a positive shift, the bottom-right edges for a negative one.
+[[nodiscard]] QImage edgeMask(const QImage& mask, int shift) {
+    QImage out(mask.size(), QImage::Format_Alpha8);
+    out.fill(0);
+    const int w = mask.width();
+    const int h = mask.height();
+    for (int y = 0; y < h; ++y) {
+        const std::uint8_t* s = mask.constScanLine(y);
+        const int sy = y - shift;
+        const std::uint8_t* moved = (sy >= 0 && sy < h) ? mask.constScanLine(sy) : nullptr;
+        std::uint8_t* d = out.scanLine(y);
+        for (int x = 0; x < w; ++x) {
+            const int sx = x - shift;
+            const int covered = (moved != nullptr && sx >= 0 && sx < w) ? moved[sx] : 0;
+            d[x] = static_cast<std::uint8_t>(std::max(0, s[x] - covered));
+        }
+    }
+    return out;
+}
+
+[[nodiscard]] QImage tintMask(const QImage& mask, const QColor& color) {
+    QImage tinted(mask.size(), QImage::Format_RGBA8888_Premultiplied);
+    tinted.fill(color);
+    QPainter p(&tinted);
+    p.setCompositionMode(QPainter::CompositionMode_DestinationIn);
+    p.drawImage(0, 0, mask);
+    return tinted;
+}
+
+// `motionMs` is the clip-local time while letters / words / lines are moving, -1 at rest.
 [[nodiscard]] std::string buildCacheKey(const core::CaptionStyle& st,
                                         const QString& visibleText,
                                         int activeWordIdx,
+                                        std::size_t translationParagraph,
+                                        const std::vector<int>& keywords,
+                                        std::int64_t motionMs,
+                                        std::int64_t clipMs,
                                         std::uint32_t targetW,
                                         std::uint32_t targetH) {
     std::ostringstream oss;
@@ -210,8 +419,56 @@ struct ParagraphWordSpan {
         << ':' << st.highlightColor.r << ',' << st.highlightColor.g << ',' << st.highlightColor.b
         << ',' << st.highlightColor.a << ':' << st.wordHighlightPillEnabled << ':'
         << st.wordHighlightPillColor.r << ',' << st.wordHighlightPillColor.g << ','
-        << st.wordHighlightPillColor.b << ',' << st.wordHighlightPillColor.a << '|'
-        << visibleText.toUtf8().toStdString();
+        << st.wordHighlightPillColor.b << ',' << st.wordHighlightPillColor.a << '|';
+    const auto color = [&oss](const core::ColorRGBA& c) {
+        oss << c.r << ',' << c.g << ',' << c.b << ',' << c.a << ':';
+    };
+    if (st.backgroundColor.a > 0.0f) {
+        color(st.backgroundColor);
+    }
+    if (st.outline.enabled) {
+        oss << "|ol:" << st.outline.width << ':';
+        color(st.outline.color);
+    }
+    if (st.gradient.enabled) {
+        oss << "|gr:" << st.gradient.angleDegrees << ':';
+        color(st.gradient.endColor);
+    }
+    if (st.extrusion.enabled) {
+        oss << "|ex:" << st.extrusion.depth << ':' << st.extrusion.angleDegrees << ':'
+            << st.extrusion.bevel << ':';
+        color(st.extrusion.color);
+    }
+    if (st.secondaryLine.enabled) {
+        oss << "|sl:" << st.secondaryLine.sizeScale << ':' << st.secondaryLine.bold << ':'
+            << st.secondaryLine.letterSpacing << ':';
+        color(st.secondaryLine.color);
+    }
+    if (translationParagraph != core::ComposedCaption::kNone) {
+        oss << "|tl:" << translationParagraph << ':' << st.translationLine.enabled << ':'
+            << st.translationLine.sizeScale << ':' << st.translationLine.bold << ':'
+            << st.translationLine.letterSpacing << ':';
+        color(st.translationLine.color);
+    }
+    if (!keywords.empty()) {
+        oss << "|kw:" << st.keyword.sizeScale << ':';
+        color(st.keyword.color);
+        for (const int word : keywords) {
+            oss << word << ',';
+        }
+    }
+    if (st.accent.type != core::TextAccentType::None) {
+        oss << "|ac:" << static_cast<int>(st.accent.type) << ':' << st.accent.thickness << ':'
+            << st.accent.gap << ':';
+        color(st.accent.color);
+    }
+    if (motionMs >= 0) {
+        const core::TextUnitAnimation& a = st.unitAnimation;
+        oss << "|ua:" << static_cast<int>(a.type) << ':' << static_cast<int>(a.unit) << ':'
+            << a.duration.toSecondsDouble() << ':' << a.intensity << ':' << a.animateOut << ':'
+            << a.showCursor << ':' << motionMs << '/' << clipMs;
+    }
+    oss << "|t:" << visibleText.toUtf8().toStdString();
     return oss.str();
 }
 
@@ -279,15 +536,25 @@ std::shared_ptr<const RgbaImageFrame> TextRasterizer::rasterize(
     float visibleCharRatio,
     std::uint32_t targetCanvasWidth,
     std::uint32_t targetCanvasHeight,
-    std::optional<core::RationalTime> clipLocalTime) {
+    std::optional<core::RationalTime> clipLocalTime,
+    std::optional<core::RationalTime> clipDuration) {
     if (source.text.empty() || targetCanvasWidth < 2 || targetCanvasHeight < 2) {
         return nullptr;
     }
 
     ensureGuiPlatformInitialized();
 
-    const QString fullText = QString::fromUtf8(
-        source.text.data(), static_cast<qsizetype>(source.text.size()));
+    // A translated caption shows other lines and words than `source.text`
+    std::optional<core::ComposedCaption> composed;
+    if (core::showsTranslation(source)) {
+        composed = core::composeCaption(source);
+    }
+    const std::string& shownText = composed.has_value() ? composed->text : source.text;
+    const std::size_t translationParagraph =
+        composed.has_value() ? composed->translationParagraph : core::ComposedCaption::kNone;
+
+    const QString fullText =
+        QString::fromUtf8(shownText.data(), static_cast<qsizetype>(shownText.size()));
     const float clampedRatio = std::clamp(visibleCharRatio, 0.0f, 1.0f);
     if (clampedRatio <= 0.0f) {
         return nullptr;
@@ -311,15 +578,45 @@ std::shared_ptr<const RgbaImageFrame> TextRasterizer::rasterize(
     const bool highlightRequested =
         (st.wordHighlightEnabled ||
          (source.captionData.has_value() && source.captionData->style.wordHighlightEnabled)) &&
-        source.captionData.has_value() && !source.captionData->words.empty() &&
-        clipLocalTime.has_value();
+        source.captionData.has_value() && clipLocalTime.has_value();
+    const std::vector<core::TimedWord>* spokenWords =
+        composed.has_value() ? &composed->words
+                             : (source.captionData.has_value() ? &source.captionData->words : nullptr);
+    const std::size_t highlightable =
+        composed.has_value() ? composed->spokenWords : (spokenWords != nullptr ? spokenWords->size() : 0);
 
-    const int activeWordIdx = highlightRequested
-                                  ? findActiveCaptionWordIndex(*source.captionData, *clipLocalTime)
-                                  : -1;
+    int activeWordIdx = highlightRequested
+                            ? findActiveCaptionWordIndex(*spokenWords, highlightable, *clipLocalTime)
+                            : -1;
+    if (activeWordIdx < 0 && clipLocalTime.has_value() &&
+        st.unitAnimation.type == core::TextUnitAnimationType::Highlight) {
+        activeWordIdx = core::TextUnitAnimationEvaluator::highlightedWord(
+            st.unitAnimation, countWords(visibleText), *clipLocalTime);
+    }
 
-    const std::string key =
-        buildCacheKey(st, visibleText, activeWordIdx, targetCanvasWidth, targetCanvasHeight);
+    std::vector<int> keywords; // Word indices
+    if (st.keyword.enabled && spokenWords != nullptr) {
+        for (std::size_t i = 0; i < highlightable; ++i) {
+            if ((*spokenWords)[i].emphasized) {
+                keywords.push_back(static_cast<int>(i));
+            }
+        }
+    }
+    const bool unitsMoving = clipLocalTime.has_value() && clipDuration.has_value() &&
+                             core::TextUnitAnimationEvaluator::isMoving(
+                                 st.unitAnimation, *clipLocalTime, *clipDuration, spokenWords);
+    const auto toMs = [](const core::RationalTime& t) {
+        return static_cast<std::int64_t>(std::llround(t.toSecondsDouble() * 1000.0));
+    };
+    const std::string key = buildCacheKey(st,
+                                          visibleText,
+                                          activeWordIdx,
+                                          translationParagraph,
+                                          keywords,
+                                          unitsMoving ? toMs(*clipLocalTime) : -1,
+                                          unitsMoving ? toMs(*clipDuration) : 0,
+                                          targetCanvasWidth,
+                                          targetCanvasHeight);
 
     {
         std::scoped_lock lock(mutex_);
@@ -332,17 +629,21 @@ std::shared_ptr<const RgbaImageFrame> TextRasterizer::rasterize(
     }
 
     const float scaleK = static_cast<float>(targetCanvasHeight) / 1080.0f;
-    const float pixelFontSize = std::clamp(st.fontSize * scaleK, 6.0f, 600.0f);
     const double maxWrapWidth = std::max(32.0, static_cast<double>(targetCanvasWidth) * 0.88);
-
-    QFont font(QString::fromUtf8(st.fontFamily.empty() ? "Segoe UI" : st.fontFamily.c_str()));
-    font.setPixelSize(std::max(6, static_cast<int>(std::lround(pixelFontSize))));
-    font.setBold(st.bold);
-    font.setItalic(st.italic);
-    if (std::abs(st.letterSpacing) > 1e-3f) {
-        font.setLetterSpacing(QFont::AbsoluteSpacing,
-                              static_cast<qreal>(st.letterSpacing * scaleK));
-    }
+    const QFont font = makeFont(st, 1.0f, st.bold, st.letterSpacing, scaleK);
+    // Look of a line that differs from the first one, or null
+    const auto lineStyle = [&](std::size_t paragraph) -> const core::TextSecondaryLineStyle* {
+        if (paragraph >= translationParagraph) {
+            return st.translationLine.enabled ? &st.translationLine : nullptr;
+        }
+        return st.secondaryLine.enabled && paragraph > 0 ? &st.secondaryLine : nullptr;
+    };
+    const auto fontFor = [&](std::size_t paragraph, float extraScale = 1.0f) {
+        const core::TextSecondaryLineStyle* line = lineStyle(paragraph);
+        return line != nullptr
+                   ? makeFont(st, line->sizeScale * extraScale, line->bold, line->letterSpacing, scaleK)
+                   : (extraScale == 1.0f ? font : makeFont(st, extraScale, st.bold, st.letterSpacing, scaleK));
+    };
 
     QTextOption textOpt;
     textOpt.setWrapMode(QTextOption::WrapAtWordBoundaryOrAnywhere);
@@ -359,15 +660,44 @@ std::shared_ptr<const RgbaImageFrame> TextRasterizer::rasterize(
             break;
     }
 
-    const QFontMetricsF fm(font);
     const double lineHeightFactor = std::clamp(static_cast<double>(st.lineHeight), 0.75, 3.0);
-    const double lineAdvance = std::max(4.0, fm.height() * lineHeightFactor);
 
     const QStringList paragraphs = visibleText.split(QLatin1Char('\n'));
-    const ParagraphWordSpan activeSpan =
-        (activeWordIdx >= 0 && source.captionData.has_value())
-            ? locateWordSpanInParagraphs(paragraphs, source.captionData->words, activeWordIdx)
-            : ParagraphWordSpan{};
+    const ParagraphWordSpan activeSpan = locateWordSpanInParagraphs(paragraphs, activeWordIdx);
+
+    // The spoken word keeps the highlight color even when it is a keyword
+    std::vector<ColoredWord> coloredWords;
+    if (activeSpan.utf16Length > 0) {
+        coloredWords.push_back({activeSpan, toQColor(st.highlightColor)});
+    }
+    std::vector<QList<QTextLayout::FormatRange>> formats(static_cast<std::size_t>(paragraphs.size()));
+    for (const int word : keywords) {
+        const ParagraphWordSpan span = locateWordSpanInParagraphs(paragraphs, word);
+        if (span.utf16Length <= 0) {
+            continue; // Not typed in yet
+        }
+        if (word != activeWordIdx) {
+            coloredWords.push_back({span, toQColor(st.keyword.color)});
+        }
+        if (st.keyword.sizeScale > 1.001f) {
+            QTextLayout::FormatRange larger;
+            larger.start = static_cast<int>(span.utf16Start);
+            larger.length = static_cast<int>(span.utf16Length);
+            larger.format.setFont(fontFor(static_cast<std::size_t>(span.paragraphIndex), st.keyword.sizeScale));
+            formats[static_cast<std::size_t>(span.paragraphIndex)].push_back(larger);
+        }
+    }
+    std::sort(coloredWords.begin(), coloredWords.end(), [](const ColoredWord& a, const ColoredWord& b) {
+        return std::pair(a.span.paragraphIndex, a.span.utf16Start) <
+               std::pair(b.span.paragraphIndex, b.span.utf16Start);
+    });
+    for (const ColoredWord& word : coloredWords) {
+        QTextLayout::FormatRange range;
+        range.start = static_cast<int>(word.span.utf16Start);
+        range.length = static_cast<int>(word.span.utf16Length);
+        range.format.setForeground(word.color);
+        formats[static_cast<std::size_t>(word.span.paragraphIndex)].push_back(range);
+    }
 
     std::vector<std::unique_ptr<QTextLayout>> layouts;
     layouts.reserve(static_cast<std::size_t>(paragraphs.size()));
@@ -375,8 +705,10 @@ std::shared_ptr<const RgbaImageFrame> TextRasterizer::rasterize(
     // First pass: measure natural unwrapped/wrapped text block width & height
     double maxNaturalLineWidth = 0.0;
     for (const QString& para : paragraphs) {
-        auto layout = std::make_unique<QTextLayout>(para.isEmpty() ? QStringLiteral(" ") : para, font);
+        auto layout = std::make_unique<QTextLayout>(para.isEmpty() ? QStringLiteral(" ") : para,
+                                                    fontFor(layouts.size()));
         layout->setTextOption(textOpt);
+        layout->setFormats(formats[layouts.size()]);
         layout->beginLayout();
         while (true) {
             QTextLine line = layout->createLine();
@@ -398,17 +730,12 @@ std::shared_ptr<const RgbaImageFrame> TextRasterizer::rasterize(
     QRectF inkUnion;
     for (std::size_t pIdx = 0; pIdx < layouts.size(); ++pIdx) {
         const QString& para = paragraphs[static_cast<qsizetype>(pIdx)];
-        auto layout = std::make_unique<QTextLayout>(para, font);
+        auto layout = std::make_unique<QTextLayout>(para, fontFor(pIdx));
         layout->setTextOption(textOpt);
+        const double lineAdvance =
+            std::max(4.0, QFontMetricsF(fontFor(pIdx)).height() * lineHeightFactor);
 
-        if (activeSpan.paragraphIndex == static_cast<int>(pIdx) && activeSpan.utf16Length > 0) {
-            QTextLayout::FormatRange wordRange;
-            wordRange.start = static_cast<int>(activeSpan.utf16Start);
-            wordRange.length = static_cast<int>(activeSpan.utf16Length);
-            wordRange.format.setForeground(toQColor(st.highlightColor));
-            layout->setFormats({wordRange});
-        }
-
+        layout->setFormats(formats[pIdx]);
         layout->beginLayout();
         int linesInPara = 0;
         while (true) {
@@ -433,6 +760,10 @@ std::shared_ptr<const RgbaImageFrame> TextRasterizer::rasterize(
 
     const double textBlockH = std::max(8.0, std::max(cursorY, inkUnion.bottom()));
     const float strokePx = (st.strokeEnabled && st.strokeWidth > 0.0f) ? (st.strokeWidth * scaleK) : 0.0f;
+    const float outlinePx =
+        st.outline.enabled ? std::clamp(st.outline.width, 0.0f, core::TextOutlineStyle::kMaxWidth) * scaleK
+                           : 0.0f;
+    const float contourPx = strokePx + outlinePx;
     const bool hasBox = st.backgroundBox.enabled || (st.backgroundColor.a > 0.01f);
     const float boxPadX = hasBox ? std::max(4.0f, st.backgroundBox.paddingX * scaleK) : 0.0f;
     const float boxPadY = hasBox ? std::max(4.0f, st.backgroundBox.paddingY * scaleK) : 0.0f;
@@ -443,6 +774,13 @@ std::shared_ptr<const RgbaImageFrame> TextRasterizer::rasterize(
     const float shadowOffX = st.shadow.enabled ? (st.shadow.offsetX * scaleK) : 0.0f;
     const float shadowOffY = st.shadow.enabled ? (st.shadow.offsetY * scaleK) : 0.0f;
 
+    const float depthPx =
+        st.extrusion.enabled
+            ? std::clamp(st.extrusion.depth, 0.0f, core::TextExtrusionStyle::kMaxDepth) * scaleK
+            : 0.0f;
+    const double depthAngle = qDegreesToRadians(static_cast<double>(st.extrusion.angleDegrees));
+    const QPointF depthVec(depthPx * std::cos(depthAngle), depthPx * std::sin(depthAngle));
+
     const bool hasWordPill =
         (activeSpan.paragraphIndex >= 0 && activeSpan.utf16Length > 0 &&
          st.wordHighlightPillEnabled && st.wordHighlightPillColor.a > 0.01f);
@@ -450,22 +788,49 @@ std::shared_ptr<const RgbaImageFrame> TextRasterizer::rasterize(
     const float wordPillPadY = hasWordPill ? std::max(2.0f, 4.0f * scaleK) : 0.0f;
     const float wordPillRadius = hasWordPill ? std::max(2.0f, 8.0f * scaleK) : 0.0f;
 
-    const double padLeft = std::ceil(
-        std::max<double>(std::max(boxPadX, wordPillPadX),
-                         strokePx + shadowBlurPx + std::max(0.0f, -shadowOffX)) +
-        4.0);
-    const double padRight = std::ceil(
-        std::max<double>(std::max(boxPadX, wordPillPadX),
-                         strokePx + shadowBlurPx + std::max(0.0f, shadowOffX)) +
-        4.0);
-    const double padTop = std::ceil(
-        std::max<double>(std::max(boxPadY, wordPillPadY),
-                         strokePx + shadowBlurPx + std::max(0.0f, -shadowOffY)) +
-        4.0);
-    const double padBottom = std::ceil(
-        std::max<double>(std::max(boxPadY, wordPillPadY),
-                         strokePx + shadowBlurPx + std::max(0.0f, shadowOffY)) +
-        4.0);
+    const bool hasAccent = st.accent.type != core::TextAccentType::None &&
+                           st.accent.thickness > 0.0f && st.accent.color.a > 0.005f;
+    const float accentPx =
+        hasAccent ? std::max(1.0f,
+                             std::clamp(st.accent.thickness, 0.0f, core::TextAccentStyle::kMaxThickness) *
+                                 scaleK)
+                  : 0.0f;
+    const float accentReach =
+        hasAccent ? accentPx + std::clamp(st.accent.gap, 0.0f, core::TextAccentStyle::kMaxGap) * scaleK
+                  : 0.0f;
+    const auto accentPad = [&](core::TextAccentType side) {
+        return st.accent.type == side || st.accent.type == core::TextAccentType::Frame ? accentReach
+                                                                                       : 0.0f;
+    };
+
+    // Same on all four sides, so the settled text sits exactly where the moving text ends up
+    const double motionPad = unitsMoving ? QFontMetricsF(font).height() * 1.3 : 0.0;
+    const auto sidePad = [&](float box, float pill, float shadowOffset, double depth, float accent) {
+        const double ink = contourPx + std::max(shadowBlurPx + std::max(0.0f, shadowOffset),
+                                                static_cast<float>(std::abs(depth)));
+        return std::ceil(std::max({static_cast<double>(box + accent), static_cast<double>(pill), ink}) +
+                         motionPad + 4.0);
+    };
+    const double padLeft = sidePad(boxPadX,
+                                   wordPillPadX,
+                                   -shadowOffX,
+                                   depthVec.x(),
+                                   accentPad(core::TextAccentType::LeftBar));
+    const double padRight = sidePad(boxPadX,
+                                    wordPillPadX,
+                                    shadowOffX,
+                                    depthVec.x(),
+                                    st.accent.type == core::TextAccentType::Frame ? accentReach : 0.0f);
+    const double padTop = sidePad(boxPadY,
+                                  wordPillPadY,
+                                  -shadowOffY,
+                                  depthVec.y(),
+                                  accentPad(core::TextAccentType::Overline));
+    const double padBottom = sidePad(boxPadY,
+                                     wordPillPadY,
+                                     shadowOffY,
+                                     depthVec.y(),
+                                     accentPad(core::TextAccentType::Underline));
 
     const int imgW = std::clamp(
         static_cast<int>(std::ceil(blockWidth + padLeft + padRight)), 4, 4096);
@@ -477,25 +842,78 @@ std::shared_ptr<const RgbaImageFrame> TextRasterizer::rasterize(
 
     const QPointF textOrigin(padLeft, padTop);
 
-    // Helper building HarfBuzz-shaped glyph vector outline paths for stroke & shadow
-    auto buildShapedGlyphPath = [&](const QPointF& origin) -> QPainterPath {
-        QPainterPath fullPath;
-        fullPath.setFillRule(Qt::WindingFill);
-        for (const auto& layout : layouts) {
-            const QList<QGlyphRun> runs = layout->glyphRuns();
-            for (const QGlyphRun& run : runs) {
-                const QRawFont rawFont = run.rawFont();
-                const QList<quint32> indices = run.glyphIndexes();
-                const QList<QPointF> positions = run.positions();
-                const qsizetype n = std::min(indices.size(), positions.size());
-                for (qsizetype i = 0; i < n; ++i) {
-                    QPainterPath gp = rawFont.pathForGlyph(indices[i]);
-                    gp.translate(origin + positions[i]);
-                    fullPath.addPath(gp);
-                }
-            }
+    // The text cut into independently posed pieces: one per letter / word / line while the unit
+    // animation runs, otherwise one per paragraph. The highlighted word is always its own piece.
+    const bool gradientFill = st.gradient.enabled;
+    const bool needGlyphPath = contourPx > 0.05f || gradientFill;
+    const std::vector<TextPiece> pieces = buildTextPieces(
+        paragraphs,
+        layouts,
+        coloredWords,
+        unitsMoving ? std::optional<core::TextAnimationUnit>(st.unitAnimation.unit) : std::nullopt,
+        needGlyphPath);
+    std::vector<core::EvaluatedTextUnit> poses;
+    if (unitsMoving) {
+        const std::size_t unitCount = pieces.empty() ? 0 : pieces.back().unit + 1;
+        poses.reserve(unitCount);
+        for (std::size_t i = 0; i < unitCount; ++i) {
+            poses.push_back(core::TextUnitAnimationEvaluator::evaluateUnit(
+                st.unitAnimation, i, unitCount, *clipLocalTime, *clipDuration, spokenWords));
         }
-        return fullPath;
+    }
+    const double emPx = QFontMetricsF(font).height();
+
+    // Runs `draw(piece)` with the painter moved to the text block and to the piece's pose
+    const auto forEachPiece = [&](QPainter& p, const auto& draw) {
+        for (const TextPiece& piece : pieces) {
+            p.save();
+            p.translate(textOrigin);
+            if (unitsMoving) {
+                const core::EvaluatedTextUnit& pose = poses[piece.unit];
+                if (pose.opacity <= 0.002f) {
+                    p.restore();
+                    continue;
+                }
+                p.setOpacity(pose.opacity);
+                const QPointF c = piece.unitCenter;
+                p.translate(c + QPointF(pose.offsetXEm * emPx, pose.offsetYEm * emPx));
+                p.rotate(pose.rotationDegrees);
+                p.scale(pose.scale, pose.scale);
+                p.translate(-c);
+            }
+            draw(piece);
+            p.restore();
+        }
+    };
+    const auto strokePieces = [&](QPainter& p, const QColor& color, float widthPx) {
+        const QPen pen(color, widthPx * 2.0, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin);
+        forEachPiece(p, [&](const TextPiece& piece) {
+            if (!piece.path.isEmpty()) {
+                p.strokePath(piece.path, pen);
+            }
+        });
+    };
+    const auto drawRuns = [](QPainter& p, const TextPiece& piece) {
+        for (const QGlyphRun& run : piece.runs) {
+            p.drawGlyphRun(QPointF(0.0, 0.0), run);
+        }
+    };
+    // Coverage of the text, optionally including its stroke and outline
+    const auto renderMask = [&](const QPointF& offset, bool withContour) {
+        QImage mask(imgW, imgH, QImage::Format_Alpha8);
+        mask.fill(0);
+        QPainter mp(&mask);
+        mp.setRenderHint(QPainter::Antialiasing, true);
+        mp.setRenderHint(QPainter::TextAntialiasing, true);
+        mp.translate(offset);
+        if (withContour && contourPx > 0.05f) {
+            strokePieces(mp, Qt::white, contourPx);
+        }
+        forEachPiece(mp, [&](const TextPiece& piece) {
+            mp.setPen(Qt::white);
+            drawRuns(mp, piece);
+        });
+        return mask;
     };
 
     QPainter painter(&surface);
@@ -503,98 +921,171 @@ std::shared_ptr<const RgbaImageFrame> TextRasterizer::rasterize(
     painter.setRenderHint(QPainter::TextAntialiasing, true);
 
     // 1. Rounded Background Box
-    if (hasBox) {
-        const core::ColorRGBA boxCol =
-            st.backgroundBox.enabled ? st.backgroundBox.color : st.backgroundColor;
-        const QRectF boxRect(padLeft - boxPadX,
+    const QRectF contentRect(padLeft - boxPadX,
                              padTop - boxPadY,
                              blockWidth + 2.0 * boxPadX,
                              textBlockH + 2.0 * boxPadY);
+    if (hasBox) {
+        const core::ColorRGBA boxCol =
+            st.backgroundBox.enabled ? st.backgroundBox.color : st.backgroundColor;
         painter.setPen(Qt::NoPen);
         painter.setBrush(toQColor(boxCol));
-        painter.drawRoundedRect(boxRect, boxRadius, boxRadius);
+        painter.drawRoundedRect(contentRect, boxRadius, boxRadius);
+    }
+
+    // 1a. Accent bar / line / frame
+    if (hasAccent) {
+        const double reach = accentReach;
+        QRectF bar = contentRect;
+        switch (st.accent.type) {
+            case core::TextAccentType::LeftBar:
+                bar = QRectF(contentRect.left() - reach, contentRect.top(), accentPx, contentRect.height());
+                break;
+            case core::TextAccentType::Underline:
+                bar = QRectF(contentRect.left(), contentRect.bottom() + reach - accentPx, contentRect.width(), accentPx);
+                break;
+            case core::TextAccentType::Overline:
+                bar = QRectF(contentRect.left(), contentRect.top() - reach, contentRect.width(), accentPx);
+                break;
+            case core::TextAccentType::Frame:
+            case core::TextAccentType::None:
+                break;
+        }
+        const QColor accentColor = toQColor(st.accent.color);
+        if (st.accent.type == core::TextAccentType::Frame) {
+            const double inset = reach - accentPx * 0.5;
+            painter.setPen(QPen(accentColor, accentPx, Qt::SolidLine, Qt::SquareCap, Qt::MiterJoin));
+            painter.setBrush(Qt::NoBrush);
+            painter.drawRect(contentRect.adjusted(-inset, -inset, inset, inset));
+        } else {
+            painter.fillRect(bar, accentColor);
+        }
     }
 
     // 1b. CapCut-Style Active Word Highlight Pill (using HarfBuzz-shaped `QTextLine::cursorToX`)
     if (hasWordPill &&
         static_cast<std::size_t>(activeSpan.paragraphIndex) < layouts.size()) {
-        const QTextLayout& targetLayout =
-            *layouts[static_cast<std::size_t>(activeSpan.paragraphIndex)];
-        const QTextLine wordLine =
-            targetLayout.lineForTextPosition(static_cast<int>(activeSpan.utf16Start));
-        if (wordLine.isValid()) {
-            const int endChar = std::min<int>(
-                static_cast<int>(activeSpan.utf16Start + activeSpan.utf16Length),
-                wordLine.textStart() + wordLine.textLength());
-            const qreal x0 = wordLine.cursorToX(static_cast<int>(activeSpan.utf16Start));
-            const qreal x1 = wordLine.cursorToX(endChar);
-            const qreal leftX = textOrigin.x() + std::min(x0, x1) - wordPillPadX;
-            const qreal spanW = std::max<qreal>(4.0, std::abs(x1 - x0)) + 2.0 * wordPillPadX;
-            const qreal topY = textOrigin.y() + wordLine.y() - wordPillPadY;
-            const qreal spanH = wordLine.height() + 2.0 * wordPillPadY;
-
+        const QRectF wordRect = textRangeRect(*layouts[static_cast<std::size_t>(activeSpan.paragraphIndex)],
+                                              static_cast<int>(activeSpan.utf16Start),
+                                              static_cast<int>(activeSpan.utf16Length));
+        if (!wordRect.isNull()) {
             painter.setPen(Qt::NoPen);
             painter.setBrush(toQColor(st.wordHighlightPillColor));
             painter.drawRoundedRect(
-                QRectF(leftX, topY, spanW, spanH), wordPillRadius, wordPillRadius);
+                wordRect.translated(textOrigin)
+                    .adjusted(-wordPillPadX, -wordPillPadY, wordPillPadX, wordPillPadY),
+                wordPillRadius,
+                wordPillRadius);
         }
     }
 
-    const bool needGlyphPath = (strokePx > 0.05f) || st.shadow.enabled;
-    const QPainterPath glyphOutlinePath =
-        needGlyphPath ? buildShapedGlyphPath(textOrigin) : QPainterPath{};
-
     // 2. Soft Drop Shadow (blurred Alpha8 mask tinted with `st.shadow.color`)
     if (st.shadow.enabled && st.shadow.color.a > 0.005f) {
-        QImage shadowAlpha(imgW, imgH, QImage::Format_Alpha8);
-        shadowAlpha.fill(0);
-        {
-            QPainter sp(&shadowAlpha);
-            sp.setRenderHint(QPainter::Antialiasing, true);
-            sp.setRenderHint(QPainter::TextAntialiasing, true);
-            const QPointF shOrigin = textOrigin + QPointF(shadowOffX, shadowOffY);
-            if (strokePx > 0.05f && !glyphOutlinePath.isEmpty()) {
-                QPainterPath shifted = glyphOutlinePath.translated(shadowOffX, shadowOffY);
-                QPen shPen(Qt::white, strokePx * 2.0, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin);
-                sp.strokePath(shifted, shPen);
-                sp.fillPath(shifted, Qt::white);
-            } else {
-                sp.setPen(Qt::white);
-                for (const auto& layout : layouts) {
-                    layout->draw(&sp, shOrigin);
-                }
-            }
-        }
-
+        QImage shadowAlpha = renderMask(QPointF(shadowOffX, shadowOffY), /*withContour=*/true);
         const int blurRad = static_cast<int>(std::lround(shadowBlurPx));
         if (blurRad > 0) {
             blurAlpha8InPlace(shadowAlpha, blurRad);
         }
-
-        QImage tintedShadow(imgW, imgH, QImage::Format_RGBA8888_Premultiplied);
-        tintedShadow.fill(toQColor(st.shadow.color));
-        {
-            QPainter tp(&tintedShadow);
-            tp.setCompositionMode(QPainter::CompositionMode_DestinationIn);
-            tp.drawImage(0, 0, shadowAlpha);
-        }
-        painter.drawImage(0, 0, tintedShadow);
+        painter.drawImage(0, 0, tintMask(shadowAlpha, toQColor(st.shadow.color)));
     }
 
-    // 3. Vector Stroke (drawn UNDER glyph fill so stroke never eats into thin stems or Bangla matras)
-    if (strokePx > 0.05f && !glyphOutlinePath.isEmpty()) {
-        QPen strokePen(toQColor(st.strokeColor),
-                       static_cast<qreal>(strokePx * 2.0f),
-                       Qt::SolidLine,
-                       Qt::RoundCap,
-                       Qt::RoundJoin);
-        painter.strokePath(glyphOutlinePath, strokePen);
+    // 2b. 3D extrusion: the silhouette swept along `depthVec`, darker the farther it recedes
+    if (depthPx >= 0.5f) {
+        const QImage silhouette = renderMask(QPointF(0.0, 0.0), /*withContour=*/true);
+        const int steps = std::clamp(static_cast<int>(std::ceil(depthPx)), 1, 64);
+        constexpr int kShades = 3;
+        const QColor side = toQColor(st.extrusion.color);
+        for (int shade = kShades - 1; shade >= 0; --shade) { // Farthest first
+            QImage swept(imgW, imgH, QImage::Format_Alpha8);
+            swept.fill(0);
+            const int from = steps * shade / kShades;
+            const int to = steps * (shade + 1) / kShades;
+            for (int i = from + 1; i <= to; ++i) {
+                const double f = static_cast<double>(i) / steps;
+                maxShiftedMask(silhouette,
+                               static_cast<int>(std::lround(depthVec.x() * f)),
+                               static_cast<int>(std::lround(depthVec.y() * f)),
+                               swept);
+            }
+            const double light = 1.0 - 0.22 * shade;
+            painter.drawImage(0,
+                              0,
+                              tintMask(swept,
+                                       QColor::fromRgbF(static_cast<float>(side.redF() * light),
+                                                        static_cast<float>(side.greenF() * light),
+                                                        static_cast<float>(side.blueF() * light),
+                                                        side.alphaF())));
+        }
+    }
+
+    // 3. Vector contours (drawn UNDER glyph fill so they never eat into thin stems or Bangla matras)
+    if (outlinePx > 0.05f) {
+        strokePieces(painter, toQColor(st.outline.color), contourPx);
+    }
+    if (strokePx > 0.05f) {
+        strokePieces(painter, toQColor(st.strokeColor), strokePx);
     }
 
     // 4. Crisp Shaped Text Fill (`QTextLayout::draw` preserves color emoji & subpixel antialiasing)
-    painter.setPen(toQColor(st.fillColor));
-    for (const auto& layout : layouts) {
-        layout->draw(&painter, textOrigin);
+    const auto paragraphColor = [&](std::size_t paragraph) {
+        const core::TextSecondaryLineStyle* line = lineStyle(paragraph);
+        return toQColor(line != nullptr ? line->color : st.fillColor);
+    };
+    if (!unitsMoving && !gradientFill) {
+        for (std::size_t i = 0; i < layouts.size(); ++i) {
+            painter.setPen(paragraphColor(i));
+            layouts[i]->draw(&painter, textOrigin);
+        }
+    } else {
+        QBrush gradientBrush;
+        if (gradientFill) {
+            const double a = qDegreesToRadians(static_cast<double>(st.gradient.angleDegrees));
+            const QPointF dir(std::cos(a), std::sin(a));
+            const QPointF mid(blockWidth * 0.5, textBlockH * 0.5);
+            const double half =
+                std::abs(dir.x()) * blockWidth * 0.5 + std::abs(dir.y()) * textBlockH * 0.5;
+            QLinearGradient g(mid - dir * half, mid + dir * half);
+            g.setColorAt(0.0, toQColor(st.fillColor));
+            g.setColorAt(1.0, toQColor(st.gradient.endColor));
+            gradientBrush = QBrush(g);
+        }
+        forEachPiece(painter, [&](const TextPiece& piece) {
+            const bool usesGradient =
+                gradientFill && !piece.ownColor.isValid() && lineStyle(piece.paragraph) == nullptr;
+            if (usesGradient && !piece.path.isEmpty()) {
+                painter.fillPath(piece.path, gradientBrush);
+                return;
+            }
+            painter.setPen(piece.ownColor.isValid() ? piece.ownColor : paragraphColor(piece.paragraph));
+            drawRuns(painter, piece);
+        });
+    }
+
+    // 5. Bevel: lit top-left edges and shaded bottom-right edges on the face
+    if (depthPx >= 0.5f && st.extrusion.bevel > 0.005f) {
+        const QImage face = renderMask(QPointF(0.0, 0.0), /*withContour=*/false);
+        const int width = std::max(1, static_cast<int>(std::lround(emPx * 0.022)));
+        const float strength = std::clamp(st.extrusion.bevel, 0.0f, 1.0f);
+        painter.drawImage(
+            0, 0, tintMask(edgeMask(face, width), QColor::fromRgbF(1.0f, 1.0f, 1.0f, 0.75f * strength)));
+        painter.drawImage(
+            0, 0, tintMask(edgeMask(face, -width), QColor::fromRgbF(0.0f, 0.0f, 0.0f, 0.55f * strength)));
+    }
+
+    // 6. Typing cursor after the last visible letter
+    if (unitsMoving && st.unitAnimation.showCursor &&
+        st.unitAnimation.type == core::TextUnitAnimationType::Typewriter) {
+        for (auto it = pieces.rbegin(); it != pieces.rend(); ++it) {
+            if (poses[it->unit].opacity > 0.5f) {
+                const double w = std::max(1.0, emPx * 0.055);
+                painter.fillRect(QRectF(textOrigin.x() + it->rect.right() + w,
+                                        textOrigin.y() + it->rect.top() + it->rect.height() * 0.12,
+                                        w,
+                                        it->rect.height() * 0.76),
+                                 paragraphColor(it->paragraph));
+                break;
+            }
+        }
     }
     painter.end();
 

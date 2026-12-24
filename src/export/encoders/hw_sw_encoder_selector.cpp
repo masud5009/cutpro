@@ -1,13 +1,16 @@
 #include <cutpro/export/encoders/hw_sw_encoder_selector.h>
 
 #include <algorithm>
+#include <array>
 #include <cstring>
 #include <mutex>
+#include <string_view>
 
 extern "C" {
 #include <libavcodec/avcodec.h>
 #include <libavformat/avformat.h>
 #include <libavutil/channel_layout.h>
+#include <libavutil/opt.h>
 #include <libavutil/pixfmt.h>
 #include <libavutil/samplefmt.h>
 }
@@ -102,6 +105,19 @@ struct MappedAvColor {
     return false;
 }
 
+// Each vendor names its settings differently. Unknown names are left out by FFmpeg.
+void applyEncoderOptions(AVCodecContext* ctx, std::string_view name) {
+    const auto set = [ctx](const char* key, const char* value) { (void)av_opt_set(ctx->priv_data, key, value, 0); };
+    if (name.ends_with("_amf")) {
+        set("usage", "transcoding");
+        set("quality", "quality");
+        set("rc", "vbr_peak");
+    } else if (name.ends_with("_mf")) {
+        // With its variable rates the encoder of Windows uses a fraction of the bits for the first seconds
+        set("rate_control", "cbr");
+    }
+}
+
 } // namespace
 
 std::vector<const char*> HwSwEncoderSelector::candidateVideoEncoderNames(
@@ -111,20 +127,26 @@ std::vector<const char*> HwSwEncoderSelector::candidateVideoEncoderNames(
         return {};
     }
 
-    const bool isHevc = (codecPref == VideoCodecPreference::Hevc);
+    if (codecPref == VideoCodecPreference::ProRes) {
+        return {"prores_ks"}; // On the processor
+    }
+
+    std::array<const char*, 3> names{"h264_qsv", "h264_amf", "h264_mf"};
+    if (codecPref == VideoCodecPreference::Hevc) {
+        names = {"hevc_qsv", "hevc_amf", "hevc_mf"};
+    } else if (codecPref == VideoCodecPreference::Av1) {
+        names = {"av1_qsv", "av1_amf", "av1_mf"};
+    }
     switch (hwPref) {
         case HwEncoderPreference::ForceQSV:
-            return {isHevc ? "hevc_qsv" : "h264_qsv"};
+            return {names[0]};
         case HwEncoderPreference::ForceAMF:
-            return {isHevc ? "hevc_amf" : "h264_amf"};
+            return {names[1]};
         case HwEncoderPreference::ForceMF:
-            return {isHevc ? "hevc_mf" : "h264_mf"};
+            return {names[2]};
         case HwEncoderPreference::Auto:
         default:
-            if (isHevc) {
-                return {"hevc_qsv", "hevc_amf", "hevc_mf"};
-            }
-            return {"h264_qsv", "h264_amf", "h264_mf"};
+            return {names.begin(), names.end()};
     }
 }
 
@@ -138,6 +160,12 @@ void HwSwEncoderSelector::applyColorSpaceToParameters(const core::ColorSpace& co
     codecpar->color_trc = mapped.trc;
     codecpar->color_space = mapped.space;
     codecpar->color_range = mapped.range;
+}
+
+void HwSwEncoderSelector::applyCodecTag(AVCodecParameters* codecpar) noexcept {
+    if (codecpar != nullptr && codecpar->codec_id == AV_CODEC_ID_HEVC) {
+        codecpar->codec_tag = MKTAG('h', 'v', 'c', '1');
+    }
 }
 
 core::Result<SelectedVideoEncoder> HwSwEncoderSelector::openVideoEncoder(
@@ -154,15 +182,14 @@ core::Result<SelectedVideoEncoder> HwSwEncoderSelector::openVideoEncoder(
     }
 
     static std::mutex sStickyMutex;
-    static std::string sLastAutoH264;
-    static std::string sLastAutoHevc;
+    static std::array<std::string, 5> sLastAuto; // By codec
+    std::string& remembered = sLastAuto[static_cast<std::size_t>(settings.videoCodec)];
 
     std::vector<const char*> candidates =
         candidateVideoEncoderNames(settings.videoCodec, settings.hwPreference);
     if (settings.hwPreference == HwEncoderPreference::Auto) {
         std::scoped_lock lock(sStickyMutex);
-        const std::string& sticky =
-            (settings.videoCodec == VideoCodecPreference::Hevc) ? sLastAutoHevc : sLastAutoH264;
+        const std::string& sticky = remembered;
         if (!sticky.empty()) {
             const auto it = std::find_if(candidates.begin(), candidates.end(), [&](const char* n) {
                 return sticky == n;
@@ -181,7 +208,9 @@ core::Result<SelectedVideoEncoder> HwSwEncoderSelector::openVideoEncoder(
     const AVRational encTb{static_cast<int>(settings.frameRate.den),
                            static_cast<int>(settings.frameRate.num)};
 
-    const AVPixelFormat pixCandidates[] = {AV_PIX_FMT_NV12, AV_PIX_FMT_YUV420P};
+    const bool proRes = settings.videoCodec == VideoCodecPreference::ProRes;
+    const std::vector<AVPixelFormat> pixCandidates =
+        proRes ? std::vector{AV_PIX_FMT_YUV422P10LE} : std::vector{AV_PIX_FMT_NV12, AV_PIX_FMT_YUV420P};
     for (const char* encName : candidates) {
         const AVCodec* codec = avcodec_find_encoder_by_name(encName);
         if (codec == nullptr) {
@@ -204,6 +233,17 @@ core::Result<SelectedVideoEncoder> HwSwEncoderSelector::openVideoEncoder(
                 ctx->gop_size = static_cast<int>(std::max<std::uint32_t>(1U, settings.gopSize));
                 if (attempt == 0) {
                     ctx->max_b_frames = 0;
+                    if (!proRes) {
+                        ctx->rc_max_rate = ctx->bit_rate + ctx->bit_rate / 2;
+                        ctx->rc_buffer_size = static_cast<int>(std::min<std::int64_t>(ctx->bit_rate * 2, 2'000'000'000LL));
+                        applyEncoderOptions(ctx.get(), encName);
+                    }
+                }
+                if (proRes) {
+                    ctx->bit_rate = 0; // The profile decides
+                    ctx->gop_size = 1;
+                    ctx->thread_count = 0;
+                    (void)av_opt_set_int(ctx->priv_data, "profile", static_cast<int>(settings.proResProfile), 0);
                 }
                 ctx->pix_fmt = pixFmt;
                 ctx->color_primaries = avCol.primaries;
@@ -218,11 +258,7 @@ core::Result<SelectedVideoEncoder> HwSwEncoderSelector::openVideoEncoder(
                 if (avcodec_open2(ctx.get(), codec, nullptr) == 0) {
                     if (settings.hwPreference == HwEncoderPreference::Auto) {
                         std::scoped_lock lock(sStickyMutex);
-                        if (settings.videoCodec == VideoCodecPreference::Hevc) {
-                            sLastAutoHevc = codec->name;
-                        } else {
-                            sLastAutoH264 = codec->name;
-                        }
+                        remembered = codec->name;
                     }
                     SelectedVideoEncoder out;
                     out.context = std::move(ctx);
@@ -236,7 +272,8 @@ core::Result<SelectedVideoEncoder> HwSwEncoderSelector::openVideoEncoder(
     }
 
     return core::Err(core::ErrorCode::NotFound,
-                     "No compatible LGPL/OS video encoder could be initialized");
+                     "This computer cannot encode " + std::string(codecName(settings.videoCodec)) + " at " +
+                         std::to_string(evenW) + " x " + std::to_string(evenH) + ". Try a smaller size or H.264.");
 }
 
 core::Result<SelectedAudioEncoder> HwSwEncoderSelector::openAudioEncoder(

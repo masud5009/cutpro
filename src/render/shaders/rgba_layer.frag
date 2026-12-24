@@ -12,14 +12,24 @@ layout(std140, binding = 0) uniform LayerUniforms {
     vec4 anchorAndRot;
     vec4 cropRect;
     vec4 colorParams;
-    vec4 opacityAndOrient;
+    vec4 opacityAndOrient; // x=opacity, y=sourceRotQuad, z=flipSampleY, w=hasUserMask(0/1)
     vec4 solidColor;
     vec4 extraParams0;
     vec4 extraParams1;
+    vec4 gradeWheelLift;
+    vec4 gradeWheelGamma;
+    vec4 gradeWheelGain;
+    vec4 gradeWheelOffset;
+    vec4 gradeLutMin;
+    vec4 gradeLutMax;
+    vec4 perspective3D;
+    vec4 gradeHsl[8];
+    vec4 gradeDetail;
 } ubo;
 
 layout(binding = 1) uniform sampler2D uTexRgba;
 layout(binding = 2) uniform sampler2D uTexUnusedUV;
+layout(binding = 3) uniform sampler2D uTexMask;
 
 void main() {
     float minU = clamp(ubo.cropRect.x, 0.0, 1.0);
@@ -37,5 +47,9 @@ void main() {
     vec4 premul = texture(uTexRgba, uv);
 
     float op = clamp(ubo.opacityAndOrient.x, 0.0, 1.0);
+    if (ubo.opacityAndOrient.w > 0.5) {
+        float maskAlpha = clamp(texture(uTexMask, clamp(vOrientedUV, 0.0, 1.0)).r, 0.0, 1.0);
+        op *= maskAlpha;
+    }
     fragColor = clamp(premul * op, 0.0, 1.0);
 }

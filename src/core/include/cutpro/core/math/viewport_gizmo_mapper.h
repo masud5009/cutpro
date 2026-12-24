@@ -82,6 +82,18 @@ public:
                                                             Vec2 anchorViewportPx,
                                                             Vec2 dragStartViewportPt,
                                                             Vec2 dragCurrentViewportPt) noexcept;
+
+    // Maps normalized `Transform2D::position` `(posX, posY)` <-> viewport anchor pixel `(vx, vy)`
+    // (exact sub-pixel match to `compositor.vert` and `computeGizmoGeometry` for Motion Paths).
+    [[nodiscard]] static Vec2 positionOffsetToAnchorViewport(Vec2 positionNorm,
+                                                             Vec2 anchorNorm,
+                                                             Vec2 baseNormSize,
+                                                             const RectF& canvasRect) noexcept;
+
+    [[nodiscard]] static Vec2 anchorViewportToPositionOffset(Vec2 viewportPt,
+                                                             Vec2 anchorNorm,
+                                                             Vec2 baseNormSize,
+                                                             const RectF& canvasRect) noexcept;
 };
 
 } // namespace cutpro::core

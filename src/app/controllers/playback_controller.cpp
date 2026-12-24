@@ -1,6 +1,7 @@
 #include "controllers/playback_controller.h"
 
 #include <cutpro/core/model/clip.h>
+#include <cutpro/core/timeline/multicam_ops.h>
 #include <cutpro/render/graph/render_graph_compiler.h>
 
 #include <QMetaObject>
@@ -57,6 +58,12 @@ PlaybackController::PlaybackController(ProjectController& projectController,
         requestFrameRefresh();
     });
 
+    connect(&projectController_, &ProjectController::activeSequenceChanged, this, [this]() {
+        pause();
+        clearTrimMonitorState();
+        seekTime(core::RationalTime::fromSamples(0, 48000));
+    });
+
     connect(&projectController_, &ProjectController::projectReset, this, [this]() {
         pause();
         clearTrimMonitorState();
@@ -109,6 +116,26 @@ void PlaybackController::shutdown() {
 
 double PlaybackController::playheadSeconds() const noexcept {
     return std::max(0.0, clock_.currentTime().toSecondsDouble());
+}
+
+audio::BusMeterSnapshot PlaybackController::readMasterMeter() const noexcept {
+    if (audioPrefetchWorker_) {
+        return audioPrefetchWorker_->readMasterMeter();
+    }
+    return {};
+}
+
+audio::BusMeterSnapshot PlaybackController::readTrackMeter(std::string_view trackId) const noexcept {
+    if (audioPrefetchWorker_) {
+        return audioPrefetchWorker_->readTrackMeter(trackId);
+    }
+    return {};
+}
+
+void PlaybackController::resetAudioClipIndicators() noexcept {
+    if (audioPrefetchWorker_) {
+        audioPrefetchWorker_->resetClipAndHoldIndicators();
+    }
 }
 
 QString PlaybackController::timecodeText() const {
@@ -224,6 +251,17 @@ void PlaybackController::clearTrimMonitorState() {
         Q_EMIT trimMonitorChanged();
         requestFrameRefresh();
     }
+}
+
+void PlaybackController::setMulticamMonitor(std::optional<MulticamMonitor> monitor) {
+    if (monitor.has_value() && !monitor->grid) {
+        monitor.reset();
+    }
+    {
+        std::lock_guard<std::mutex> lock(multicamMonitorMutex_);
+        multicamMonitor_ = std::move(monitor);
+    }
+    requestFrameRefresh();
 }
 
 std::optional<core::TrimMonitorState> PlaybackController::currentTrimMonitorState() const {
@@ -518,7 +556,9 @@ void PlaybackController::onPlaybackTick() {
     }
 
     Q_EMIT playheadChanged();
-    requestFrameRefresh();
+    if (!multicamFrameInWork_.load(std::memory_order_acquire)) {
+        requestFrameRefresh();
+    }
 }
 
 void PlaybackController::updateSequenceMetadataFromSnapshot() {
@@ -560,6 +600,11 @@ void PlaybackController::videoDecodeWorkerLoop(std::stop_token stopToken) {
         {
             std::lock_guard<std::mutex> lock(trimMonitorMutex_);
             activeTrim = trimMonitorState_;
+        }
+        std::optional<MulticamMonitor> cameras;
+        {
+            std::lock_guard<std::mutex> lock(multicamMonitorMutex_);
+            cameras = multicamMonitor_;
         }
         bool cancelledMidFrame = false;
 
@@ -637,7 +682,7 @@ void PlaybackController::videoDecodeWorkerLoop(std::stop_token stopToken) {
                         activeTrim->leftPane.timelineTime,
                         dualPaneScale,
                         decodePreviewFrame,
-                        core::ColorRGBA{0.03f, 0.033f, 0.042f, 1.0f},
+                        core::ColorRGBA{0.0f, 0.0f, 0.0f, 1.0f},
                         lookupPreviewMatte));
             }
             if (!cancelledMidFrame && activeTrim->rightPane.hasFrame) {
@@ -647,7 +692,7 @@ void PlaybackController::videoDecodeWorkerLoop(std::stop_token stopToken) {
                         activeTrim->rightPane.timelineTime,
                         dualPaneScale,
                         decodePreviewFrame,
-                        core::ColorRGBA{0.03f, 0.033f, 0.042f, 1.0f},
+                        core::ColorRGBA{0.0f, 0.0f, 0.0f, 1.0f},
                         lookupPreviewMatte));
             }
 
@@ -659,6 +704,41 @@ void PlaybackController::videoDecodeWorkerLoop(std::stop_token stopToken) {
                 std::lock_guard<std::mutex> lock(latestFrameMutex_);
                 latestDualFrameDesc_ = std::move(dual);
             }
+        } else if (cameras.has_value()) {
+            multicamFrameInWork_.store(true, std::memory_order_release);
+            const auto idle = [this](void*) { multicamFrameInWork_.store(false, std::memory_order_release); };
+            const std::unique_ptr<void, decltype(idle)> whileWorking(this, idle);
+
+            const render::PreviewScale paneScale =
+                (snapshot->height() > 720) ? render::PreviewScale::Half : scale;
+            const auto [paneW, paneH] =
+                render::computePreviewTargetSize(snapshot->width(), snapshot->height(), paneScale);
+            const auto compile = [&](const core::SequenceSnapshot& shown, const core::RationalTime& time) {
+                return std::make_shared<render::RenderFrameDescriptor>(
+                    render::RenderGraphCompiler::compileWithHints(shown,
+                                                                  time,
+                                                                  paneScale,
+                                                                  decodePreviewFrame,
+                                                                  core::ColorRGBA{0.0f, 0.0f, 0.0f, 1.0f},
+                                                                  lookupPreviewMatte));
+            };
+
+            auto dual = std::make_shared<render::DualRenderFrameDescriptor>();
+            dual->targetWidth = std::max<std::uint32_t>(4U, paneW * 2U + 4U);
+            dual->targetHeight = std::max<std::uint32_t>(2U, paneH);
+            dual->clearColor = core::ColorRGBA{0.024f, 0.028f, 0.038f, 1.0f};
+            const auto program = compile(*snapshot, req.targetTime);
+            dual->rightFrame = program;
+            if (const auto at = core::multicamTimeAt(*snapshot, cameras->group, req.targetTime);
+                at.has_value() && !cancelledMidFrame) {
+                dual->leftFrame = compile(*cameras->grid, *at);
+            }
+            if (cancelledMidFrame || stopToken.stop_requested()) {
+                continue;
+            }
+            std::lock_guard<std::mutex> lock(latestFrameMutex_);
+            latestFrameDesc_ = program;
+            latestDualFrameDesc_ = std::move(dual);
         } else {
             const auto desc = std::make_shared<render::RenderFrameDescriptor>(
                 render::RenderGraphCompiler::compileWithHints(
@@ -666,7 +746,7 @@ void PlaybackController::videoDecodeWorkerLoop(std::stop_token stopToken) {
                     req.targetTime,
                     scale,
                     decodePreviewFrame,
-                    core::ColorRGBA{0.03f, 0.033f, 0.042f, 1.0f},
+                    core::ColorRGBA{0.0f, 0.0f, 0.0f, 1.0f}, // Opaque black: the canvas background of the sequence
                     lookupPreviewMatte));
 
             if (cancelledMidFrame || stopToken.stop_requested()) {

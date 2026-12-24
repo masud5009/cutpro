@@ -350,9 +350,12 @@ RationalTime TransitionHandleValidator::mapTimelineToHandleSafeSourceTime(
     const Clip& clip,
     const RationalTime& timelineTime,
     std::optional<RationalTime> knownMediaDuration) {
+    const RationalTime exactLocal = timelineTime - clip.timelineStart;
     const Rational outRate =
-        clip.sourceIn.isValid() ? clip.sourceIn.rate() : timelineTime.rate();
-    const RationalTime localOffset = (timelineTime - clip.timelineStart).rescaledTo(outRate);
+        exactLocal.isValid()
+            ? exactLocal.rate()
+            : (clip.sourceIn.isValid() ? clip.sourceIn.rate() : timelineTime.rate());
+    const RationalTime localOffset = exactLocal.rescaledTo(outRate);
 
     RationalTime rawSource{0, outRate};
     if (clip.timeRemap.isFreezeFrame()) {

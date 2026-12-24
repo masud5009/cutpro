@@ -1,5 +1,6 @@
 #include <cutpro/core/timeline/timeline_ops.h>
 
+#include <cutpro/core/timeline/caption_ops.h>
 #include <cutpro/core/timeline/link_group.h>
 
 #include <algorithm>
@@ -176,6 +177,9 @@ void applyTransformLeftCut(Transform2D& tr, const RationalTime& cutTime) {
     trimAnimatableLeftPart(tr.scaleX, cutTime);
     trimAnimatableLeftPart(tr.scaleY, cutTime);
     trimAnimatableLeftPart(tr.rotationDegrees, cutTime);
+    trimAnimatableLeftPart(tr.rotateXDegrees, cutTime);
+    trimAnimatableLeftPart(tr.rotateYDegrees, cutTime);
+    trimAnimatableLeftPart(tr.zDepthOffset, cutTime);
     trimAnimatableLeftPart(tr.anchor, cutTime);
     trimAnimatableLeftPart(tr.crop.left, cutTime);
     trimAnimatableLeftPart(tr.crop.top, cutTime);
@@ -191,6 +195,9 @@ void applyTransformHeadShift(Transform2D& tr, const RationalTime& headDelta) {
     shiftAnimatableHeadByDelta(tr.scaleX, headDelta);
     shiftAnimatableHeadByDelta(tr.scaleY, headDelta);
     shiftAnimatableHeadByDelta(tr.rotationDegrees, headDelta);
+    shiftAnimatableHeadByDelta(tr.rotateXDegrees, headDelta);
+    shiftAnimatableHeadByDelta(tr.rotateYDegrees, headDelta);
+    shiftAnimatableHeadByDelta(tr.zDepthOffset, headDelta);
     shiftAnimatableHeadByDelta(tr.anchor, headDelta);
     shiftAnimatableHeadByDelta(tr.crop.left, headDelta);
     shiftAnimatableHeadByDelta(tr.crop.top, headDelta);
@@ -411,6 +418,7 @@ void applyAllClipPropsHeadShift(Clip& clip, const RationalTime& headDelta) {
     if (right.audioSettings.fadeOutDuration > right.duration) {
         right.audioSettings.fadeOutDuration = right.duration;
     }
+    divideCaptionAtCut(left, right);
 
     return {std::move(left), std::move(right)};
 }
@@ -1375,22 +1383,15 @@ Result<void> deleteClip(Project& project,
     const bool useRipple = shouldUseRipple(primaryTrack, options.ripplePolicy);
 
     std::unordered_set<ClipId> deletingIds;
-    std::unordered_map<std::size_t, std::pair<RationalTime, RationalTime>> deletedSpanByTrack;
+    std::unordered_map<std::size_t, std::vector<TimeRange>> deletedRangesByTrack;
     for (const ClipLocation& loc : targets) {
         deletingIds.insert(loc.clipId);
         const Clip& c = seq->tracks[loc.trackIndex].clips[loc.clipIndex];
-        const auto it = deletedSpanByTrack.find(loc.trackIndex);
-        if (it == deletedSpanByTrack.end()) {
-            deletedSpanByTrack.emplace(
-                loc.trackIndex, std::make_pair(c.timelineStart, c.timelineRange().end()));
-        } else {
-            it->second.first = std::min(it->second.first, c.timelineStart);
-            it->second.second = std::max(it->second.second, c.timelineRange().end());
-        }
+        deletedRangesByTrack[loc.trackIndex].push_back(c.timelineRange());
     }
 
     // Remove deleted clips from their tracks
-    for (const auto& [tIdx, _] : deletedSpanByTrack) {
+    for (const auto& [tIdx, _] : deletedRangesByTrack) {
         auto& clips = seq->tracks[tIdx].clips;
         clips.erase(
             std::remove_if(clips.begin(),
@@ -1400,25 +1401,51 @@ Result<void> deleteClip(Project& project,
     }
 
     if (!useRipple) {
-        for (const auto& [tIdx, _] : deletedSpanByTrack) {
+        for (const auto& [tIdx, _] : deletedRangesByTrack) {
             sanitizeTrackTransitions(seq->tracks[tIdx]);
         }
         return Result<void>::ok();
     }
 
-    // Ripple delete: shift downstream clips left on directly edited tracks + sync-locked unlocked tracks
+    // Ripple delete: shift each remaining clip left by the exact sum of deleted clip durations
+    // on its track that ended at or before that clip's start (supports multi-clip same-track groups
+    // even when non-adjacent), and propagate primary ripple shift to sync-locked unlocked tracks.
     std::unordered_set<ClipId> reservedIds;
-    for (const auto& [tIdx, span] : deletedSpanByTrack) {
-        const RationalTime gapDur = span.second - span.first;
-        shiftDownstreamClipsOnTrack(
-            seq->tracks[tIdx], span.second, -gapDur, *seq, reservedIds, /*splitStraddlingAtPivot=*/false);
+    for (auto& [tIdx, ranges] : deletedRangesByTrack) {
+        Track& tr = seq->tracks[tIdx];
+        if (ranges.size() == 1) {
+            shiftDownstreamClipsOnTrack(tr,
+                                        ranges[0].end(),
+                                        -ranges[0].duration(),
+                                        *seq,
+                                        reservedIds,
+                                        /*splitStraddlingAtPivot=*/false);
+        } else {
+            for (Clip& rem : tr.clips) {
+                RationalTime cumDeleted{0, seq->frameRate};
+                for (const TimeRange& dr : ranges) {
+                    if (dr.end() <= rem.timelineStart) {
+                        cumDeleted = (cumDeleted + dr.duration()).rescaledTo(seq->frameRate);
+                    }
+                }
+                if (!cumDeleted.isZero()) {
+                    const RationalTime nextStart =
+                        (rem.timelineStart - cumDeleted).rescaledTo(rem.timelineStart.rate());
+                    rem.timelineStart = nextStart.isNegative()
+                                            ? RationalTime{0, rem.timelineStart.rate()}
+                                            : nextStart;
+                }
+            }
+            sortTrackClips(tr);
+            sanitizeTrackTransitions(tr);
+        }
     }
 
     if (options.propagateSyncLock) {
         const RationalTime primaryEnd = primaryCopy.timelineRange().end();
         const RationalTime primaryShift = -primaryCopy.duration;
         for (std::size_t tIdx = 0; tIdx < seq->tracks.size(); ++tIdx) {
-            if (deletedSpanByTrack.contains(tIdx)) {
+            if (deletedRangesByTrack.contains(tIdx)) {
                 continue;
             }
             Track& other = seq->tracks[tIdx];

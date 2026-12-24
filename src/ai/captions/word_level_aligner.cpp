@@ -1,5 +1,7 @@
 #include <cutpro/ai/captions/word_level_aligner.h>
 
+#include <cutpro/core/model/caption_text.h>
+
 #include <algorithm>
 #include <cmath>
 #include <string>
@@ -150,6 +152,30 @@ struct MergedWord {
     float confidence = 1.0f;
 };
 
+// Leaves out what is not spoken: "[Music]", "(upbeat music)" and note signs.
+void dropSoundDescriptions(std::vector<MergedWord>& words) {
+    std::vector<MergedWord> kept;
+    kept.reserve(words.size());
+    for (std::size_t i = 0; i < words.size(); ++i) {
+        const char open = words[i].text.front();
+        if (open == '[' || open == '(') {
+            const char close = open == '[' ? ']' : ')';
+            std::size_t end = i;
+            while (end < words.size() && end < i + 6 && words[end].text.find(close) == std::string::npos) {
+                ++end;
+            }
+            if (end < words.size() && end < i + 6) {
+                i = end;
+                continue;
+            }
+        }
+        if (!core::normalizedWord(words[i].text).empty()) {
+            kept.push_back(std::move(words[i]));
+        }
+    }
+    words = std::move(kept);
+}
+
 } // namespace
 
 std::vector<RawWhisperToken> WordLevelAligner::reassembleValidUtf8Tokens(
@@ -234,9 +260,11 @@ std::vector<core::TimedCaptionCue> WordLevelAligner::alignToCues(
         const std::int64_t sMs = std::max<std::int64_t>(0, tok.startMs);
         const std::int64_t eMs = std::max<std::int64_t>(sMs + 20, tok.endMs);
 
-        // Attach subword continuations (no leading space & not segment start) or standalone punctuation
+        // Attach subword continuations (no leading space & not segment start) or standalone punctuation,
+        // but not an opening bracket, which belongs to the word after it
+        const bool opensBracket = leadingSpace && (trimmed.back() == '(' || trimmed.back() == '[');
         if (!words.empty() &&
-            ((!leadingSpace && !tok.startsSegment) || isPunctuationOnly(trimmed))) {
+            ((!leadingSpace && !tok.startsSegment) || (isPunctuationOnly(trimmed) && !opensBracket))) {
             MergedWord& prev = words.back();
             prev.text.append(trimmed);
             prev.endMs = std::max(prev.endMs, eMs);
@@ -250,6 +278,8 @@ std::vector<core::TimedCaptionCue> WordLevelAligner::alignToCues(
             });
         }
     }
+
+    dropSoundDescriptions(words);
 
     // Ensure non-overlapping monotonic word bounds
     for (std::size_t i = 0; i < words.size(); ++i) {

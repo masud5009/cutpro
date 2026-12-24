@@ -2,12 +2,14 @@
 
 #include <cutpro/core/math/color_space.h>
 #include <cutpro/core/model/ids.h>
+#include <cutpro/core/model/image_edit.h>
 #include <cutpro/core/time/rational_time.h>
 
 #include <cstdint>
 #include <filesystem>
 #include <optional>
 #include <string>
+#include <vector>
 
 namespace cutpro::core {
 
@@ -61,6 +63,17 @@ struct ProxyInfo {
     [[nodiscard]] friend bool operator==(const ProxyInfo&, const ProxyInfo&) noexcept = default;
 };
 
+// Beats found in (or tapped onto) an asset, in media time. Every clip of the asset shows them.
+struct BeatGrid {
+    static constexpr std::int64_t kSampleRate = 48000;
+    static constexpr std::size_t kMaxBeats = 20000;
+
+    double bpm = 0.0; // 0 when only tapped by hand
+    std::vector<std::int64_t> beatSamples; // Sorted, unique, at `kSampleRate`
+
+    [[nodiscard]] friend bool operator==(const BeatGrid&, const BeatGrid&) noexcept = default;
+};
+
 struct MediaAsset {
     AssetId id;
     std::string name;
@@ -70,6 +83,9 @@ struct MediaAsset {
     std::optional<VideoStreamInfo> video;
     std::optional<AudioStreamInfo> audio;
     ProxyInfo proxy;
+    std::optional<BeatGrid> beats;
+    std::string licenseNote; // Where the media came from and the credit it needs
+    std::optional<ImageEdit> imageEdit; // Set on pictures made from another picture of the project
 
     [[nodiscard]] friend bool operator==(const MediaAsset&, const MediaAsset&) noexcept = default;
 };

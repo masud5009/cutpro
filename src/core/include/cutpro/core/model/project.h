@@ -23,6 +23,7 @@ struct Project {
     SequenceMap sequences;
     std::optional<SequenceId> activeSequenceId;
     TemplateManifest templateManifest;
+    std::vector<MulticamGroup> multicams;
 
     // Returns true if nesting `candidateNestedSequenceId` inside `hostSequenceId`
     // would form a direct or indirect cycle in the project's sequence graph.

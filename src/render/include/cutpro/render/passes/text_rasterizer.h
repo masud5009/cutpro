@@ -21,6 +21,9 @@ namespace cutpro::render {
 // - Supports CapCut-style active `TimedWord` accent color + rounded highlight pill at `clipLocalTime`.
 // - Renders rounded background boxes, separable box-blurred drop shadows, HarfBuzz glyph-outline
 //   vector strokes (`QRawFont::pathForGlyph` under fill), and anti-aliased fill into premultiplied `RGBA8`.
+// - Title design: outer outline, gradient fill, beveled 3D extrusion, second-line style, accent bars.
+// - `CaptionStyle::unitAnimation` poses each letter / word / line inside the full, already laid out
+//   text, so words never re-wrap while they appear.
 class TextRasterizer {
 public:
     explicit TextRasterizer(std::size_t maxCacheBytes = 32ULL * 1024ULL * 1024ULL);
@@ -30,7 +33,8 @@ public:
         float visibleCharRatio,
         std::uint32_t targetCanvasWidth,
         std::uint32_t targetCanvasHeight,
-        std::optional<core::RationalTime> clipLocalTime = std::nullopt);
+        std::optional<core::RationalTime> clipLocalTime = std::nullopt,
+        std::optional<core::RationalTime> clipDuration = std::nullopt);
 
     // Renders and caches a studio-styled visual slate card (`"Drop Media Here"` + `slotLabel`)
     // for unfilled template `PlaceholderSlot` clips so headless tests, viewport preview, and

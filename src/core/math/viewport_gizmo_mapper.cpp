@@ -220,4 +220,32 @@ float ViewportGizmoMapper::solveRotationDegreesFromDrag(float initialRotationDeg
     return wrapDegrees180(initialRotationDegrees + deltaDeg);
 }
 
+Vec2 ViewportGizmoMapper::positionOffsetToAnchorViewport(Vec2 positionNorm,
+                                                         Vec2 anchorNorm,
+                                                         Vec2 baseNormSize,
+                                                         const RectF& canvasRect) noexcept {
+    const float targetW = std::max(1.0f, canvasRect.width);
+    const float targetH = std::max(1.0f, canvasRect.height);
+    const float baseW = std::max(4.0f, std::clamp(baseNormSize.x, 0.01f, 4.0f) * targetW);
+    const float baseH = std::max(4.0f, std::clamp(baseNormSize.y, 0.01f, 4.0f) * targetH);
+    return Vec2{
+        canvasRect.x + 0.5f * (targetW - baseW) + anchorNorm.x * baseW + positionNorm.x * targetW,
+        canvasRect.y + 0.5f * (targetH - baseH) + anchorNorm.y * baseH + positionNorm.y * targetH,
+    };
+}
+
+Vec2 ViewportGizmoMapper::anchorViewportToPositionOffset(Vec2 viewportPt,
+                                                         Vec2 anchorNorm,
+                                                         Vec2 baseNormSize,
+                                                         const RectF& canvasRect) noexcept {
+    const float targetW = std::max(1.0f, canvasRect.width);
+    const float targetH = std::max(1.0f, canvasRect.height);
+    const float baseW = std::max(4.0f, std::clamp(baseNormSize.x, 0.01f, 4.0f) * targetW);
+    const float baseH = std::max(4.0f, std::clamp(baseNormSize.y, 0.01f, 4.0f) * targetH);
+    return Vec2{
+        (viewportPt.x - canvasRect.x - 0.5f * (targetW - baseW) - anchorNorm.x * baseW) / targetW,
+        (viewportPt.y - canvasRect.y - 0.5f * (targetH - baseH) - anchorNorm.y * baseH) / targetH,
+    };
+}
+
 } // namespace cutpro::core

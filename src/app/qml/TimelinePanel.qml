@@ -1,84 +1,282 @@
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
+import QtQuick.Shapes
+import CutPro.App
 
+// Professional Multi-Track Timeline (CapCut Desktop Pro / DaVinci Resolve aesthetic)
 Rectangle {
     id: panel
     required property var workspace
+    // For what the main window does by the id of its shortcut
+    signal actionRequested(string actionId)
+
+    function withKeys(text, actionId) {
+        var keys = panel.workspace.shortcuts.labels[actionId]
+        return keys ? text + " (" + keys + ")" : text
+    }
 
     readonly property double pps: panel.workspace.timeline.pixelsPerSecond
-    readonly property int headerWidth: 212
-    readonly property int rulerHeight: 26
-    readonly property int laneHeight: 54
+    readonly property int headerWidth: 136
+    readonly property int rulerHeight: 24
+    readonly property int laneHeight: 50
     readonly property double contentDurationSec: Math.max(30.0, panel.workspace.timeline.totalDurationSeconds + 15.0)
     readonly property double canvasWidthPx: Math.max(timelineScroll.width, contentDurationSec * pps)
 
-    color: "#0E1117"
-    border.color: "#222736"
+    color: Theme.bgPanel
+    border.color: Theme.borderSubtle
     border.width: 1
 
-    component ToolBtn: Button {
-        implicitHeight: 26
-        background: Rectangle {
-            radius: 4
-            color: !parent.enabled ? "#141720" : (parent.down ? "#2B3347" : (parent.hovered ? "#222838" : "#181C27"))
-            border.color: "#2D3548"
+    function fitTimelineToWindow() {
+        var dur = Math.max(4.0, panel.workspace.timeline.totalDurationSeconds + 2.0)
+        var availW = Math.max(240.0, timelineScroll.width - 32.0)
+        panel.workspace.timeline.pixelsPerSecond = Math.max(10.0, Math.min(260.0, availW / dur))
+        timelineScroll.contentX = 0
+    }
+
+    function buildClipStatusSummary(md) {
+        var tags = []
+        if (Boolean(md.isNestedSequence)) tags.push("Nested Sequence (double-click to open)")
+        if (Boolean(md.isAdjustmentLayer)) tags.push("Adjustment Layer")
+        if (Boolean(md.isGrouped)) tags.push("Grouped")
+        if (Boolean(md.isFreezeFrame)) tags.push("Freeze Frame")
+        if (Boolean(md.isSpeedRamp)) tags.push("Speed Ramp")
+        else if (Boolean(md.hasCustomSpeed)) tags.push("Speed " + String(md.speedLabel))
+        if (Boolean(md.isReversed)) tags.push("Reversed")
+        if (Boolean(md.hasOpticalFlow)) tags.push("Optical Flow")
+        if (Boolean(md.hasColorGrade)) tags.push(Boolean(md.hasLut) ? "Color Grade + 3D LUT" : "Color Grade")
+        if (Boolean(md.hasFilter)) tags.push("Filter: " + String(md.filterName))
+        if (Number(md.videoFxCount || 0) > 0) tags.push("Video FX: " + String(md.videoFxSummary))
+        if (Boolean(md.hasClipAnimation)) tags.push("Anim: " + String(md.clipAnimationSummary))
+        if (Boolean(md.has3DPerspective)) tags.push("3D Tilt")
+        if (Boolean(md.hasChromaKey)) tags.push("Chroma Key")
+        if (Boolean(md.hasBgRemoval)) tags.push(Boolean(md.bgMatteStale) ? "AI Cutout (Stale)" : "AI Cutout")
+        if (Boolean(md.isStabilized)) tags.push("Stabilized")
+        if (Boolean(md.hasMotionBlur)) tags.push("Motion Blur")
+        if (Boolean(md.hasMasks)) tags.push("Masked")
+        if (Boolean(md.isFlipped)) tags.push("Mirrored")
+        if (Boolean(md.hasCustomBlendMode)) tags.push("Blend: " + String(md.blendModeBadge))
+        if (Boolean(md.hasSplitOffset)) tags.push("Split Edit: " + String(md.splitEditBadgeText))
+        var hdr = String(md.name) + "  (" + Number(md.durationSec).toFixed(2) + "s)"
+        return tags.length > 0 ? (hdr + "\n" + tags.join(" · ")) : hdr
+    }
+
+    function countActiveFxOnClip(md) {
+        var n = 0
+        if (Boolean(md.hasColorGrade)) ++n
+        if (Boolean(md.hasFilter)) ++n
+        n += Number(md.videoFxCount || 0)
+        if (Boolean(md.hasClipAnimation)) ++n
+        if (Boolean(md.has3DPerspective)) ++n
+        if (Boolean(md.hasChromaKey)) ++n
+        if (Boolean(md.hasBgRemoval)) ++n
+        if (Boolean(md.isStabilized)) ++n
+        if (Boolean(md.hasMotionBlur)) ++n
+        if (Boolean(md.hasMasks)) ++n
+        if (Boolean(md.isFlipped)) ++n
+        if (Boolean(md.hasCustomBlendMode)) ++n
+        return n
+    }
+
+    component StudioPopupMenu: Menu {
+        topPadding: 4
+        bottomPadding: 4
+        leftPadding: 4
+        rightPadding: 4
+        width: 235
+
+        delegate: MenuItem {
+            id: mi
+            implicitWidth: 227
+            implicitHeight: 27
+            contentItem: Text {
+                text: mi.text
+                font.family: Theme.fontUi
+                font.pixelSize: Theme.sizeBody
+                color: !mi.enabled ? Theme.textMuted : (mi.highlighted ? Theme.textPrimary : Theme.textSecondary)
+                leftPadding: 8
+                verticalAlignment: Text.AlignVCenter
+                elide: Text.ElideRight
+            }
+            background: Rectangle {
+                radius: 4
+                color: mi.highlighted && mi.enabled ? Theme.bgHover : "transparent"
+            }
         }
-        contentItem: Text {
-            leftPadding: 8
-            rightPadding: 8
-            text: parent.text
-            color: parent.enabled ? "#E5E7EB" : "#5A6275"
-            font.pixelSize: 11
-            horizontalAlignment: Text.AlignHCenter
-            verticalAlignment: Text.AlignVCenter
+
+        background: Rectangle {
+            radius: Theme.radiusCard
+            color: Theme.bgPopup
+            border.color: Theme.borderStrong
+            border.width: 1
         }
     }
 
-    component TrimModeChip: Button {
-        id: modeChip
-        required property int modeCode
-        required property string tipText
-        readonly property bool isCurrent: panel.workspace.timeline.activeToolMode === modeChip.modeCode
-        implicitHeight: 24
-        onClicked: panel.workspace.timeline.setActiveToolMode(modeChip.modeCode)
-        ToolTip.visible: hovered
-        ToolTip.text: modeChip.tipText
-        background: Rectangle {
-            radius: 4
-            color: modeChip.isCurrent ? "#1D4ED8" : (modeChip.hovered ? "#22293B" : "#151924")
-            border.color: modeChip.isCurrent ? "#60A5FA" : "#2B3347"
+    // "More" Actions Menu (keeps center toolbar calm & uncluttered while preserving 100% of actions!)
+    StudioPopupMenu {
+        id: moreActionsMenu
+
+        StudioMenuItem {
+            text: "Freeze Frame (3s)"
+            enabled: panel.workspace.timeline.canFreezeAtPlayhead
+            onTriggered: panel.workspace.timeline.insertFreezeFrameAtPlayhead(3.0)
         }
-        contentItem: Text {
-            leftPadding: 6
-            rightPadding: 6
-            text: modeChip.text
-            color: modeChip.isCurrent ? "#FFFFFF" : "#D1D5DB"
-            font.pixelSize: 10
-            font.weight: modeChip.isCurrent ? Font.Bold : Font.Medium
-            horizontalAlignment: Text.AlignHCenter
-            verticalAlignment: Text.AlignVCenter
+        StudioMenuItem {
+            text: panel.workspace.inspector.clipReversed ? "Unreverse Clip" : "Reverse Clip"
+            enabled: panel.workspace.inspector.hasSpeedControls
+            onTriggered: panel.workspace.inspector.clipReversed = !panel.workspace.inspector.clipReversed
+        }
+        StudioMenuItem {
+            text: "Add Cross Dissolve"
+            enabled: panel.workspace.timeline.selectedClipId.length > 0 ||
+                     panel.workspace.timeline.selectedTransitionId.length > 0
+            onTriggered: panel.workspace.timeline.applyTransitionToSelection("cross_dissolve", -1.0)
+        }
+        MenuSeparator {
+            contentItem: Rectangle { implicitHeight: 1; color: Theme.divider }
+        }
+        StudioMenuItem {
+            text: "Group Selected Clips"
+            keys: panel.workspace.shortcuts.labels["edit.group"]
+            enabled: panel.workspace.timeline.canGroupSelection
+            onTriggered: panel.workspace.timeline.groupSelectedClips()
+        }
+        StudioMenuItem {
+            text: "Ungroup Clips"
+            keys: panel.workspace.shortcuts.labels["edit.ungroup"]
+            enabled: panel.workspace.timeline.canUngroupSelection
+            onTriggered: panel.workspace.timeline.ungroupSelectedClips()
+        }
+        StudioMenuItem {
+            text: "Nest into Sequence"
+            keys: panel.workspace.shortcuts.labels["edit.nest"]
+            enabled: panel.workspace.timeline.selectedClipCount > 0
+            onTriggered: panel.workspace.timeline.nestSelectedClips("")
+        }
+        StudioMenuItem {
+            text: "Insert Adjustment Layer"
+            keys: panel.workspace.shortcuts.labels["edit.adjustment"]
+            onTriggered: panel.workspace.timeline.insertAdjustmentLayer(-1.0, 5.0)
+        }
+        StudioMenuItem {
+            text: "Multi-Camera Clip..."
+            onTriggered: panel.actionRequested("app.multicam")
+        }
+        MenuSeparator {
+            contentItem: Rectangle { implicitHeight: 1; color: Theme.divider }
+        }
+        StudioMenuItem {
+            text: panel.workspace.vfx.isStabilizing ? "Stop Video Stabilization" : "Stabilize Selected Clip"
+            enabled: panel.workspace.vfx.canStabilizeClip || panel.workspace.vfx.isStabilizing
+            onTriggered: {
+                if (panel.workspace.vfx.isStabilizing) panel.workspace.vfx.cancelStabilization()
+                else panel.workspace.vfx.analyzeAndStabilizeSelectedClip()
+            }
+        }
+        StudioMenuItem {
+            text: panel.workspace.vfx.isDetectingScenes ? "Stop Scene Cut Scan" : "Auto Detect & Split Scenes"
+            enabled: panel.workspace.vfx.canDetectScenes || panel.workspace.vfx.isDetectingScenes
+            onTriggered: {
+                if (panel.workspace.vfx.isDetectingScenes) panel.workspace.vfx.cancelSceneDetection()
+                else panel.workspace.vfx.detectAndSplitScenesOnSelectedClip()
+            }
+        }
+        MenuSeparator {
+            contentItem: Rectangle { implicitHeight: 1; color: Theme.divider }
+        }
+        StudioMenuItem {
+            text: "Ripple Delete"
+            keys: panel.workspace.shortcuts.labels["edit.rippleDelete"]
+            enabled: panel.workspace.timeline.selectedClipId.length > 0
+            onTriggered: panel.workspace.timeline.deleteSelectedClip(true)
         }
     }
 
-    component TrackFlagPill: Button {
-        id: pill
-        property color activeColor: "#2563EB"
-        implicitWidth: 26
-        implicitHeight: 18
-        checkable: true
-        background: Rectangle {
-            radius: 3
-            color: pill.checked ? pill.activeColor : "#191E2A"
-            border.color: pill.checked ? Qt.lighter(pill.activeColor, 1.3) : "#2E364A"
+    // Clip Right-Click Context Menu
+    StudioPopupMenu {
+        id: clipContextMenu
+
+        StudioMenuItem {
+            text: "Split at Playhead"
+            keys: panel.workspace.shortcuts.labels["edit.split"]
+            onTriggered: panel.workspace.timeline.splitAtPlayhead()
         }
-        contentItem: Text {
-            text: pill.text
-            color: pill.checked ? "#FFFFFF" : "#9CA3AF"
-            font.pixelSize: 9
-            font.weight: Font.Bold
-            horizontalAlignment: Text.AlignHCenter
-            verticalAlignment: Text.AlignVCenter
+        StudioMenuItem {
+            text: "Duplicate"
+            keys: panel.workspace.shortcuts.labels["edit.duplicate"]
+            enabled: panel.workspace.timeline.selectedClipCount > 0
+            onTriggered: panel.workspace.timeline.duplicateSelectedClips()
+        }
+        StudioMenuItem {
+            text: "Copy"
+            keys: panel.workspace.shortcuts.labels["edit.copy"]
+            enabled: panel.workspace.timeline.selectedClipCount > 0
+            onTriggered: panel.workspace.timeline.copySelectedClips()
+        }
+        StudioMenuItem {
+            text: "Copy Attributes"
+            keys: panel.workspace.shortcuts.labels["edit.copyAttributes"]
+            enabled: panel.workspace.clipTools.canCopyAttributes
+            onTriggered: panel.actionRequested("edit.copyAttributes")
+        }
+        StudioMenuItem {
+            text: "Paste Attributes..."
+            keys: panel.workspace.shortcuts.labels["edit.pasteAttributes"]
+            enabled: panel.workspace.clipTools.canPasteAttributes
+            onTriggered: panel.actionRequested("edit.pasteAttributes")
+        }
+        StudioMenuItem {
+            text: "Replace Clip..."
+            keys: panel.workspace.shortcuts.labels["edit.replace"]
+            enabled: panel.workspace.clipTools.canReplace
+            onTriggered: panel.actionRequested("edit.replace")
+        }
+        StudioMenuItem {
+            text: "Delete"
+            keys: panel.workspace.shortcuts.labels["edit.delete"]
+            onTriggered: panel.workspace.timeline.deleteSelectedClip(false)
+        }
+        StudioMenuItem {
+            text: "Ripple Delete"
+            keys: panel.workspace.shortcuts.labels["edit.rippleDelete"]
+            onTriggered: panel.workspace.timeline.deleteSelectedClip(true)
+        }
+        MenuSeparator {
+            contentItem: Rectangle { implicitHeight: 1; color: Theme.divider }
+        }
+        StudioMenuItem {
+            text: "Detach Audio"
+            enabled: panel.workspace.audioStudio.canDetach
+            onTriggered: panel.workspace.audioStudio.detachSelectedAudio()
+        }
+        StudioMenuItem {
+            text: "Merge Audio Clips"
+            enabled: panel.workspace.audioStudio.mergeableCount > 1 && !panel.workspace.audioStudio.busy
+            onTriggered: panel.workspace.audioStudio.mergeSelectedAudio()
+        }
+        MenuSeparator {
+            contentItem: Rectangle { implicitHeight: 1; color: Theme.divider }
+        }
+        StudioMenuItem {
+            text: "Stabilize Video Clip"
+            enabled: panel.workspace.vfx.canStabilizeClip
+            onTriggered: panel.workspace.vfx.analyzeAndStabilizeSelectedClip()
+        }
+        StudioMenuItem {
+            text: "Detect & Split Scene Cuts"
+            enabled: panel.workspace.vfx.canDetectScenes
+            onTriggered: panel.workspace.vfx.detectAndSplitScenesOnSelectedClip()
+        }
+        StudioMenuItem {
+            text: "Multi-Camera Clip..."
+            enabled: panel.workspace.timeline.selectedClipCount > 1
+            onTriggered: panel.actionRequested("app.multicam")
+        }
+        StudioMenuItem {
+            text: "Nest into Sequence"
+            keys: panel.workspace.shortcuts.labels["edit.nest"]
+            enabled: panel.workspace.timeline.selectedClipCount > 0
+            onTriggered: panel.workspace.timeline.nestSelectedClips("")
         }
     }
 
@@ -86,13 +284,187 @@ Rectangle {
         anchors.fill: parent
         spacing: 0
 
-        // Timeline Action Toolbar
+        // =========================================================
+        // 1. SLIM 32px SEQUENCE TABS STRIP
+        // =========================================================
+        Rectangle {
+            id: seqTabsBar
+            Layout.fillWidth: true
+            Layout.preferredHeight: 32
+            color: Theme.bgRecessed
+            property string renamingSeqId: ""
+
+            RowLayout {
+                anchors.fill: parent
+                anchors.leftMargin: 10
+                anchors.rightMargin: 10
+                spacing: 4
+
+                Repeater {
+                    model: panel.workspace.project.sequenceTabs
+
+                    delegate: Rectangle {
+                        id: seqTabChip
+                        required property var modelData
+                        readonly property bool isCurrent: Boolean(modelData.isActive)
+                        readonly property bool isRenaming: seqTabsBar.renamingSeqId === String(modelData.sequenceId)
+
+                        implicitHeight: 24
+                        implicitWidth: Math.min(210, tabRow.implicitWidth + 16)
+                        radius: Theme.radiusControl
+                        color: isCurrent
+                               ? Theme.bgElevated
+                               : (seqTabMouse.containsMouse ? "#151923" : "transparent")
+                        border.width: isCurrent ? 1 : 0
+                        border.color: Theme.borderStrong
+
+                        MouseArea {
+                            id: seqTabMouse
+                            anchors.fill: parent
+                            hoverEnabled: true
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: function(mouse) {
+                                void(mouse)
+                                panel.workspace.project.switchActiveSequence(String(seqTabChip.modelData.sequenceId))
+                            }
+                            onDoubleClicked: function(mouse) {
+                                void(mouse)
+                                seqTabsBar.renamingSeqId = String(seqTabChip.modelData.sequenceId)
+                            }
+                        }
+
+                        RowLayout {
+                            id: tabRow
+                            anchors.fill: parent
+                            anchors.leftMargin: 8
+                            anchors.rightMargin: 6
+                            spacing: 5
+
+                            StudioIcon {
+                                visible: Boolean(seqTabChip.modelData.isReferenced)
+                                name: "nest"
+                                size: 11
+                                iconColor: Theme.teal
+                            }
+
+                            Text {
+                                visible: !seqTabChip.isRenaming
+                                text: String(seqTabChip.modelData.name)
+                                color: seqTabChip.isCurrent ? Theme.textPrimary : Theme.textSecondary
+                                font.family: Theme.fontUi
+                                font.pixelSize: Theme.sizeSection
+                                font.weight: seqTabChip.isCurrent ? Font.DemiBold : Font.Medium
+                                elide: Text.ElideRight
+                                Layout.maximumWidth: 132
+                            }
+
+                            StudioTextField {
+                                id: renameInput
+                                visible: seqTabChip.isRenaming
+                                text: String(seqTabChip.modelData.name)
+                                implicitWidth: 116
+                                implicitHeight: 20
+                                font.pixelSize: Theme.sizeSection
+                                onVisibleChanged: {
+                                    if (visible) {
+                                        text = String(seqTabChip.modelData.name)
+                                        forceActiveFocus()
+                                        selectAll()
+                                    }
+                                }
+                                onAccepted: {
+                                    panel.workspace.project.renameSequence(
+                                        String(seqTabChip.modelData.sequenceId), text)
+                                    seqTabsBar.renamingSeqId = ""
+                                }
+                                onEditingFinished: {
+                                    if (seqTabsBar.renamingSeqId === String(seqTabChip.modelData.sequenceId)) {
+                                        if (text.trim().length > 0 && text !== String(seqTabChip.modelData.name)) {
+                                            panel.workspace.project.renameSequence(
+                                                String(seqTabChip.modelData.sequenceId), text)
+                                        }
+                                        seqTabsBar.renamingSeqId = ""
+                                    }
+                                }
+                            }
+
+                            StudioIconButton {
+                                visible: Boolean(seqTabChip.modelData.canClose) && !seqTabChip.isRenaming
+                                iconName: "close"
+                                buttonSize: 16
+                                iconSize: 10
+                                tooltipText: "Close Sequence Tab"
+                                onClicked: panel.workspace.project.closeSequenceTab(
+                                    String(seqTabChip.modelData.sequenceId))
+                            }
+                        }
+                    }
+                }
+
+                StudioIconButton {
+                    iconName: "plus"
+                    buttonSize: 24
+                    iconSize: 13
+                    tooltipText: "Create New Empty Sequence"
+                    onClicked: panel.workspace.project.createNewSequence("")
+                }
+
+                StudioComboBox {
+                    visible: panel.workspace.project.allSequences.length >
+                             panel.workspace.project.sequenceTabs.length
+                    implicitHeight: 24
+                    implicitWidth: 124
+                    font.pixelSize: Theme.sizeSection
+                    displayText: "Open Sequence..."
+                    model: panel.workspace.project.allSequences
+                    textRole: "name"
+                    valueRole: "sequenceId"
+                    onActivated: function(idx) {
+                        void(idx)
+                        if (currentValue && String(currentValue).length > 0) {
+                            panel.workspace.project.openSequenceTab(String(currentValue), true)
+                        }
+                    }
+                }
+
+                Item { Layout.fillWidth: true }
+
+                Text {
+                    visible: panel.workspace.project.statusMessage.length > 0 && panel.width > 680
+                    text: panel.workspace.project.statusMessage
+                    color: Theme.textMuted
+                    font.family: Theme.fontUi
+                    font.pixelSize: Theme.sizeMicro
+                    elide: Text.ElideRight
+                    Layout.maximumWidth: 260
+                }
+
+                StudioIconButton {
+                    visible: panel.workspace.project.allSequences.length > 1
+                    iconName: "trash"
+                    buttonSize: 22
+                    iconSize: 12
+                    tooltipText: "Delete Active Sequence (blocked if nested elsewhere)"
+                    onClicked: panel.workspace.project.deleteSequence(
+                        panel.workspace.project.activeSequenceId)
+                }
+            }
+
+            Rectangle {
+                anchors.bottom: parent.bottom
+                width: parent.width
+                height: 1
+                color: Theme.borderSubtle
+            }
+        }
+
+        // =========================================================
+        // 2. SLIM 34px DECLUTTERED TIMELINE ACTION BAR (3 Clean Groups)
+        // =========================================================
         Rectangle {
             Layout.fillWidth: true
-            Layout.preferredHeight: 36
-            color: "#131720"
-            border.color: "#222736"
-            border.width: 1
+            Layout.preferredHeight: 34
+            color: Theme.bgPanelHeader
 
             RowLayout {
                 anchors.fill: parent
@@ -100,388 +472,470 @@ Rectangle {
                 anchors.rightMargin: 10
                 spacing: 6
 
-                Button {
-                    text: "+ Text"
-                    implicitHeight: 26
-                    onClicked: panel.workspace.timeline.addTextClip("Title Text", -1.0, 3.0)
-                    background: Rectangle {
-                        radius: 4
-                        color: parent.hovered ? "#6B21A8" : "#581C87"
-                        border.color: "#A855F7"
-                    }
-                    contentItem: Text {
-                        leftPadding: 8
-                        rightPadding: 8
-                        text: parent.text
-                        color: "#F3E8FF"
-                        font.pixelSize: 11
-                        font.weight: Font.DemiBold
-                        horizontalAlignment: Text.AlignHCenter
-                        verticalAlignment: Text.AlignVCenter
-                    }
+                // GROUP 1 (LEFT): Precision Edit Tools (`V B N Y U`) + Split, Delete, Duplicate
+                StudioSegmentedControl {
+                    controlHeight: 26
+                    currentValue: panel.workspace.timeline.activeToolMode
+                    items: [
+                        { value: 0, icon: "cursor-select", label: "", tip: panel.withKeys("Select & Move Tool", "tool.select") + " — Hold Alt for J/L-cut split trim" },
+                        { value: 1, icon: "trim-ripple",   label: "", tip: panel.withKeys("Ripple Trim Tool", "tool.ripple") },
+                        { value: 2, icon: "trim-roll",     label: "", tip: panel.withKeys("Rolling Edit Tool", "tool.roll") },
+                        { value: 3, icon: "trim-slip",     label: "", tip: panel.withKeys("Slip Source Window Tool", "tool.slip") },
+                        { value: 4, icon: "trim-slide",    label: "", tip: panel.withKeys("Slide Clip Tool", "tool.slide") }
+                    ]
+                    onSelected: function(mode) { panel.workspace.timeline.setActiveToolMode(mode) }
                 }
 
-                Button {
-                    text: "+ Sticker"
-                    implicitHeight: 26
-                    onClicked: panel.workspace.timeline.addStickerClip("builtin:pulse_ring", -1.0, 3.0)
-                    background: Rectangle {
-                        radius: 4
-                        color: parent.hovered ? "#7C2D12" : "#5C210E"
-                        border.color: "#F97316"
-                    }
-                    contentItem: Text {
-                        leftPadding: 8
-                        rightPadding: 8
-                        text: parent.text
-                        color: "#FFEDD5"
-                        font.pixelSize: 11
-                        font.weight: Font.DemiBold
-                        horizontalAlignment: Text.AlignHCenter
-                        verticalAlignment: Text.AlignVCenter
-                    }
-                }
-
-                Button {
-                    text: "+ Dissolve"
-                    implicitHeight: 26
-                    enabled: panel.workspace.timeline.selectedClipId.length > 0 ||
-                             panel.workspace.timeline.selectedTransitionId.length > 0
-                    onClicked: panel.workspace.timeline.applyTransitionToSelection("cross_dissolve", -1.0)
-                    background: Rectangle {
-                        radius: 4
-                        color: !parent.enabled ? "#161923" : (parent.hovered ? "#BE185D" : "#831843")
-                        border.color: parent.enabled ? "#EC4899" : "#2D3548"
-                    }
-                    contentItem: Text {
-                        leftPadding: 8
-                        rightPadding: 8
-                        text: parent.text
-                        color: parent.enabled ? "#FCE7F3" : "#5A6275"
-                        font.pixelSize: 11
-                        font.weight: Font.DemiBold
-                        horizontalAlignment: Text.AlignHCenter
-                        verticalAlignment: Text.AlignVCenter
-                    }
-                }
-
-                Rectangle {
-                    width: 1
-                    Layout.preferredHeight: 18
-                    color: "#293042"
-                }
-
-                ToolBtn {
-                    text: "Split (S)"
+                StudioIconButton {
+                    iconName: "scissors"
+                    buttonSize: 26
+                    iconSize: 14
+                    tooltipText: panel.withKeys("Split at Playhead", "edit.split")
                     onClicked: panel.workspace.timeline.splitAtPlayhead()
                 }
 
-                Button {
-                    text: "❄ Freeze"
-                    implicitHeight: 26
-                    enabled: panel.workspace.timeline.canFreezeAtPlayhead
-                    onClicked: panel.workspace.timeline.insertFreezeFrameAtPlayhead(3.0)
-                    background: Rectangle {
-                        radius: 4
-                        color: !parent.enabled ? "#141720" : (parent.hovered ? "#0369A1" : "#075985")
-                        border.color: parent.enabled ? "#38BDF8" : "#2D3548"
-                    }
-                    contentItem: Text {
-                        leftPadding: 8
-                        rightPadding: 8
-                        text: parent.text
-                        color: parent.enabled ? "#E0F2FE" : "#5A6275"
-                        font.pixelSize: 11
-                        font.weight: Font.DemiBold
-                        horizontalAlignment: Text.AlignHCenter
-                        verticalAlignment: Text.AlignVCenter
-                    }
-                }
-
-                ToolBtn {
-                    text: "Delete"
+                StudioIconButton {
+                    iconName: "trash"
+                    buttonSize: 26
+                    iconSize: 14
                     enabled: panel.workspace.timeline.selectedClipId.length > 0 ||
                              panel.workspace.timeline.selectedTransitionId.length > 0
+                    tooltipText: panel.withKeys("Delete Selected", "edit.delete") + "\n" + panel.withKeys("Delete and Close the Gap", "edit.rippleDelete")
                     onClicked: panel.workspace.timeline.deleteSelectedClip(false)
                 }
 
-                ToolBtn {
-                    text: "Ripple Del"
-                    enabled: panel.workspace.timeline.selectedClipId.length > 0
-                    onClicked: panel.workspace.timeline.deleteSelectedClip(true)
+                StudioIconButton {
+                    iconName: "copy"
+                    buttonSize: 26
+                    iconSize: 14
+                    enabled: panel.workspace.timeline.selectedClipCount > 0
+                    tooltipText: panel.withKeys("Duplicate Clip", "edit.duplicate")
+                    onClicked: panel.workspace.timeline.duplicateSelectedClips()
                 }
 
-                Rectangle {
-                    width: 1
-                    Layout.preferredHeight: 18
-                    color: "#293042"
+                Rectangle { width: 1; Layout.preferredHeight: 16; color: Theme.divider }
+
+                // GROUP 2 (CENTER): Clean Studio Action Icons + "More" Menu
+                StudioIconButton {
+                    iconName: "marker"
+                    buttonSize: 26
+                    iconSize: 14
+                    tooltipText: panel.withKeys("Add Marker at Playhead", "marker.add")
+                    onClicked: panel.actionRequested("marker.add")
                 }
 
-                Button {
-                    id: snapBtn
-                    checkable: true
-                    checked: panel.workspace.timeline.snappingEnabled
-                    text: checked ? "Snap: ON" : "Snap: OFF"
-                    implicitHeight: 26
-                    onToggled: panel.workspace.timeline.snappingEnabled = checked
-                    background: Rectangle {
-                        radius: 4
-                        color: snapBtn.checked ? "#162C4E" : "#181C27"
-                        border.color: snapBtn.checked ? "#3B82F6" : "#2D3548"
-                    }
-                    contentItem: Text {
-                        leftPadding: 8
-                        rightPadding: 8
-                        text: snapBtn.text
-                        color: snapBtn.checked ? "#93C5FD" : "#9CA3AF"
-                        font.pixelSize: 11
-                        horizontalAlignment: Text.AlignHCenter
-                        verticalAlignment: Text.AlignVCenter
-                    }
+                StudioIconButton {
+                    visible: panel.workspace.multicam.hasMulticam
+                    iconName: "multicam"
+                    buttonSize: 26
+                    iconSize: 14
+                    activeState: panel.workspace.multicam.viewOpen
+                    tooltipText: panel.withKeys("Camera View", "view.cameras")
+                    onClicked: panel.actionRequested("view.cameras")
                 }
 
-                // Linked A/V Selection Toggle (`Alt` temporarily overrides for J/L-Cuts)
-                Button {
-                    id: linkToggleBtn
-                    checkable: true
-                    checked: panel.workspace.timeline.linkedSelectionEnabled
-                    text: checked ? "🔗 Link" : "⛓ Unlink"
-                    implicitHeight: 26
-                    onToggled: panel.workspace.timeline.linkedSelectionEnabled = checked
-                    ToolTip.visible: hovered
-                    ToolTip.text: "Linked A/V Selection (Hold Alt while trimming/rolling for J/L-cut split edits)"
-                    background: Rectangle {
-                        radius: 4
-                        color: linkToggleBtn.checked ? "#064E3B" : "#3B2508"
-                        border.color: linkToggleBtn.checked ? "#10B981" : "#F59E0B"
-                    }
-                    contentItem: Text {
-                        leftPadding: 7
-                        rightPadding: 7
-                        text: linkToggleBtn.text
-                        color: linkToggleBtn.checked ? "#A7F3D0" : "#FEF3C7"
-                        font.pixelSize: 10
-                        font.weight: Font.DemiBold
-                        horizontalAlignment: Text.AlignHCenter
-                        verticalAlignment: Text.AlignVCenter
+                StudioIconButton {
+                    iconName: "snowflake"
+                    buttonSize: 26
+                    iconSize: 14
+                    enabled: panel.workspace.timeline.canFreezeAtPlayhead
+                    tooltipText: "Insert 3s Freeze Frame at Playhead"
+                    onClicked: panel.workspace.timeline.insertFreezeFrameAtPlayhead(3.0)
+                }
+
+                StudioIconButton {
+                    iconName: panel.workspace.timeline.canUngroupSelection ? "ungroup" : "group"
+                    buttonSize: 26
+                    iconSize: 14
+                    enabled: panel.workspace.timeline.canGroupSelection ||
+                             panel.workspace.timeline.canUngroupSelection
+                    tooltipText: panel.workspace.timeline.canGroupSelection
+                                 ? panel.withKeys("Group Selected Clips", "edit.group")
+                                 : panel.withKeys("Ungroup Clips", "edit.ungroup")
+                    onClicked: {
+                        if (panel.workspace.timeline.canGroupSelection) {
+                            panel.workspace.timeline.groupSelectedClips()
+                        } else if (panel.workspace.timeline.canUngroupSelection) {
+                            panel.workspace.timeline.ungroupSelectedClips()
+                        }
                     }
                 }
 
-                Rectangle {
-                    width: 1
-                    Layout.preferredHeight: 18
-                    color: "#293042"
+                StudioIconButton {
+                    iconName: "nest"
+                    buttonSize: 26
+                    iconSize: 14
+                    enabled: panel.workspace.timeline.selectedClipCount > 0
+                    tooltipText: panel.withKeys("Nest Selected Clips into Compound Sequence", "edit.nest")
+                    onClicked: panel.workspace.timeline.nestSelectedClips("")
                 }
 
-                // Premiere Pro-Style Precision Trim Tool Bar (`V` | `B` | `N` | `Y` | `U`)
-                RowLayout {
-                    spacing: 3
+                StudioIconButton {
+                    iconName: "adjustment"
+                    buttonSize: 26
+                    iconSize: 14
+                    tooltipText: panel.withKeys("Insert Adjustment Layer above V1", "edit.adjustment")
+                    onClicked: panel.workspace.timeline.insertAdjustmentLayer(-1.0, 5.0)
+                }
 
-                    TrimModeChip {
-                        modeCode: 0
-                        text: "V Select"
-                        tipText: "Selection & Move Tool (V) — Hold Alt on edges for J/L split trim"
-                    }
-                    TrimModeChip {
-                        modeCode: 1
-                        text: "B Ripple"
-                        tipText: "Ripple Edit Tool (B) — Trims In/Out & shifts sync-locked tracks"
-                    }
-                    TrimModeChip {
-                        modeCode: 2
-                        text: "N Roll"
-                        tipText: "Rolling Edit Tool (N) — Rolls shared cut preserving total duration"
-                    }
-                    TrimModeChip {
-                        modeCode: 3
-                        text: "Y Slip"
-                        tipText: "Slip Tool (Y) — Drag clip body to shift source In/Out window"
-                    }
-                    TrimModeChip {
-                        modeCode: 4
-                        text: "U Slide"
-                        tipText: "Slide Tool (U) — Drag clip body to slide between adjacent neighbors"
+                StudioIconButton {
+                    iconName: "stabilize"
+                    buttonSize: 26
+                    iconSize: 14
+                    activeState: panel.workspace.vfx.isStabilizing
+                    enabled: panel.workspace.vfx.canStabilizeClip || panel.workspace.vfx.isStabilizing
+                    tooltipText: panel.workspace.vfx.isStabilizing
+                                 ? "Cancel Video Stabilization"
+                                 : "Stabilize Selected Video Clip"
+                    onClicked: {
+                        if (panel.workspace.vfx.isStabilizing) panel.workspace.vfx.cancelStabilization()
+                        else panel.workspace.vfx.analyzeAndStabilizeSelectedClip()
                     }
                 }
 
-                Rectangle {
-                    width: 1
-                    Layout.preferredHeight: 18
-                    color: "#293042"
+                StudioIconButton {
+                    iconName: "scene-detect"
+                    buttonSize: 26
+                    iconSize: 14
+                    activeState: panel.workspace.vfx.isDetectingScenes
+                    enabled: panel.workspace.vfx.canDetectScenes || panel.workspace.vfx.isDetectingScenes
+                    tooltipText: panel.workspace.vfx.isDetectingScenes
+                                 ? "Stop Scene Cut Scan"
+                                 : "Auto Detect & Split Scene Cuts"
+                    onClicked: {
+                        if (panel.workspace.vfx.isDetectingScenes) panel.workspace.vfx.cancelSceneDetection()
+                        else panel.workspace.vfx.detectAndSplitScenesOnSelectedClip()
+                    }
                 }
 
-                // Keyframe & Cubic Bezier Curve Editor Toggle (`K`)
-                Button {
-                    id: kfGraphToggleBtn
-                    checkable: true
-                    checked: panel.workspace.keyframeGraph.panelVisible
-                    text: checked ? "◆ Keyframes" : "◇ Keyframes"
-                    implicitHeight: 24
+                StudioIconButton {
+                    iconName: "curve"
+                    buttonSize: 26
+                    iconSize: 14
+                    activeState: panel.workspace.keyframeGraph.panelVisible
+                    tooltipText: panel.withKeys("Toggle Keyframe Cubic Bezier Curve Editor", "view.curves")
                     onClicked: panel.workspace.keyframeGraph.togglePanel()
-                    ToolTip.visible: hovered
-                    ToolTip.text: "Toggle Keyframe & Cubic Bezier Curve Editor (K)"
-                    background: Rectangle {
-                        radius: 4
-                        color: kfGraphToggleBtn.checked
-                               ? "#78350F"
-                               : (kfGraphToggleBtn.hovered ? "#22293B" : "#151924")
-                        border.color: kfGraphToggleBtn.checked ? "#FBBF24" : "#2B3347"
-                    }
-                    contentItem: Text {
-                        leftPadding: 7
-                        rightPadding: 7
-                        text: kfGraphToggleBtn.text
-                        color: kfGraphToggleBtn.checked ? "#FEF3C7" : "#D1D5DB"
-                        font.pixelSize: 10
-                        font.weight: kfGraphToggleBtn.checked ? Font.Bold : Font.Medium
-                        horizontalAlignment: Text.AlignHCenter
-                        verticalAlignment: Text.AlignVCenter
+                }
+
+                StudioButton {
+                    id: moreMenuBtn
+                    ghost: true
+                    controlHeight: 26
+                    fontPixelSize: Theme.sizeSection
+                    iconName: "more-horizontal"
+                    iconSize: 14
+                    text: "More"
+                    activeState: moreActionsMenu.visible
+                    onClicked: {
+                        moreActionsMenu.x = moreMenuBtn.x
+                        moreActionsMenu.y = moreMenuBtn.height + 4
+                        moreActionsMenu.open()
                     }
                 }
 
                 Item { Layout.fillWidth: true }
 
-                Text {
-                    text: panel.workspace.project.statusMessage
-                    color: "#9CA3AF"
-                    font.pixelSize: 11
-                    elide: Text.ElideRight
-                    Layout.maximumWidth: 300
+                // GROUP 3 (RIGHT): Link, Snap & Compact Zoom Controls
+                StudioIconButton {
+                    iconName: panel.workspace.timeline.linkedSelectionEnabled ? "link" : "unlink"
+                    buttonSize: 26
+                    iconSize: 14
+                    activeState: panel.workspace.timeline.linkedSelectionEnabled
+                    activeAccent: Theme.teal
+                    activeBg: Theme.tealSubtle
+                    tooltipText: "Linked A/V Selection (Hold Alt while trimming for J/L-cut split edits)"
+                    onClicked: panel.workspace.timeline.linkedSelectionEnabled =
+                               !panel.workspace.timeline.linkedSelectionEnabled
                 }
 
-                Item { Layout.fillWidth: true }
+                StudioIconButton {
+                    iconName: "magnet"
+                    buttonSize: 26
+                    iconSize: 14
+                    activeState: panel.workspace.timeline.snappingEnabled
+                    tooltipText: panel.workspace.timeline.snappingEnabled
+                                 ? "Timeline Snapping: ON"
+                                 : "Timeline Snapping: OFF"
+                    onClicked: panel.workspace.timeline.snappingEnabled =
+                               !panel.workspace.timeline.snappingEnabled
+                }
 
-                ToolBtn {
-                    text: "-"
+                Rectangle { width: 1; Layout.preferredHeight: 16; color: Theme.divider }
+
+                StudioIconButton {
+                    iconName: "minus"
+                    buttonSize: 24
+                    iconSize: 12
+                    tooltipText: "Zoom Out Timeline"
                     onClicked: panel.workspace.timeline.zoomOut()
                 }
 
                 Slider {
-                    implicitWidth: 96
-                    from: 12.0
-                    to: 350.0
+                    id: zoomSlider
+                    implicitWidth: 84
+                    implicitHeight: 16
+                    from: 10.0
+                    to: 260.0
                     value: panel.workspace.timeline.pixelsPerSecond
                     onMoved: panel.workspace.timeline.pixelsPerSecond = value
+
+                    background: Rectangle {
+                        x: zoomSlider.leftPadding
+                        y: zoomSlider.topPadding + zoomSlider.availableHeight / 2 - 1.5
+                        width: zoomSlider.availableWidth
+                        height: 3
+                        radius: 1.5
+                        color: Theme.bgRecessed
+                        Rectangle {
+                            width: zoomSlider.visualPosition * parent.width
+                            height: parent.height
+                            radius: 1.5
+                            color: Theme.textSecondary
+                        }
+                    }
+                    handle: Rectangle {
+                        x: zoomSlider.leftPadding + zoomSlider.visualPosition * (zoomSlider.availableWidth - width)
+                        y: zoomSlider.topPadding + zoomSlider.availableHeight / 2 - height / 2
+                        width: 10
+                        height: 10
+                        radius: 5
+                        color: "#ECEFF4"
+                    }
                 }
 
-                ToolBtn {
-                    text: "+"
+                StudioIconButton {
+                    iconName: "plus"
+                    buttonSize: 24
+                    iconSize: 12
+                    tooltipText: "Zoom In Timeline"
                     onClicked: panel.workspace.timeline.zoomIn()
                 }
+
+                StudioIconButton {
+                    iconName: "zoom-fit"
+                    buttonSize: 24
+                    iconSize: 13
+                    tooltipText: "Fit Timeline to Window"
+                    onClicked: panel.fitTimelineToWindow()
+                }
+            }
+
+            Rectangle {
+                anchors.bottom: parent.bottom
+                width: parent.width
+                height: 1
+                color: Theme.borderSubtle
             }
         }
 
-        // Track Headers + Virtualized Scrollable Lanes
+        // =========================================================
+        // 3. REFINED 136px TRACK HEADERS + VIRTUALIZED TIMELINE LANES
+        // =========================================================
         RowLayout {
             Layout.fillWidth: true
             Layout.fillHeight: true
             spacing: 0
 
-            // Left Track Header Column
+            // Left Track Headers Column (136px wide)
             Rectangle {
                 Layout.preferredWidth: panel.headerWidth
                 Layout.fillHeight: true
-                color: "#12151E"
-                border.color: "#222736"
-                border.width: 1
-                clip: true
+                color: Theme.bgPanel
 
                 Column {
                     width: parent.width
-                    y: -tracksVerticalFlick.contentY
 
+                    // Ruler Corner Cell
                     Rectangle {
-                        width: parent.width
+                        width: panel.headerWidth
                         height: panel.rulerHeight
-                        color: "#151924"
-                        border.color: "#23293A"
+                        color: Theme.bgRecessed
 
                         Text {
-                            anchors.verticalCenter: parent.verticalCenter
                             anchors.left: parent.left
                             anchors.leftMargin: 10
+                            anchors.verticalCenter: parent.verticalCenter
                             text: "TRACKS"
-                            color: "#6B7280"
-                            font.pixelSize: 10
+                            color: Theme.textMuted
+                            font.family: Theme.fontUi
+                            font.pixelSize: 9
                             font.weight: Font.Bold
+                            font.letterSpacing: 0.8
+                        }
+
+                        Rectangle {
+                            anchors.bottom: parent.bottom
+                            width: parent.width
+                            height: 1
+                            color: Theme.borderSubtle
                         }
                     }
 
-                    Repeater {
-                        model: panel.workspace.timeline.trackModel
+                    // Vertically synced Track Header Rows
+                    Flickable {
+                        width: panel.headerWidth
+                        height: panel.height - 66 - panel.rulerHeight
+                        contentWidth: width
+                        contentHeight: hdrCol.implicitHeight
+                        contentY: tracksVerticalFlick.contentY
+                        interactive: false
+                        clip: true
 
-                        delegate: Rectangle {
-                            id: hdrDelegate
-                            required property string trackId
-                            required property string trackName
-                            required property bool isVideoTrack
-                            required property bool muted
-                            required property bool solo
-                            required property bool locked
-                            required property bool syncLock
-                            required property bool magnetic
+                        Column {
+                            id: hdrCol
+                            width: parent.width
 
-                            width: panel.headerWidth
-                            height: panel.laneHeight
-                            color: hdrDelegate.isVideoTrack ? "#141824" : "#12191E"
-                            border.color: "#222838"
+                            Repeater {
+                                model: panel.workspace.timeline.trackModel
 
-                            ColumnLayout {
-                                anchors.fill: parent
-                                anchors.margins: 6
-                                spacing: 4
+                                delegate: Rectangle {
+                                    id: hdrDelegate
+                                    required property string trackId
+                                    required property string trackName
+                                    required property string trackType
+                                    required property bool isVideoTrack
+                                    required property bool muted
+                                    required property bool solo
+                                    required property bool locked
+                                    required property bool syncLock
+                                    required property bool magnetic
 
-                                Text {
-                                    Layout.fillWidth: true
-                                    text: hdrDelegate.trackName
-                                    color: hdrDelegate.isVideoTrack ? "#BFDBFE" : "#A7F3D0"
-                                    font.pixelSize: 11
-                                    font.weight: Font.DemiBold
-                                    elide: Text.ElideRight
-                                }
+                                    width: panel.headerWidth
+                                    height: panel.laneHeight
+                                    color: Theme.bgPanel
 
-                                RowLayout {
-                                    spacing: 4
-
-                                    TrackFlagPill {
-                                        text: "M"
-                                        checked: hdrDelegate.muted
-                                        activeColor: "#DC2626"
-                                        onClicked: panel.workspace.timeline.toggleTrackMute(hdrDelegate.trackId)
+                                    // Crisp 3px left track-type color strip
+                                    Rectangle {
+                                        anchors.left: parent.left
+                                        anchors.top: parent.top
+                                        anchors.bottom: parent.bottom
+                                        anchors.topMargin: 4
+                                        anchors.bottomMargin: 4
+                                        width: 3
+                                        radius: 1.5
+                                        color: hdrDelegate.trackType === "caption"
+                                               ? "#9362B5"
+                                               : (hdrDelegate.isVideoTrack ? Theme.accent : Theme.teal)
                                     }
 
-                                    TrackFlagPill {
-                                        visible: !hdrDelegate.isVideoTrack
-                                        text: "S"
-                                        checked: hdrDelegate.solo
-                                        activeColor: "#D97706"
-                                        onClicked: panel.workspace.timeline.toggleTrackSolo(hdrDelegate.trackId)
+                                    ColumnLayout {
+                                        anchors.fill: parent
+                                        anchors.leftMargin: 9
+                                        anchors.rightMargin: 6
+                                        anchors.topMargin: 5
+                                        anchors.bottomMargin: 5
+                                        spacing: 3
+
+                                        Text {
+                                            Layout.fillWidth: true
+                                            text: hdrDelegate.trackName
+                                            color: hdrDelegate.locked ? Theme.textMuted : Theme.textPrimary
+                                            font.family: Theme.fontUi
+                                            font.pixelSize: Theme.sizeSection
+                                            font.weight: Font.DemiBold
+                                            elide: Text.ElideRight
+                                        }
+
+                                        RowLayout {
+                                            Layout.fillWidth: true
+                                            spacing: 2
+
+                                            StudioIconButton {
+                                                iconName: hdrDelegate.muted
+                                                          ? (hdrDelegate.isVideoTrack ? "eye-off" : "volume-mute")
+                                                          : (hdrDelegate.isVideoTrack ? "eye" : "volume")
+                                                buttonSize: 20
+                                                iconSize: 12
+                                                activeState: hdrDelegate.muted
+                                                activeAccent: Theme.danger
+                                                activeBg: Theme.dangerSubtle
+                                                tooltipText: hdrDelegate.isVideoTrack ? "Mute / Hide Track" : "Mute Track"
+                                                onClicked: panel.workspace.timeline.toggleTrackMute(hdrDelegate.trackId)
+                                            }
+
+                                            Rectangle {
+                                                visible: !hdrDelegate.isVideoTrack
+                                                width: 20
+                                                height: 20
+                                                radius: 4
+                                                color: hdrDelegate.solo ? Theme.warningSubtle : "transparent"
+                                                border.width: hdrDelegate.solo ? 1 : 0
+                                                border.color: Theme.warning
+
+                                                Text {
+                                                    anchors.centerIn: parent
+                                                    text: "S"
+                                                    color: hdrDelegate.solo ? Theme.warning : Theme.textMuted
+                                                    font.family: Theme.fontUi
+                                                    font.pixelSize: 10
+                                                    font.weight: Font.Bold
+                                                }
+
+                                                MouseArea {
+                                                    anchors.fill: parent
+                                                    cursorShape: Qt.PointingHandCursor
+                                                    onClicked: function(mouse) {
+                                                        void(mouse)
+                                                        panel.workspace.timeline.toggleTrackSolo(hdrDelegate.trackId)
+                                                    }
+                                                }
+                                            }
+
+                                            StudioIconButton {
+                                                iconName: hdrDelegate.locked ? "lock" : "unlock"
+                                                buttonSize: 20
+                                                iconSize: 11
+                                                activeState: hdrDelegate.locked
+                                                activeAccent: Theme.warning
+                                                activeBg: Theme.warningSubtle
+                                                tooltipText: "Lock Track"
+                                                onClicked: panel.workspace.timeline.toggleTrackLock(hdrDelegate.trackId)
+                                            }
+
+                                            StudioIconButton {
+                                                iconName: "sync"
+                                                buttonSize: 20
+                                                iconSize: 11
+                                                activeState: hdrDelegate.syncLock
+                                                activeAccent: Theme.accent
+                                                activeBg: Theme.accentSubtle
+                                                tooltipText: "Sync-Lock Track (propagates ripple shifts)"
+                                                onClicked: panel.workspace.timeline.toggleTrackSyncLock(hdrDelegate.trackId)
+                                            }
+
+                                            StudioIconButton {
+                                                iconName: "magnet"
+                                                buttonSize: 20
+                                                iconSize: 11
+                                                activeState: hdrDelegate.magnetic
+                                                activeAccent: Theme.teal
+                                                activeBg: Theme.tealSubtle
+                                                tooltipText: "Magnetic Track (closes gaps automatically)"
+                                                onClicked: panel.workspace.timeline.toggleTrackMagnetic(hdrDelegate.trackId)
+                                            }
+
+                                            Item { Layout.fillWidth: true }
+                                        }
                                     }
 
-                                    TrackFlagPill {
-                                        text: "L"
-                                        checked: hdrDelegate.locked
-                                        activeColor: "#7C3AED"
-                                        onClicked: panel.workspace.timeline.toggleTrackLock(hdrDelegate.trackId)
-                                    }
-
-                                    TrackFlagPill {
-                                        text: "Sy"
-                                        checked: hdrDelegate.syncLock
-                                        activeColor: "#0284C7"
-                                        onClicked: panel.workspace.timeline.toggleTrackSyncLock(hdrDelegate.trackId)
-                                    }
-
-                                    TrackFlagPill {
-                                        text: "Mg"
-                                        checked: hdrDelegate.magnetic
-                                        activeColor: "#059669"
-                                        onClicked: panel.workspace.timeline.toggleTrackMagnetic(hdrDelegate.trackId)
+                                    Rectangle {
+                                        anchors.bottom: parent.bottom
+                                        width: parent.width
+                                        height: 1
+                                        color: Theme.divider
                                     }
                                 }
                             }
                         }
                     }
+                }
+
+                Rectangle {
+                    anchors.right: parent.right
+                    anchors.top: parent.top
+                    anchors.bottom: parent.bottom
+                    width: 1
+                    color: Theme.borderSubtle
                 }
             }
 
@@ -494,6 +948,7 @@ Rectangle {
                 contentHeight: height
                 clip: true
                 boundsBehavior: Flickable.StopAtBounds
+                ScrollBar.horizontal: StudioScrollBar { orientation: Qt.Horizontal }
 
                 onContentXChanged: {
                     panel.workspace.timeline.updateViewportWindow(contentX, width)
@@ -513,15 +968,14 @@ Rectangle {
                     width: panel.canvasWidthPx
                     height: timelineScroll.height
 
-                    // Time Ruler
+                    // Clean Tabular Timecode Ruler
                     Rectangle {
                         id: rulerBox
                         x: 0
                         y: 0
                         width: parent.width
                         height: panel.rulerHeight
-                        color: "#151924"
-                        border.color: "#23293A"
+                        color: Theme.bgRecessed
 
                         Canvas {
                             id: rulerCanvas
@@ -537,31 +991,52 @@ Rectangle {
                                 if (pps <= 0) return
 
                                 var majorStepSec = pps >= 120 ? 1 : (pps >= 50 ? 2 : (pps >= 24 ? 5 : 10))
+                                var minorDivs = 5
+                                var minorStep = majorStepSec / minorDivs
                                 var startSec = Math.max(0, Math.floor(timelineScroll.contentX / pps / majorStepSec) * majorStepSec)
                                 var endSec = Math.ceil((timelineScroll.contentX + width) / pps)
 
                                 ctx.font = "10px Consolas"
-                                ctx.fillStyle = "#9CA3AF"
-                                ctx.strokeStyle = "#333B52"
                                 ctx.lineWidth = 1
 
                                 for (var s = startSec; s <= endSec; s += majorStepSec) {
                                     var localX = Math.round(s * pps - timelineScroll.contentX) + 0.5
+                                    ctx.strokeStyle = "#32394B"
                                     ctx.beginPath()
-                                    ctx.moveTo(localX, height - 10)
+                                    ctx.moveTo(localX, height - 9)
                                     ctx.lineTo(localX, height)
                                     ctx.stroke()
 
                                     var mins = Math.floor(s / 60)
                                     var secs = s % 60
                                     var lbl = (mins < 10 ? "0" : "") + mins + ":" + (secs < 10 ? "0" : "") + secs
+                                    ctx.fillStyle = "#94A0B8"
                                     ctx.fillText(lbl, localX + 4, 13)
+
+                                    ctx.strokeStyle = "#1E232E"
+                                    for (var m = 1; m < minorDivs; ++m) {
+                                        var mx = Math.round((s + m * minorStep) * pps - timelineScroll.contentX) + 0.5
+                                        if (mx >= 0 && mx <= width) {
+                                            ctx.beginPath()
+                                            ctx.moveTo(mx, height - 4)
+                                            ctx.lineTo(mx, height)
+                                            ctx.stroke()
+                                        }
+                                    }
                                 }
                             }
                         }
 
+                        Rectangle {
+                            anchors.bottom: parent.bottom
+                            width: parent.width
+                            height: 1
+                            color: Theme.borderSubtle
+                        }
+
                         MouseArea {
                             anchors.fill: parent
+                            cursorShape: Qt.PointingHandCursor
                             onPressed: function(mouse) {
                                 panel.workspace.playback.seekSeconds(Math.max(0.0, mouse.x / panel.pps))
                             }
@@ -573,7 +1048,7 @@ Rectangle {
                         }
                     }
 
-                    // Vertically scrollable Track Lanes
+                    // Vertically Scrollable Track Lanes
                     Flickable {
                         id: tracksVerticalFlick
                         x: 0
@@ -584,6 +1059,7 @@ Rectangle {
                         contentHeight: lanesColumn.implicitHeight
                         clip: true
                         interactive: contentHeight > height
+                        ScrollBar.vertical: StudioScrollBar {}
 
                         Column {
                             id: lanesColumn
@@ -604,8 +1080,14 @@ Rectangle {
 
                                     width: lanesColumn.width
                                     height: panel.laneHeight
-                                    color: (laneItem.index % 2 === 0) ? "#0F131B" : "#121722"
-                                    border.color: "#1D2332"
+                                    color: (laneItem.index % 2 === 0) ? "#0B0D11" : "#0E1117"
+
+                                    Rectangle {
+                                        anchors.bottom: parent.bottom
+                                        width: parent.width
+                                        height: 1
+                                        color: "#181C25"
+                                    }
 
                                     MouseArea {
                                         anchors.fill: parent
@@ -615,7 +1097,9 @@ Rectangle {
                                         }
                                     }
 
-                                    // Virtualized visible clip items
+                                    // =================================================
+                                    // CLEAN DESATURATED TIMELINE CLIPS (Zero Badge Spam)
+                                    // =================================================
                                     Repeater {
                                         model: laneItem.visibleClips
 
@@ -632,52 +1116,72 @@ Rectangle {
 
                                             readonly property double baseX: modelData.startSec * panel.pps
                                             readonly property double baseW: Math.max(8.0, modelData.durationSec * panel.pps)
+                                            readonly property bool isSel: Boolean(modelData.selected)
+                                            readonly property string kind: String(modelData.clipKind || "media")
+                                            readonly property int activeFxCount: panel.countActiveFxOnClip(modelData)
+
+                                            // Secondary corner badge text (at most 1 speed/special tag!)
+                                            readonly property string primaryCornerTag: {
+                                                if (Boolean(modelData.isUnfilledPlaceholder)) return "SLOT"
+                                                if (Boolean(modelData.isFreezeFrame)) return "HOLD"
+                                                if (Boolean(modelData.isSpeedRamp)) return "RAMP"
+                                                if (Boolean(modelData.hasCustomSpeed)) return String(modelData.speedLabel)
+                                                if (Boolean(modelData.hasSplitOffset)) return String(modelData.splitEditBadgeText)
+                                                if (Boolean(modelData.isMulticam) && Boolean(modelData.isVideo)) return "MULTICAM"
+                                                return String(modelData.audioTag || "")
+                                            }
 
                                             x: draggingBody
                                                ? (dragPreviewStartSec * panel.pps)
                                                : (trimmingLeft ? (baseX + trimDeltaPx) : baseX)
                                             y: draggingBody
-                                               ? (4 + dragTargetRowDelta * panel.laneHeight)
-                                               : 4
-                                            z: (draggingBody || trimmingLeft || trimmingRight) ? 20 : (modelData.selected ? 5 : 1)
+                                               ? (3 + dragTargetRowDelta * panel.laneHeight)
+                                               : 3
+                                            z: (draggingBody || trimmingLeft || trimmingRight) ? 20 : (isSel ? 5 : 1)
                                             width: trimmingLeft
                                                    ? Math.max(8.0, baseW - trimDeltaPx)
                                                    : (trimmingRight ? Math.max(8.0, baseW + trimDeltaPx) : baseW)
-                                            height: panel.laneHeight - 8
+                                            height: panel.laneHeight - 6
                                             radius: 5
                                             clip: true
 
-                                            color: slotClipDropArea.containsDrag
-                                                   ? "#2B3266"
-                                                   : (modelData.isUnfilledPlaceholder
-                                                      ? (modelData.selected ? "#273056" : "#1C2340")
-                                                      : (modelData.isFreezeFrame
-                                                         ? (modelData.selected ? "#0E4B68" : "#0B3950")
-                                                         : (modelData.clipKind === "caption"
-                                                            ? (modelData.selected ? "#155E75" : "#0E4152")
-                                                            : (modelData.clipKind === "text"
-                                                               ? (modelData.selected ? "#4C1D95" : "#3B176E")
-                                                               : (modelData.clipKind === "sticker"
-                                                                  ? (modelData.selected ? "#7C2D12" : "#5C210E")
-                                                                  : (modelData.isVideo
-                                                                     ? (modelData.selected ? "#244B82" : "#1B365D")
-                                                                     : (modelData.selected ? "#1B5E49" : "#144536")))))))
-                                            border.width: (modelData.selected || slotClipDropArea.containsDrag) ? 2 : 1
-                                            border.color: slotClipDropArea.containsDrag
-                                                          ? "#A5B4FC"
-                                                          : (modelData.selected
-                                                             ? "#F59E0B"
-                                                             : (modelData.isUnfilledPlaceholder
-                                                                ? "#6366F1"
-                                                                : (modelData.isFreezeFrame
-                                                                   ? "#38BDF8"
-                                                                   : (modelData.clipKind === "caption"
-                                                                      ? "#22D3EE"
-                                                                      : (modelData.clipKind === "text"
-                                                                         ? "#A855F7"
-                                                                         : (modelData.clipKind === "sticker"
-                                                                            ? "#F97316"
-                                                                            : (modelData.isVideo ? "#3B82F6" : "#10B981")))))))
+                                            color: {
+                                                if (slotClipDropArea.containsDrag) return Theme.accentSubtle
+                                                if (Boolean(modelData.isUnfilledPlaceholder)) {
+                                                    return isSel ? "#252D4B" : "#1A2036"
+                                                }
+                                                if (kind === "adjustment") {
+                                                    return isSel ? Theme.clipAdjustmentSelected : Theme.clipAdjustment
+                                                }
+                                                if (kind === "nested" || kind === "nested_audio") {
+                                                    return isSel ? Theme.clipNestedSelected : Theme.clipNested
+                                                }
+                                                if (kind === "text" || kind === "caption") {
+                                                    return isSel ? Theme.clipTextSelected : Theme.clipText
+                                                }
+                                                if (kind === "sticker") {
+                                                    return isSel ? Theme.clipStickerSelected : Theme.clipSticker
+                                                }
+                                                if (!Boolean(modelData.isVideo)) {
+                                                    return isSel ? Theme.clipAudioSelected : Theme.clipAudio
+                                                }
+                                                return isSel ? Theme.clipVideoSelected : Theme.clipVideo
+                                            }
+
+                                            border.width: (isSel || slotClipDropArea.containsDrag) ? 1.5 : 1
+                                            border.color: {
+                                                if (slotClipDropArea.containsDrag) return Theme.accent
+                                                if (isSel) return Theme.clipSelectedRing
+                                                if (kind === "adjustment") return Theme.clipAdjustmentBorder
+                                                if (kind === "nested" || kind === "nested_audio") return Theme.clipNestedBorder
+                                                if (kind === "text" || kind === "caption") return Theme.clipTextBorder
+                                                if (kind === "sticker") return Theme.clipStickerBorder
+                                                if (!Boolean(modelData.isVideo)) return Theme.clipAudioBorder
+                                                return Theme.clipVideoBorder
+                                            }
+
+                                            // The picture of a multi-camera clip never carries its own sound
+                                            opacity: Boolean(modelData.clipMuted) && !Boolean(modelData.isMulticam) ? 0.48 : 1.0
 
                                             DropArea {
                                                 id: slotClipDropArea
@@ -696,225 +1200,170 @@ Rectangle {
                                                 }
                                             }
 
-                                            Canvas {
-                                                id: waveCanvas
-                                                anchors.fill: parent
-                                                anchors.topMargin: 18
-                                                anchors.bottomMargin: 3
-                                                anchors.leftMargin: 4
-                                                anchors.rightMargin: 4
-                                                property var peaks: clipBox.modelData.waveformPeaks
-                                                onPeaksChanged: requestPaint()
-                                                onWidthChanged: requestPaint()
-
-                                                onPaint: {
-                                                    var ctx = getContext("2d")
-                                                    ctx.clearRect(0, 0, width, height)
-                                                    var arr = peaks
-                                                    if (!arr || arr.length === 0 || width < 6 || height < 4) return
-
-                                                    ctx.fillStyle = clipBox.modelData.isVideo ? "#6693C5FD" : "#886EE7B7"
-                                                    var count = arr.length
-                                                    var barStep = width / count
-                                                    var barW = Math.max(1.0, barStep - 1.0)
-                                                    for (var i = 0; i < count; ++i) {
-                                                        var amp = Math.max(0.05, Math.min(1.0, arr[i]))
-                                                        var bh = amp * height
-                                                        ctx.fillRect(i * barStep, height - bh, barW, bh)
-                                                    }
-                                                }
-                                            }
-
-                                            Row {
+                                            // Subtle top glass highlight strip
+                                            Rectangle {
                                                 anchors.left: parent.left
                                                 anchors.right: parent.right
                                                 anchors.top: parent.top
-                                                anchors.margins: 4
-                                                spacing: 5
+                                                height: 16
+                                                color: "#14FFFFFF"
+                                            }
+
+                                            // Left Inset Video Thumbnail (when clip is wide enough)
+                                            Rectangle {
+                                                id: clipThumbBox
+                                                visible: Boolean(clipBox.modelData.isVideo) &&
+                                                         String(clipBox.modelData.thumbnailUrl || "").length > 0 &&
+                                                         clipBox.width > 74
+                                                x: 3
+                                                y: 3
+                                                width: 42
+                                                height: clipBox.height - 6
+                                                radius: 3
+                                                color: "#090B0F"
+                                                clip: true
 
                                                 Image {
-                                                    width: 26
-                                                    height: 16
-                                                    source: clipBox.modelData.thumbnailUrl
+                                                    anchors.fill: parent
+                                                    source: String(clipBox.modelData.thumbnailUrl || "")
                                                     fillMode: Image.PreserveAspectCrop
                                                     asynchronous: true
-                                                    visible: clipBox.modelData.isVideo &&
-                                                             clipBox.modelData.thumbnailUrl.length > 0 &&
-                                                             clipBox.width > 48
+                                                    opacity: 0.88
+                                                }
+                                            }
+
+                                            // Subtle Desaturated Audio Waveform Bars along Bottom
+                                            Row {
+                                                visible: (clipBox.modelData.waveformPeaks || []).length > 0 && clipBox.width > 24
+                                                anchors.left: clipThumbBox.visible ? clipThumbBox.right : parent.left
+                                                anchors.leftMargin: 4
+                                                anchors.right: parent.right
+                                                anchors.rightMargin: 4
+                                                anchors.bottom: parent.bottom
+                                                anchors.bottomMargin: 2
+                                                height: Boolean(clipBox.modelData.isVideo) ? 14 : (clipBox.height - 18)
+                                                spacing: 1
+
+                                                Repeater {
+                                                    model: clipBox.modelData.waveformPeaks || []
+                                                    delegate: Rectangle {
+                                                        required property double modelData
+                                                        readonly property int barCount: Math.max(1, (clipBox.modelData.waveformPeaks || []).length)
+                                                        width: Math.max(1.2, (parent.width - barCount) / barCount)
+                                                        height: Math.max(2, Math.round(modelData * parent.height))
+                                                        anchors.bottom: parent.bottom
+                                                        radius: 0.5
+                                                        color: Boolean(clipBox.modelData.isVideo) ? "#4593C5FD" : "#665EEAD4"
+                                                    }
+                                                }
+                                            }
+
+                                            // Beat ticks; only every fourth one when zoomed far out
+                                            Repeater {
+                                                id: beatTicks
+                                                readonly property var times: clipBox.modelData.beatTimesSec || []
+                                                readonly property real gapPx:
+                                                    beatTicks.times.length > 1
+                                                    ? (beatTicks.times[1] - beatTicks.times[0]) * panel.pps : 100
+                                                model: beatTicks.gapPx >= 1.5 ? beatTicks.times : []
+                                                delegate: Rectangle {
+                                                    required property double modelData
+                                                    required property int index
+                                                    visible: beatTicks.gapPx >= 6 || index % 4 === 0
+                                                    x: Math.round(modelData * panel.pps)
+                                                    anchors.bottom: parent ? parent.bottom : undefined
+                                                    width: 1
+                                                    height: 9
+                                                    color: "#FBBF24"
+                                                }
+                                            }
+
+                                            // Crisp Clip Label + At Most 2 Subtle Corner Chips!
+                                            RowLayout {
+                                                anchors.left: clipThumbBox.visible ? clipThumbBox.right : parent.left
+                                                anchors.leftMargin: 6
+                                                anchors.right: parent.right
+                                                anchors.rightMargin: 6
+                                                anchors.top: parent.top
+                                                anchors.topMargin: 3
+                                                height: 15
+                                                spacing: 4
+
+                                                StudioIcon {
+                                                    visible: Boolean(clipBox.modelData.linked) && clipBox.width > 64
+                                                    name: Boolean(clipBox.modelData.isGrouped) ? "group" : "link"
+                                                    size: 10
+                                                    iconColor: "#B8DCE7F7"
                                                 }
 
                                                 Text {
-                                                    text: (clipBox.modelData.clipKind === "caption" ? "CC  " :
-                                                          (clipBox.modelData.clipKind === "text" ? "T  " :
-                                                          (clipBox.modelData.clipKind === "sticker" ? "✦  " :
-                                                          (clipBox.modelData.linked ? "🔗 " : "")))) + clipBox.modelData.name
-                                                    color: "#F9FAFB"
-                                                    font.pixelSize: 10
+                                                    Layout.fillWidth: true
+                                                    visible: clipBox.width > 28
+                                                    text: String(clipBox.modelData.name)
+                                                    color: "#F1F5F9"
+                                                    font.family: Theme.fontUi
+                                                    font.pixelSize: 11
                                                     font.weight: Font.Medium
                                                     elide: Text.ElideRight
-                                                    width: Math.max(0, clipBox.width - clipBadgesRow.implicitWidth - 44)
-                                                }
-                                            }
-
-                                            // Compact Clip Status Badges (Placeholder SLOT, Freeze, Reverse, Speed, Filter)
-                                            Row {
-                                                id: clipBadgesRow
-                                                anchors.right: parent.right
-                                                anchors.top: parent.top
-                                                anchors.margins: 4
-                                                spacing: 3
-                                                visible: clipBox.width > 42
-
-                                                Rectangle {
-                                                    visible: Boolean(clipBox.modelData.hasSplitOffset)
-                                                    radius: 3
-                                                    color: "#CC312E81"
-                                                    border.color: "#FBBF24"
-                                                    width: splitEditBadgeTxt.implicitWidth + 8
-                                                    height: 14
-                                                    Text {
-                                                        id: splitEditBadgeTxt
-                                                        anchors.centerIn: parent
-                                                        text: String(clipBox.modelData.splitEditBadgeText || "")
-                                                        color: "#FEF3C7"
-                                                        font.pixelSize: 8
-                                                        font.family: "Consolas"
-                                                        font.weight: Font.Bold
-                                                    }
                                                 }
 
+                                                // Corner Chip 1 (at most): Speed / Ramp / Hold / Slot
                                                 Rectangle {
-                                                    visible: Boolean(clipBox.modelData.hasBgRemoval)
+                                                    visible: clipBox.primaryCornerTag.length > 0 && clipBox.width > 68
                                                     radius: 3
-                                                    color: Boolean(clipBox.modelData.bgMatteStale) ? "#CC78350F" : "#CC065F46"
-                                                    border.color: Boolean(clipBox.modelData.bgMatteStale) ? "#F59E0B" : "#10B981"
-                                                    width: bgBadgeTxt.implicitWidth + 8
-                                                    height: 14
+                                                    color: "#550B0D11"
+                                                    implicitWidth: tag1Txt.implicitWidth + 6
+                                                    implicitHeight: 13
+
                                                     Text {
-                                                        id: bgBadgeTxt
+                                                        id: tag1Txt
                                                         anchors.centerIn: parent
-                                                        text: Boolean(clipBox.modelData.bgMatteStale) ? "BG !" : "BG"
-                                                        color: Boolean(clipBox.modelData.bgMatteStale) ? "#FEF3C7" : "#D1FAE5"
+                                                        text: clipBox.primaryCornerTag
+                                                        color: "#E2E8F0"
+                                                        font.family: Theme.fontMono
                                                         font.pixelSize: 8
                                                         font.weight: Font.Bold
                                                     }
                                                 }
 
+                                                // Corner Chip 2 (at most): Compact FX Indicator Pill
                                                 Rectangle {
-                                                    visible: Boolean(clipBox.modelData.isUnfilledPlaceholder)
+                                                    visible: clipBox.activeFxCount > 0 && clipBox.width > 88
                                                     radius: 3
-                                                    color: "#E6312E81"
-                                                    border.color: "#818CF8"
-                                                    width: slotBadgeTxt.implicitWidth + 8
-                                                    height: 14
-                                                    Text {
-                                                        id: slotBadgeTxt
-                                                        anchors.centerIn: parent
-                                                        text: "SLOT"
-                                                        color: "#E0E7FF"
-                                                        font.pixelSize: 8
-                                                        font.weight: Font.Bold
-                                                    }
-                                                }
+                                                    color: "#550B0D11"
+                                                    implicitWidth: fxTinyRow.implicitWidth + 6
+                                                    implicitHeight: 13
 
-                                                Rectangle {
-                                                    visible: clipBox.modelData.isFreezeFrame
-                                                    radius: 3
-                                                    color: "#CC075985"
-                                                    border.color: "#38BDF8"
-                                                    width: freezeBadgeTxt.implicitWidth + 8
-                                                    height: 14
-                                                    Text {
-                                                        id: freezeBadgeTxt
+                                                    RowLayout {
+                                                        id: fxTinyRow
                                                         anchors.centerIn: parent
-                                                        text: "❄ FREEZE"
-                                                        color: "#E0F2FE"
-                                                        font.pixelSize: 8
-                                                        font.weight: Font.Bold
-                                                    }
-                                                }
+                                                        spacing: 2
 
-                                                Rectangle {
-                                                    visible: clipBox.modelData.isReversed
-                                                    radius: 3
-                                                    color: "#CC78350F"
-                                                    border.color: "#F59E0B"
-                                                    width: revBadgeTxt.implicitWidth + 8
-                                                    height: 14
-                                                    Text {
-                                                        id: revBadgeTxt
-                                                        anchors.centerIn: parent
-                                                        text: "⇄ REV"
-                                                        color: "#FEF3C7"
-                                                        font.pixelSize: 8
-                                                        font.weight: Font.Bold
-                                                    }
-                                                }
+                                                        StudioIcon {
+                                                            name: "effects"
+                                                            size: 9
+                                                            iconColor: "#93C5FD"
+                                                        }
 
-                                                Rectangle {
-                                                    visible: Boolean(clipBox.modelData.isSpeedRamp)
-                                                    radius: 3
-                                                    color: "#CC065F46"
-                                                    border.color: "#34D399"
-                                                    width: rampBadgeTxt.implicitWidth + 8
-                                                    height: 14
-                                                    Text {
-                                                        id: rampBadgeTxt
-                                                        anchors.centerIn: parent
-                                                        text: "RAMP"
-                                                        color: "#ECFDF5"
-                                                        font.pixelSize: 8
-                                                        font.weight: Font.Bold
-                                                    }
-                                                }
-
-                                                Rectangle {
-                                                    visible: clipBox.modelData.hasCustomSpeed
-                                                    radius: 3
-                                                    color: "#CC064E3B"
-                                                    border.color: "#34D399"
-                                                    width: spdBadgeTxt.implicitWidth + 8
-                                                    height: 14
-                                                    Text {
-                                                        id: spdBadgeTxt
-                                                        anchors.centerIn: parent
-                                                        text: clipBox.modelData.speedLabel
-                                                        color: "#D1FAE5"
-                                                        font.pixelSize: 8
-                                                        font.weight: Font.Bold
-                                                    }
-                                                }
-
-                                                Rectangle {
-                                                    visible: clipBox.modelData.hasFilter && clipBox.width > 74
-                                                    radius: 3
-                                                    color: "#CC0C4A6E"
-                                                    border.color: "#38BDF8"
-                                                    width: Math.min(82, fltBadgeTxt.implicitWidth + 8)
-                                                    height: 14
-
-                                                    Text {
-                                                        id: fltBadgeTxt
-                                                        anchors.centerIn: parent
-                                                        width: parent.width - 6
-                                                        text: "FX " + clipBox.modelData.filterName
-                                                        color: "#BAE6FD"
-                                                        font.pixelSize: 8
-                                                        font.weight: Font.Bold
-                                                        elide: Text.ElideRight
-                                                        horizontalAlignment: Text.AlignHCenter
+                                                        Text {
+                                                            visible: clipBox.activeFxCount > 1
+                                                            text: String(clipBox.activeFxCount)
+                                                            color: "#CBD5E1"
+                                                            font.family: Theme.fontMono
+                                                            font.pixelSize: 8
+                                                        }
                                                     }
                                                 }
                                             }
 
-                                            // Subtle Red Media-Handle Limit Endcaps (Premiere-style limit indicators)
+                                            // Subtle 2px Red Media-Handle Limit Endcaps
                                             Rectangle {
                                                 visible: Boolean(clipBox.modelData.atLeftMediaLimit)
                                                 anchors.left: parent.left
                                                 anchors.top: parent.top
                                                 anchors.bottom: parent.bottom
                                                 width: 2
-                                                color: "#EF4444"
+                                                color: Theme.danger
                                                 z: 8
                                             }
                                             Rectangle {
@@ -923,17 +1372,17 @@ Rectangle {
                                                 anchors.top: parent.top
                                                 anchors.bottom: parent.bottom
                                                 width: 2
-                                                color: "#EF4444"
+                                                color: Theme.danger
                                                 z: 8
                                             }
 
-                                            // Clickable Keyframe Diamonds (`◆`) along Clip Bottom Strip (Step 4.2)
+                                            // Clickable Keyframe Diamonds along Clip Bottom Strip
                                             Item {
                                                 visible: Boolean(clipBox.modelData.hasKeyframes) && clipBox.width > 18
                                                 anchors.left: parent.left
                                                 anchors.right: parent.right
                                                 anchors.bottom: parent.bottom
-                                                height: 13
+                                                height: 12
                                                 z: 14
 
                                                 Repeater {
@@ -945,25 +1394,26 @@ Rectangle {
                                                         readonly property bool atPlayhead:
                                                             Math.abs((clipBox.modelData.startSec + kfMarker.modelData) -
                                                                      panel.workspace.playback.playheadSeconds) < 0.02
-                                                        x: Math.max(2.0, Math.min(clipBox.width - 12.0, rawPx - 5.0))
+                                                        x: Math.max(2.0, Math.min(clipBox.width - 10.0, rawPx - 4.0))
                                                         y: 1
-                                                        width: 10
-                                                        height: 10
+                                                        width: 9
+                                                        height: 9
 
                                                         Rectangle {
                                                             anchors.centerIn: parent
-                                                            width: 6
-                                                            height: 6
+                                                            width: 5.5
+                                                            height: 5.5
                                                             rotation: 45
-                                                            color: kfMarker.atPlayhead ? "#FFFFFF" : "#FBBF24"
+                                                            color: kfMarker.atPlayhead ? "#FFFFFF" : Theme.warning
                                                             border.width: 1
-                                                            border.color: kfMarker.atPlayhead ? "#F59E0B" : "#78350F"
+                                                            border.color: "#0B0D11"
                                                         }
 
                                                         MouseArea {
                                                             anchors.fill: parent
                                                             cursorShape: Qt.PointingHandCursor
-                                                            onClicked: {
+                                                            onClicked: function(mouse) {
+                                                                void(mouse)
                                                                 panel.workspace.keyframeGraph.focusClipKeyframe(
                                                                     clipBox.modelData.clipId, kfMarker.modelData)
                                                             }
@@ -972,12 +1422,14 @@ Rectangle {
                                                 }
                                             }
 
-                                            // Center Body Area (`Select` Move vs `Slip` [Y] / `Slide` [U] Live Trim)
+                                            // Center Body Area (Move vs Slip/Slide + Hover Status Tooltip + Right-Click Menu)
                                             MouseArea {
                                                 id: bodyDragArea
                                                 anchors.fill: parent
                                                 anchors.leftMargin: panel.workspace.timeline.activeToolMode === 2 ? 10 : 7
                                                 anchors.rightMargin: panel.workspace.timeline.activeToolMode === 2 ? 10 : 7
+                                                hoverEnabled: true
+                                                acceptedButtons: Qt.LeftButton | Qt.RightButton
                                                 enabled: !laneItem.locked
                                                 readonly property int toolMode: panel.workspace.timeline.activeToolMode
                                                 readonly property bool isBodyTrimTool: (toolMode === 3 || toolMode === 4)
@@ -991,8 +1443,24 @@ Rectangle {
                                                 property bool altHeldAtPress: false
                                                 property bool liveBodyTrimStarted: false
 
+                                                ToolTip.visible: containsMouse && !pressed
+                                                ToolTip.delay: 500
+                                                ToolTip.text: panel.buildClipStatusSummary(clipBox.modelData)
+
                                                 onPressed: function(mouse) {
-                                                    panel.workspace.timeline.selectClip(clipBox.modelData.clipId)
+                                                    if (mouse.button === Qt.RightButton) {
+                                                        if (!Boolean(clipBox.modelData.selected)) {
+                                                            panel.workspace.timeline.selectClip(clipBox.modelData.clipId)
+                                                        }
+                                                        clipContextMenu.popup()
+                                                        return
+                                                    }
+
+                                                    if ((mouse.modifiers & (Qt.ShiftModifier | Qt.ControlModifier)) !== 0) {
+                                                        panel.workspace.timeline.toggleClipSelection(clipBox.modelData.clipId)
+                                                    } else if (!Boolean(clipBox.modelData.selected)) {
+                                                        panel.workspace.timeline.selectClip(clipBox.modelData.clipId)
+                                                    }
                                                     var pt = mapToItem(lanesColumn, mouse.x, mouse.y)
                                                     pressSceneX = pt.x
                                                     pressSceneY = pt.y
@@ -1007,22 +1475,26 @@ Rectangle {
                                                     }
                                                 }
 
+                                                onDoubleClicked: function(mouse) {
+                                                    if (mouse.button === Qt.LeftButton &&
+                                                        Boolean(clipBox.modelData.isNestedSequence)) {
+                                                        panel.workspace.timeline.openNestedClipSequence(
+                                                            clipBox.modelData.clipId)
+                                                    }
+                                                }
+
                                                 onPositionChanged: function(mouse) {
-                                                    if (!pressed) return
+                                                    if (!pressed || (mouse.buttons & Qt.LeftButton) === 0) return
                                                     var pt = mapToItem(lanesColumn, mouse.x, mouse.y)
                                                     var dx = pt.x - pressSceneX
                                                     var dy = pt.y - pressSceneY
 
                                                     if (liveBodyTrimStarted) {
-                                                        // For Slip (`3`), dragging right pulls earlier source frames forward (`-dx / pps`);
-                                                        // for Slide (`4`), dragging right moves clip right (`+dx / pps`).
                                                         var deltaSec = (toolMode === 3) ? (-dx / panel.pps) : (dx / panel.pps)
                                                         panel.workspace.timeline.updateTrimGesture(deltaSec)
                                                         return
                                                     }
-                                                    if (isBodyTrimTool) {
-                                                        return
-                                                    }
+                                                    if (isBodyTrimTool) return
 
                                                     if (!clipBox.draggingBody && (Math.abs(dx) > 3 || Math.abs(dy) > 6)) {
                                                         clipBox.draggingBody = true
@@ -1035,7 +1507,8 @@ Rectangle {
                                                     }
                                                 }
 
-                                                onReleased: {
+                                                onReleased: function(mouse) {
+                                                    void(mouse)
                                                     if (liveBodyTrimStarted) {
                                                         panel.workspace.timeline.endTrimGesture()
                                                         liveBodyTrimStarted = false
@@ -1046,9 +1519,7 @@ Rectangle {
                                                             laneRepeater.count - 1,
                                                             laneItem.index + clipBox.dragTargetRowDelta))
                                                         var targetTid = panel.workspace.timeline.trackModel.trackIdAtRow(targetRow)
-                                                        if (targetTid.length === 0) {
-                                                            targetTid = laneItem.trackId
-                                                        }
+                                                        if (targetTid.length === 0) targetTid = laneItem.trackId
                                                         panel.workspace.timeline.moveClip(
                                                             clipBox.modelData.clipId,
                                                             targetTid,
@@ -1071,7 +1542,7 @@ Rectangle {
                                                 }
                                             }
 
-                                            // Left Trim / Roll / Ripple Handle (Trim In)
+                                            // Left Trim / Roll / Ripple Handle
                                             Rectangle {
                                                 readonly property int toolMode: panel.workspace.timeline.activeToolMode
                                                 readonly property bool handleActive: (toolMode === 0 || toolMode === 1 ||
@@ -1084,7 +1555,7 @@ Rectangle {
                                                 color: (leftTrimArea.containsMouse || clipBox.trimmingLeft)
                                                        ? (Boolean(clipBox.modelData.atLeftMediaLimit)
                                                           ? "#AAEF4444"
-                                                          : (toolMode === 2 ? "#AAEC4899" : (toolMode === 1 ? "#AA34D399" : "#88FBBF24")))
+                                                          : "#88DCE7F7")
                                                        : "transparent"
 
                                                 MouseArea {
@@ -1109,18 +1580,15 @@ Rectangle {
                                                         var curX = mapToItem(laneItem, mouse.x, 0).x
                                                         panel.workspace.timeline.updateTrimGesture((curX - startLaneX) / panel.pps)
                                                     }
-                                                    onReleased: {
-                                                        if (gestureActive) {
-                                                            panel.workspace.timeline.endTrimGesture()
-                                                        }
+                                                    onReleased: function(mouse) {
+                                                        void(mouse)
+                                                        if (gestureActive) panel.workspace.timeline.endTrimGesture()
                                                         gestureActive = false
                                                         clipBox.trimmingLeft = false
                                                         clipBox.trimDeltaPx = 0.0
                                                     }
                                                     onCanceled: {
-                                                        if (gestureActive) {
-                                                            panel.workspace.timeline.endTrimGesture()
-                                                        }
+                                                        if (gestureActive) panel.workspace.timeline.endTrimGesture()
                                                         gestureActive = false
                                                         clipBox.trimmingLeft = false
                                                         clipBox.trimDeltaPx = 0.0
@@ -1128,7 +1596,7 @@ Rectangle {
                                                 }
                                             }
 
-                                            // Right Trim / Roll / Ripple Handle (Trim Out)
+                                            // Right Trim / Roll / Ripple Handle
                                             Rectangle {
                                                 readonly property int toolMode: panel.workspace.timeline.activeToolMode
                                                 readonly property bool handleActive: (toolMode === 0 || toolMode === 1 ||
@@ -1141,7 +1609,7 @@ Rectangle {
                                                 color: (rightTrimArea.containsMouse || clipBox.trimmingRight)
                                                        ? (Boolean(clipBox.modelData.atRightMediaLimit)
                                                           ? "#AAEF4444"
-                                                          : (toolMode === 2 ? "#AAEC4899" : (toolMode === 1 ? "#AA34D399" : "#88FBBF24")))
+                                                          : "#88DCE7F7")
                                                        : "transparent"
 
                                                 MouseArea {
@@ -1166,18 +1634,15 @@ Rectangle {
                                                         var curX = mapToItem(laneItem, mouse.x, 0).x
                                                         panel.workspace.timeline.updateTrimGesture((curX - startLaneX) / panel.pps)
                                                     }
-                                                    onReleased: {
-                                                        if (gestureActive) {
-                                                            panel.workspace.timeline.endTrimGesture()
-                                                        }
+                                                    onReleased: function(mouse) {
+                                                        void(mouse)
+                                                        if (gestureActive) panel.workspace.timeline.endTrimGesture()
                                                         gestureActive = false
                                                         clipBox.trimmingRight = false
                                                         clipBox.trimDeltaPx = 0.0
                                                     }
                                                     onCanceled: {
-                                                        if (gestureActive) {
-                                                            panel.workspace.timeline.endTrimGesture()
-                                                        }
+                                                        if (gestureActive) panel.workspace.timeline.endTrimGesture()
                                                         gestureActive = false
                                                         clipBox.trimmingRight = false
                                                         clipBox.trimDeltaPx = 0.0
@@ -1187,7 +1652,7 @@ Rectangle {
                                         }
                                     }
 
-                                    // Clickable Transition Pills / Badges on Cuts & Clip Edges
+                                    // Clean Transition Bowtie Pills on Cuts
                                     Repeater {
                                         model: laneItem.visibleTransitions
 
@@ -1197,30 +1662,44 @@ Rectangle {
 
                                             readonly property double spanW: Math.max(24.0, modelData.durationSec * panel.pps)
                                             x: modelData.startSec * panel.pps
-                                            y: Math.round((panel.laneHeight - 20) * 0.5)
+                                            y: Math.round((panel.laneHeight - 18) * 0.5)
                                             z: 15
                                             width: spanW
-                                            height: 20
+                                            height: 18
                                             radius: 4
-                                            color: modelData.selected ? "#BE185D" : "#D9500724"
-                                            border.width: modelData.selected ? 2 : 1
-                                            border.color: modelData.selected ? "#FBBF24" : "#EC4899"
+                                            color: modelData.selected ? Theme.accent : "#D91A2232"
+                                            border.width: 1
+                                            border.color: modelData.selected ? "#FFFFFF" : Theme.accentBorder
 
-                                            Text {
+                                            RowLayout {
                                                 anchors.centerIn: parent
-                                                width: parent.width - 6
-                                                text: "⇄ " + trPill.modelData.label
-                                                color: "#FDF2F8"
-                                                font.pixelSize: 9
-                                                font.weight: Font.Bold
-                                                elide: Text.ElideRight
-                                                horizontalAlignment: Text.AlignHCenter
+                                                spacing: 3
+
+                                                StudioIcon {
+                                                    name: "transition"
+                                                    size: 10
+                                                    iconColor: "#FFFFFF"
+                                                }
+
+                                                Text {
+                                                    visible: trPill.width > 42
+                                                    text: trPill.modelData.label
+                                                    color: "#FFFFFF"
+                                                    font.family: Theme.fontUi
+                                                    font.pixelSize: 9
+                                                    font.weight: Font.DemiBold
+                                                    elide: Text.ElideRight
+                                                    Layout.maximumWidth: Math.max(12, trPill.width - 20)
+                                                }
                                             }
 
                                             MouseArea {
                                                 anchors.fill: parent
                                                 cursorShape: Qt.PointingHandCursor
-                                                onClicked: panel.workspace.timeline.selectTransition(trPill.modelData.transitionId)
+                                                onClicked: function(mouse) {
+                                                    void(mouse)
+                                                    panel.workspace.timeline.selectTransition(trPill.modelData.transitionId)
+                                                }
                                             }
                                         }
                                     }
@@ -1229,18 +1708,80 @@ Rectangle {
                         }
                     }
 
-                    // Live Snap Guide Line
+                    TimelineMarkers {
+                        anchors.fill: parent
+                        z: 34
+                        workspace: panel.workspace
+                        pps: panel.pps
+                        rulerHeight: panel.rulerHeight
+                        viewX: timelineScroll.contentX
+                        viewWidth: timelineScroll.width
+                    }
+
+                    // Live Snap Guide Hairline
                     Rectangle {
                         visible: panel.workspace.timeline.activeSnapGuideSeconds >= 0.0
                         x: Math.round(panel.workspace.timeline.activeSnapGuideSeconds * panel.pps)
                         y: 0
                         width: 1
                         height: parent.height
-                        color: "#22D3EE"
+                        color: Theme.snapGuide
                         z: 30
                     }
 
-                    // Master Playhead Needle
+                    // Video Cover Ruler Flag (Monochrome Camera SVG — zero emojis)
+                    Item {
+                        visible: panel.workspace.project.hasCoverFrame
+                        x: Math.round(panel.workspace.project.coverFrameSeconds * panel.pps)
+                        y: 0
+                        width: 1
+                        height: parent.height
+                        z: 35
+
+                        Rectangle {
+                            x: 0
+                            y: 3
+                            radius: 3
+                            color: Theme.warningSubtle
+                            border.color: Theme.warning
+                            implicitWidth: coverRow.implicitWidth + 8
+                            implicitHeight: 15
+
+                            RowLayout {
+                                id: coverRow
+                                anchors.centerIn: parent
+                                spacing: 3
+                                StudioIcon { name: "camera"; size: 9; iconColor: "#FDE68A" }
+                                Text {
+                                    text: "COVER"
+                                    color: "#FDE68A"
+                                    font.family: Theme.fontUi
+                                    font.pixelSize: 8
+                                    font.weight: Font.Bold
+                                }
+                            }
+
+                            MouseArea {
+                                anchors.fill: parent
+                                cursorShape: Qt.PointingHandCursor
+                                onClicked: function(mouse) {
+                                    void(mouse)
+                                    panel.workspace.playback.seekSeconds(
+                                        panel.workspace.project.coverFrameSeconds)
+                                }
+                            }
+                        }
+
+                        Rectangle {
+                            x: 0
+                            y: 0
+                            width: 1
+                            height: parent.height
+                            color: "#77F59E0B"
+                        }
+                    }
+
+                    // Sleek 1.5px Playhead Needle with Downward Pentagon Head
                     Item {
                         x: Math.round(panel.workspace.playback.playheadSeconds * panel.pps)
                         y: 0
@@ -1248,21 +1789,30 @@ Rectangle {
                         height: parent.height
                         z: 40
 
-                        Rectangle {
-                            x: -5
-                            y: 0
+                        Shape {
+                            x: -5.5
+                            y: 1
                             width: 11
-                            height: 11
-                            radius: 2
-                            color: "#EF4444"
+                            height: 13
+                            preferredRendererType: Shape.CurveRenderer
+
+                            ShapePath {
+                                strokeWidth: 0
+                                strokeColor: "transparent"
+                                fillColor: Theme.playhead
+
+                                PathSvg {
+                                    path: "M 0 0 L 11 0 L 11 7.5 L 5.5 13 L 0 7.5 Z"
+                                }
+                            }
                         }
 
                         Rectangle {
-                            x: 0
-                            y: 0
-                            width: 2
-                            height: parent.height
-                            color: "#EF4444"
+                            x: -0.5
+                            y: 12
+                            width: 1.5
+                            height: parent.height - 12
+                            color: Theme.playhead
                         }
                     }
                 }

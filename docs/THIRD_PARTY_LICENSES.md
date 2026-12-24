@@ -32,7 +32,7 @@ This document records all third-party libraries, tools, and codec dependencies l
 | :--- | :--- | :--- | :--- | :--- |
 | **`dav1d`** (`ffmpeg[dav1d]`) | Step 1.8 *(if needed)* | **BSD-2-Clause** | Deferred | High-speed software AV1 decoding fallback (deferred from Step 1.1 to keep initial `vcpkg` build free of Meson build overhead). |
 | **`libopenh264`** (`ffmpeg[openh264]`) | Step 1.8 *(optional fallback)* | **BSD-2-Clause** *(source code license)* | Deferred | Software H.264 fallback if OS `Media Foundation` (`h264_mf`) or HW encoders (`QSV`/`AMF`) are unavailable. **See Patent Notice below.** |
-| **`RNNoise`** | Step 4.7 | **BSD-3-Clause** | Deferred to Phase 4 | Real-time neural audio noise reduction (`cutpro_audio`). Must be verified and moved to Section 1 when added. |
+| **`RNNoise`** | Step 4.7 | **BSD-3-Clause** | Evaluated — Not Bundled (First-Party C++20 `SpectralDenoiser` + `IDenoiserBackend` used) | `vcpkg` port `rnnoise` (`0.2`) specifies `"supports": "!windows & !arm"` (autotools-only). Step 4.7 implements a zero-allocation first-party C++20 STFT `SpectralDenoiser` (`cutpro_audio`) plus a clean `IDenoiserBackend` / permissive `.onnx` neural denoiser seam with zero external GPL/autotools dependencies. |
 
 ---
 
@@ -47,6 +47,67 @@ CutPro strictly permits **commercial-friendly Apache-2.0 / MIT / BSD** ONNX matt
 - **Strictly Excluded / Prohibited Models**:
   - ❌ **`RobustVideoMatting (RVM)`** — **GPL-3.0** *(copyleft incompatible with CutPro's zero-GPL rule; never bundle, download, or use in CutPro)*
   - ❌ **`RMBG-1.4` (BRIA AI)** — **Non-Commercial Creative Commons / Custom License** *(prohibited for commercial software distribution)*
+
+---
+
+## 2c. Fonts
+
+CutPro ships **no font files**. Built-in text presets refer to fonts installed with Windows by family name. Fonts that a user imports stay in that user's `<appData>/fonts` folder; projects, `.cptpl` templates and `.cptext` presets store only the family name, never the font file or its path. Any font that is bundled later must be verified (e.g. SIL OFL 1.1) and listed here first.
+
+---
+
+## 2d. Music and Sound Effects
+
+CutPro ships **no audio files and no third-party music or samples**. The built-in music and sound effects (`src/audio/library`) are notes and synthesis settings written for CutPro and rendered on the user's computer into `<appData>/sound_library`. Users may use them in personal and commercial videos without credit. Voice isolation, voice enhancement, the voice changer, beat detection and loudness measurement are first-party C++ code without model files. Any recording, sample pack or model that is added later must be verified and listed here first.
+
+Music that a user imports stays the user's responsibility; the project stores an optional license/credit note per media file.
+
+---
+
+## 2e. Speech Voices and Translation Models
+
+- **Text-to-speech** uses the voices installed in the user's Windows through the `Windows.Media.SpeechSynthesis` API (C++/WinRT headers of the Windows SDK, `windowsapp` import library). CutPro ships **no voice data**. The voices stay under the license terms of Windows; review those terms for commercial use of recorded speech before a commercial release.
+- **Subtitle translation** runs OPUS-MT / Marian models in ONNX format that the user places in `<appData>/models/translation/<model folder>`. CutPro **ships and downloads none**. The license differs per model (it is stated on each model's page), so only models with a commercial-friendly license (Apache-2.0, MIT, BSD, CC-BY-4.0 with attribution) may be bundled or recommended, and each one must be listed here first.
+- The SentencePiece model reader, the translation decoder and the lyrics/speech alignment are first-party C++ code; the SentencePiece and Marian libraries are not linked.
+
+---
+
+## 2f. Picture Editing and Generation
+
+- Enhancing, denoising, upscaling, object and text removal, retouching, cutouts, collages and design templates are **first-party C++ code without model files**. Stock pictures are described in 2g.
+- **Faces** are found with `Windows.Media.FaceAnalysis` and **text** with `Windows.Media.Ocr`. Both are part of the user's Windows and run on the computer itself.
+- Optional ONNX models are placed by the user. CutPro **ships and downloads none**. Licenses as stated on the model pages (December 2026); verify again before bundling or recommending one:
+
+| Model | Folder | Used for | Stated license |
+| :--- | :--- | :--- | :--- |
+| LaMa (`Carve/LaMa-ONNX`) | `<appData>/models/images` | Object and text removal | Apache-2.0 |
+| Real-ESRGAN x4 | `<appData>/models/images` | Upscaling | BSD-3-Clause |
+| LCM Dreamshaper v7 (ONNX) | `<appData>/models/image-generation/<model>` | Picture generation | Tagged MIT, but derived from Stable Diffusion 1.5 |
+
+- **Stable Diffusion 1.x and models derived from it** carry the CreativeML **OpenRAIL-M** license, which restricts some uses. It is **not** one of the permissive licenses that Rule 4 accepts, so these weights must **not be bundled or offered for download**, whatever tag a converted copy carries, without a legal review. Users who install such a model accept its license themselves.
+- The CLIP tokenizer and the LCM/DDIM samplers are first-party C++ code; no diffusion library is linked.
+
+---
+
+## 2g. Templates, Stock Library, Stickers and Previews
+
+CutPro ships **no third-party footage, photos, stickers or templates**, and downloads none.
+
+- **Stock videos and pictures** (`src/core/model/stock_catalog.cpp`, `src/render/shaders/stock`) are scenes drawn by GLSL shaders written for CutPro. They are rendered on the user's computer into `<appData>/stock_library` and are free to use in any video without credit.
+- **Stickers** (`assets/stickers`, `src/render/passes/sticker_cache.cpp`) are first-party SVG and QPainter drawings. They contain no brand logos.
+- **Video templates** (`src/core/model/video_template_catalog.cpp`) are first-party layouts that use the built-in titles, stickers, filters, transitions and music. Media that a user puts into a template keeps its own licence.
+- **Filters, effects and transitions** are first-party GLSL. No third-party LUT files are included.
+
+---
+
+## 2h. Export, Conversion and Sharing
+
+No library was added for these features.
+
+- **H.264, HEVC and AV1** are encoded by the graphics driver (`*_amf`, `*_qsv`) or by the user's Windows (`*_mf`). CutPro contains no software encoder for them and says so when a computer cannot encode a format.
+- **ProRes** uses `prores_ks` from the LGPL build of FFmpeg. ProRes is a trademark of Apple Inc.; this encoder is **not certified by Apple**. Do not claim certification, and include ProRes in the review of section 4.
+- **MP4 and MOV** files are written by FFmpeg (`avformat`).
+- **Sharing** uses the share window of Windows (`Windows.ApplicationModel.DataTransfer`, C++/WinRT headers of the Windows SDK, `windowsapp` import library). For websites CutPro opens the public page in the user's browser. It holds no accounts, keys or platform SDKs, and uploads nothing itself. Names of platforms are used as plain text, without logos.
 
 ---
 

@@ -47,9 +47,9 @@ Clip makeMediaClip(const char* clipId,
 }
 
 TEST(TransitionsAndFiltersCoreTest, TransitionAndFilterCatalogIntegrityAndParameterRoundTrip) {
-    // 1. Transition Catalog: 11 built-in specs (`0..10`)
+    // 1. Transition Catalog: 33 built-in specs (`0..32`), the original eleven at modes `0..10`
     const auto& transitions = TransitionCatalog::builtInTransitions();
-    ASSERT_EQ(transitions.size(), 11u);
+    ASSERT_EQ(transitions.size(), 33u);
 
     std::set<std::string> seenIds;
     std::set<std::string> seenCanonicalIds;
@@ -61,7 +61,7 @@ TEST(TransitionsAndFiltersCoreTest, TransitionAndFilterCatalogIntegrityAndParame
         EXPECT_FALSE(TransitionCatalog::categoryName(spec.category).empty());
         EXPECT_GT(spec.defaultDuration.value(), 0);
         EXPECT_GE(spec.shaderMode, 0);
-        EXPECT_LE(spec.shaderMode, 10);
+        EXPECT_LE(spec.shaderMode, TransitionCatalog::kLastShaderMode);
 
         EXPECT_TRUE(seenIds.insert(spec.id).second) << "Duplicate transition id: " << spec.id;
         EXPECT_TRUE(seenCanonicalIds.insert(spec.canonicalId).second)
@@ -94,9 +94,9 @@ TEST(TransitionsAndFiltersCoreTest, TransitionAndFilterCatalogIntegrityAndParame
     TransitionCatalog::writeSoftness(tr, 0.22f);
     EXPECT_NEAR(TransitionCatalog::readSoftness(tr), 0.22f, 1e-5f);
 
-    // 2. Filter Preset Catalog: 12 categorized presets
+    // 2. Filter Preset Catalog: 33 categorized presets
     const auto& presets = FilterPresetCatalog::builtInPresets();
-    ASSERT_EQ(presets.size(), 12u);
+    ASSERT_EQ(presets.size(), 33u);
 
     std::set<std::string> seenFilterIds;
     std::set<FilterCategory> seenCategories;
@@ -108,7 +108,7 @@ TEST(TransitionsAndFiltersCoreTest, TransitionAndFilterCatalogIntegrityAndParame
         seenCategories.insert(preset.category);
         EXPECT_EQ(FilterPresetCatalog::findPreset(preset.id), &preset);
     }
-    EXPECT_EQ(seenCategories.size(), 4u);
+    EXPECT_EQ(seenCategories.size(), 7u);
     EXPECT_EQ(FilterPresetCatalog::findPreset("unknown_filter"), nullptr);
 
     // Attach, update, evaluate, and remove 1-click filter on `Clip`

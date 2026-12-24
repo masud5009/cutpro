@@ -4,15 +4,38 @@ add_library(cutpro_core STATIC
     time/rational_time.cpp
     math/cubic_bezier.cpp
     math/curve_spline.cpp
+    math/cube_lut.cpp
+    math/auto_color_correction.cpp
+    math/blend_math.cpp
+    math/audio_dsp_math.cpp
     math/text_animation_evaluator.cpp
+    math/text_unit_animation.cpp
+    math/clip_animation_evaluator.cpp
     math/viewport_gizmo_mapper.cpp
     model/time_remap.cpp
     model/speed_ramp_preset_catalog.cpp
+    model/canvas_presets.cpp
     model/project.cpp
     model/background_removal.cpp
     model/transition_catalog.cpp
+    model/custom_transition_preset.cpp
+    model/caption_text.cpp
+    model/image_edit.cpp
+    model/design_catalog.cpp
+    model/stock_catalog.cpp
+    model/video_template_catalog.cpp
+    model/text_preset.cpp
     model/filter_preset_catalog.cpp
+    model/color_grade_ops.cpp
     model/keyframe_ops.cpp
+    model/mask_ops.cpp
+    model/vfx_effects.cpp
+    model/video_fx_catalog.cpp
+    timeline/audio_ops.cpp
+    timeline/caption_ops.cpp
+    timeline/clip_edit_ops.cpp
+    timeline/multicam_ops.cpp
+    timeline/transcript_ops.cpp
     timeline/link_group.cpp
     timeline/timeline_ops.cpp
     timeline/trim_tools.cpp
@@ -26,10 +49,23 @@ add_library(cutpro_core STATIC
     commands/keyframe_commands.cpp
     commands/template_commands.cpp
     commands/caption_commands.cpp
+    commands/image_commands.cpp
     commands/matting_commands.cpp
+    commands/color_grade_commands.cpp
+    commands/nesting_commands.cpp
+    commands/marker_commands.cpp
+    commands/mask_commands.cpp
+    commands/audio_commands.cpp
+    commands/sequence_settings_commands.cpp
+    commands/clipboard_and_group_commands.cpp
+    commands/vfx_and_scene_commands.cpp
+    commands/video_fx_commands.cpp
+    commands/clip_animation_commands.cpp
     serialization/project_serializer.cpp
     serialization/template_serializer.cpp
     serialization/subtitle_io.cpp
+    serialization/transition_preset_serializer.cpp
+    serialization/text_preset_serializer.cpp
     jobs/memory_budget_manager.cpp
     jobs/scrub_coalescer.cpp
 )

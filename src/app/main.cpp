@@ -7,6 +7,7 @@
 #include <QCoreApplication>
 #include <QGuiApplication>
 #include <QQmlApplicationEngine>
+#include <QQuickImageProvider>
 #include <QQuickStyle>
 #include <QTimer>
 #include <QVariantMap>
@@ -49,6 +50,12 @@ int main(int argc, char* argv[]) {
         []() { QCoreApplication::exit(1); },
         Qt::QueuedConnection);
 
+    engine.addImageProvider(
+        QString::fromLatin1(cutpro::app::TextPresetController::kImageProviderId),
+        workspace.textPresets()->createImageProvider());
+    engine.addImageProvider(
+        QString::fromLatin1(cutpro::app::LibraryPreviews::kImageProviderId),
+        workspace.library()->createImageProvider());
     engine.setInitialProperties(QVariantMap{
         {QStringLiteral("workspace"), QVariant::fromValue(&workspace)},
     });

@@ -18,6 +18,15 @@ namespace cutpro::core {
 // CycleDetected, or InvalidArgument on invalid input.
 [[nodiscard]] Result<Project> deserializeProjectFromJson(std::string_view jsonText);
 
+// One clip in the project's own clip format, for files that embed a clip (`.cptext` presets).
+[[nodiscard]] Result<std::string> serializeClipToJson(const Clip& clip, int indent = 2);
+[[nodiscard]] Result<Clip> deserializeClipFromJson(std::string_view jsonText);
+
+// The recipe of an edited picture as compact JSON. Equal recipes give equal text, so it also serves
+// as the key of the finished file.
+[[nodiscard]] std::string imageEditToJson(const ImageEdit& edit);
+[[nodiscard]] Result<ImageEdit> imageEditFromJson(std::string_view jsonText);
+
 // Atomically writes a Project to `filePath` (writes to a temporary sibling file in the same
 // directory, flushes, closes, and atomically renames over `filePath`).
 [[nodiscard]] Result<void> saveProjectToFile(const Project& project,

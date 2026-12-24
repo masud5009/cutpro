@@ -1,11 +1,18 @@
 #include <cutpro/core/serialization/project_serializer.h>
 
+#include <cutpro/core/model/color_grade_ops.h>
+
+#include <cutpro/core/math/clip_animation_evaluator.h>
+#include <cutpro/core/model/canvas_presets.h>
+
 #include <nlohmann/json.hpp>
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <fstream>
 #include <sstream>
+#include <utility>
 
 namespace cutpro::core {
 
@@ -150,6 +157,18 @@ using Json = nlohmann::json;
         case BlendMode::Difference: return "difference";
         case BlendMode::Exclusion: return "exclusion";
         case BlendMode::Luminosity: return "luminosity";
+        case BlendMode::LinearBurn: return "linear_burn";
+        case BlendMode::DarkerColor: return "darker_color";
+        case BlendMode::LighterColor: return "lighter_color";
+        case BlendMode::VividLight: return "vivid_light";
+        case BlendMode::LinearLight: return "linear_light";
+        case BlendMode::PinLight: return "pin_light";
+        case BlendMode::HardMix: return "hard_mix";
+        case BlendMode::Subtract: return "subtract";
+        case BlendMode::Divide: return "divide";
+        case BlendMode::Hue: return "hue";
+        case BlendMode::Saturation: return "saturation";
+        case BlendMode::Color: return "color";
     }
     return "normal";
 }
@@ -163,12 +182,24 @@ using Json = nlohmann::json;
     if (s == "hard_light") return BlendMode::HardLight;
     if (s == "color_dodge") return BlendMode::ColorDodge;
     if (s == "color_burn") return BlendMode::ColorBurn;
-    if (s == "add") return BlendMode::Add;
+    if (s == "add" || s == "linear_dodge") return BlendMode::Add;
     if (s == "darken") return BlendMode::Darken;
     if (s == "lighten") return BlendMode::Lighten;
     if (s == "difference") return BlendMode::Difference;
     if (s == "exclusion") return BlendMode::Exclusion;
     if (s == "luminosity") return BlendMode::Luminosity;
+    if (s == "linear_burn") return BlendMode::LinearBurn;
+    if (s == "darker_color") return BlendMode::DarkerColor;
+    if (s == "lighter_color") return BlendMode::LighterColor;
+    if (s == "vivid_light") return BlendMode::VividLight;
+    if (s == "linear_light") return BlendMode::LinearLight;
+    if (s == "pin_light") return BlendMode::PinLight;
+    if (s == "hard_mix") return BlendMode::HardMix;
+    if (s == "subtract") return BlendMode::Subtract;
+    if (s == "divide") return BlendMode::Divide;
+    if (s == "hue") return BlendMode::Hue;
+    if (s == "saturation") return BlendMode::Saturation;
+    if (s == "color") return BlendMode::Color;
     return Err(ErrorCode::ParseError, "Unknown BlendMode: " + std::string(s));
 }
 
@@ -236,6 +267,7 @@ using Json = nlohmann::json;
     switch (v) {
         case FrameBlendMode::Nearest: return "nearest";
         case FrameBlendMode::FrameBlend: return "frame_blend";
+        case FrameBlendMode::OpticalFlow: return "optical_flow";
     }
     return "nearest";
 }
@@ -243,6 +275,7 @@ using Json = nlohmann::json;
 [[nodiscard]] Result<FrameBlendMode> parseFrameBlendMode(std::string_view s) {
     if (s == "nearest") return FrameBlendMode::Nearest;
     if (s == "frame_blend") return FrameBlendMode::FrameBlend;
+    if (s == "optical_flow") return FrameBlendMode::OpticalFlow;
     return Err(ErrorCode::ParseError, "Unknown FrameBlendMode: " + std::string(s));
 }
 
@@ -276,6 +309,22 @@ using Json = nlohmann::json;
     if (s == "subtract") return MaskCombineMode::Subtract;
     if (s == "intersect") return MaskCombineMode::Intersect;
     return Err(ErrorCode::ParseError, "Unknown MaskCombineMode: " + std::string(s));
+}
+
+[[nodiscard]] const char* toString(TrackerBindingMode v) noexcept {
+    switch (v) {
+        case TrackerBindingMode::Position: return "position";
+        case TrackerBindingMode::PositionScale: return "position_scale";
+        case TrackerBindingMode::PositionScaleRotation: return "position_scale_rotation";
+    }
+    return "position_scale_rotation";
+}
+
+[[nodiscard]] Result<TrackerBindingMode> parseTrackerBindingMode(std::string_view s) {
+    if (s == "position") return TrackerBindingMode::Position;
+    if (s == "position_scale") return TrackerBindingMode::PositionScale;
+    if (s == "position_scale_rotation") return TrackerBindingMode::PositionScaleRotation;
+    return Err(ErrorCode::ParseError, "Unknown TrackerBindingMode: " + std::string(s));
 }
 
 [[nodiscard]] const char* toString(CutAlignment v) noexcept {
@@ -318,7 +367,7 @@ using Json = nlohmann::json;
     switch (v) {
         case NoiseReductionMode::Off: return "off";
         case NoiseReductionMode::Spectral: return "spectral";
-        case NoiseReductionMode::AiRnnoise: return "ai_rnnoise";
+        case NoiseReductionMode::AiOnnx: return "ai_onnx";
     }
     return "off";
 }
@@ -326,7 +375,7 @@ using Json = nlohmann::json;
 [[nodiscard]] Result<NoiseReductionMode> parseNoiseReductionMode(std::string_view s) {
     if (s == "off") return NoiseReductionMode::Off;
     if (s == "spectral") return NoiseReductionMode::Spectral;
-    if (s == "ai_rnnoise") return NoiseReductionMode::AiRnnoise;
+    if (s == "ai_onnx" || s == "ai_rnnoise") return NoiseReductionMode::AiOnnx;
     return Err(ErrorCode::ParseError, "Unknown NoiseReductionMode: " + std::string(s));
 }
 
@@ -828,6 +877,18 @@ template <typename T>
     if (tr.scaleY != defaultOne) {
         out["scaleY"] = animatableToJson(tr.scaleY);
     }
+    if (tr.rotateXDegrees != defaultZero) {
+        out["rotateXDegrees"] = animatableToJson(tr.rotateXDegrees);
+    }
+    if (tr.rotateYDegrees != defaultZero) {
+        out["rotateYDegrees"] = animatableToJson(tr.rotateYDegrees);
+    }
+    if (std::abs(tr.perspectiveStrength - 1.0f) > 1e-6f) {
+        out["perspectiveStrength"] = tr.perspectiveStrength;
+    }
+    if (tr.zDepthOffset != defaultZero) {
+        out["zDepthOffset"] = animatableToJson(tr.zDepthOffset);
+    }
     return out;
 }
 
@@ -895,6 +956,27 @@ template <typename T>
         if (!sy) return Err(sy.error().code, sy.error().message);
         tr.scaleY = sy.value();
     }
+    if (const auto rxIt = j.find("rotateXDegrees"); rxIt != j.end() && !rxIt->is_null()) {
+        const auto rx = animatableFromJson<float>(*rxIt);
+        if (!rx) return Err(rx.error().code, rx.error().message);
+        tr.rotateXDegrees = rx.value();
+    }
+    if (const auto ryIt = j.find("rotateYDegrees"); ryIt != j.end() && !ryIt->is_null()) {
+        const auto ry = animatableFromJson<float>(*ryIt);
+        if (!ry) return Err(ry.error().code, ry.error().message);
+        tr.rotateYDegrees = ry.value();
+    }
+    if (const auto psIt = j.find("perspectiveStrength"); psIt != j.end() && !psIt->is_null()) {
+        if (!psIt->is_number()) {
+            return Err(ErrorCode::ParseError, "Transform2D.perspectiveStrength must be number");
+        }
+        tr.perspectiveStrength = std::clamp(psIt->get<float>(), 0.1f, 2.5f);
+    }
+    if (const auto zdIt = j.find("zDepthOffset"); zdIt != j.end() && !zdIt->is_null()) {
+        const auto zd = animatableFromJson<float>(*zdIt);
+        if (!zd) return Err(zd.error().code, zd.error().message);
+        tr.zDepthOffset = zd.value();
+    }
 
     tr.position = pos.value();
     tr.scale = sc.value();
@@ -922,13 +1004,24 @@ template <typename T>
         {"trackerBinding", nullptr},
     };
     if (m.trackerBinding.has_value()) {
-        out["trackerBinding"] = Json{
+        Json tbJson{
             {"trackerId", m.trackerBinding->trackerId},
+            {"mode", toString(m.trackerBinding->mode)},
             {"trackPosition", m.trackerBinding->trackPosition},
             {"trackScale", m.trackerBinding->trackScale},
             {"trackRotation", m.trackerBinding->trackRotation},
+            {"referenceOffset", toJson(m.trackerBinding->referenceOffset)},
+            {"roiRect", toJson(m.trackerBinding->roiRect)},
             {"trackedTransform", toJson(m.trackerBinding->trackedTransform)},
+            {"keyframeRange", nullptr},
         };
+        if (m.trackerBinding->keyframeRange.has_value()) {
+            tbJson["keyframeRange"] = Json{
+                {"start", toJson(m.trackerBinding->keyframeRange->start())},
+                {"duration", toJson(m.trackerBinding->keyframeRange->duration())},
+            };
+        }
+        out["trackerBinding"] = std::move(tbJson);
     }
     return out;
 }
@@ -1001,7 +1094,50 @@ template <typename T>
         const auto tt = transformFromJson(**ttF);
         if (!tt) return Err(tt.error().code, tt.error().message);
 
-        m.trackerBinding = TrackerBinding{tid.value(), tp.value(), ts.value(), tr.value(), tt.value()};
+        TrackerBinding tb;
+        tb.trackerId = tid.value();
+        tb.trackPosition = tp.value();
+        tb.trackScale = ts.value();
+        tb.trackRotation = tr.value();
+        tb.mode = TrackerBinding::modeFromFlags(tb.trackScale, tb.trackRotation);
+        tb.trackedTransform = tt.value();
+
+        if (const auto mIt = tbIt->find("mode"); mIt != tbIt->end() && !mIt->is_null()) {
+            if (!mIt->is_string()) {
+                return Err(ErrorCode::ParseError, "TrackerBinding.mode must be string");
+            }
+            const auto pm = parseTrackerBindingMode(mIt->get<std::string>());
+            if (!pm) return Err(pm.error().code, pm.error().message);
+            tb.mode = pm.value();
+        }
+        if (const auto roIt = tbIt->find("referenceOffset");
+            roIt != tbIt->end() && !roIt->is_null()) {
+            const auto ro = vec2FromJson(*roIt);
+            if (!ro) return Err(ro.error().code, ro.error().message);
+            tb.referenceOffset = ro.value();
+        }
+        if (const auto roiIt = tbIt->find("roiRect");
+            roiIt != tbIt->end() && !roiIt->is_null()) {
+            const auto rr = rectFromJson(*roiIt);
+            if (!rr) return Err(rr.error().code, rr.error().message);
+            tb.roiRect = rr.value();
+        }
+        if (const auto krIt = tbIt->find("keyframeRange");
+            krIt != tbIt->end() && !krIt->is_null()) {
+            if (!krIt->is_object()) {
+                return Err(ErrorCode::ParseError, "TrackerBinding.keyframeRange must be object");
+            }
+            const auto stF = requireField(*krIt, "start", "TrackerBinding.keyframeRange");
+            if (!stF) return Err(stF.error().code, stF.error().message);
+            const auto duF = requireField(*krIt, "duration", "TrackerBinding.keyframeRange");
+            if (!duF) return Err(duF.error().code, duF.error().message);
+            const auto st = rationalTimeFromJson(**stF);
+            if (!st) return Err(st.error().code, st.error().message);
+            const auto du = rationalTimeFromJson(**duF);
+            if (!du) return Err(du.error().code, du.error().message);
+            tb.keyframeRange = TimeRange{st.value(), du.value()};
+        }
+        m.trackerBinding = std::move(tb);
     }
 
     return m;
@@ -1073,7 +1209,7 @@ template <typename T>
 }
 
 [[nodiscard]] Json toJson(const ColorGrade& cg) {
-    return Json{
+    Json obj{
         {"enabled", cg.enabled},
         {"basic",
          Json{
@@ -1114,6 +1250,25 @@ template <typename T>
              {"intensity", animatableToJson(cg.lut.intensity)},
          }},
     };
+    // Optional schema-v1 additions: written only when used, neutral when absent
+    if (cg.sharpen != 0.0f) {
+        obj["sharpen"] = cg.sharpen;
+    }
+    if (cg.hslSecondary != HslSecondary{}) {
+        Json hsl = Json::object();
+        for (std::size_t i = 0; i < kHslColorRangeCount; ++i) {
+            const HslRangeAdjustment& a = cg.hslSecondary.ranges[i];
+            if (a != HslRangeAdjustment{}) {
+                hsl[std::string(hslColorRangeId(static_cast<HslColorRange>(i)))] = Json{
+                    {"hueShift", a.hueShift},
+                    {"saturationShift", a.saturationShift},
+                    {"lightnessShift", a.lightnessShift},
+                };
+            }
+        }
+        obj["hslSecondary"] = std::move(hsl);
+    }
+    return obj;
 }
 
 [[nodiscard]] Result<ColorGrade> colorGradeFromJson(const Json& j) {
@@ -1195,11 +1350,42 @@ template <typename T>
     cg.lut.enabled = lutEn.value();
     cg.lut.lutPath = utf8StringToPath(lutPathStr.value());
     cg.lut.intensity = lutInt.value();
+
+    if (j.contains("sharpen")) {
+        const auto v = requireNumber(j, "sharpen", "ColorGrade");
+        if (!v) return Err(v.error().code, v.error().message);
+        cg.sharpen = static_cast<float>(std::clamp(v.value(), 0.0, 1.0));
+    }
+    if (j.contains("hslSecondary")) {
+        const Json& hj = j.at("hslSecondary");
+        if (!hj.is_object()) {
+            return Err(ErrorCode::ParseError, "Field 'hslSecondary' in ColorGrade must be an object");
+        }
+        for (std::size_t i = 0; i < kHslColorRangeCount; ++i) {
+            const std::string id(hslColorRangeId(static_cast<HslColorRange>(i)));
+            if (!hj.contains(id)) {
+                continue;
+            }
+            const Json& rj = hj.at(id);
+            HslRangeAdjustment& a = cg.hslSecondary.ranges[i];
+            for (const auto& [key, dst] : {std::pair{"hueShift", &a.hueShift},
+                                           std::pair{"saturationShift", &a.saturationShift},
+                                           std::pair{"lightnessShift", &a.lightnessShift}}) {
+                const auto v = requireNumber(rj, key, "HslSecondary");
+                if (!v) return Err(v.error().code, v.error().message);
+                *dst = static_cast<float>(std::clamp(v.value(), -1.0, 1.0));
+            }
+        }
+    }
     return cg;
 }
 
 [[nodiscard]] Json toJson(const NoiseReductionSettings& nr) {
-    return Json{{"mode", toString(nr.mode)}, {"strength", nr.strength}};
+    Json obj{{"mode", toString(nr.mode)}, {"strength", nr.strength}};
+    if (!nr.modelPath.empty()) {
+        obj["modelPath"] = pathToUtf8String(nr.modelPath);
+    }
+    return obj;
 }
 
 [[nodiscard]] Result<NoiseReductionSettings> noiseReductionFromJson(const Json& j) {
@@ -1209,10 +1395,168 @@ template <typename T>
     if (!mode) return Err(mode.error().code, mode.error().message);
     const auto str = requireNumber(j, "strength", "NoiseReductionSettings");
     if (!str) return Err(str.error().code, str.error().message);
-    return NoiseReductionSettings{mode.value(), static_cast<float>(str.value())};
+
+    NoiseReductionSettings out{mode.value(), static_cast<float>(str.value()), {}};
+    if (const auto mpIt = j.find("modelPath"); mpIt != j.end() && !mpIt->is_null()) {
+        if (!mpIt->is_string()) {
+            return Err(ErrorCode::ParseError, "NoiseReductionSettings.modelPath must be string");
+        }
+        out.modelPath = utf8StringToPath(mpIt->get<std::string>());
+    }
+    return out;
 }
 
-[[nodiscard]] Json toJson(const AudioChannelStrip& strip) {
+template <typename E, std::size_t N>
+[[nodiscard]] std::string enumName(const std::pair<E, std::string_view> (&names)[N], E value) {
+    for (const auto& [v, name] : names) {
+        if (v == value) {
+            return std::string(name);
+        }
+    }
+    return std::string(names[0].second);
+}
+
+// Optional fields of one nested style object: absent keys keep the default, numbers are clamped,
+// and wrong types or unknown names are errors. The first error sticks.
+class OptionalFieldReader {
+public:
+    OptionalFieldReader(const Json& parent, const char* key, const char* owner = "CaptionStyle.")
+        : owner_(owner), context_(key) {
+        const auto it = parent.find(key);
+        if (it == parent.end() || it->is_null()) {
+            return;
+        }
+        if (!it->is_object()) {
+            fail("must be an object");
+            return;
+        }
+        obj_ = &*it;
+    }
+
+    OptionalFieldReader& number(const char* key, float lo, float hi, float& dst) {
+        if (const Json* v = find(key)) {
+            if (!v->is_number() || !std::isfinite(v->get<double>())) {
+                fail(std::string(key) + " must be a number");
+            } else {
+                dst = static_cast<float>(std::clamp(
+                    v->get<double>(), static_cast<double>(lo), static_cast<double>(hi)));
+            }
+        }
+        return *this;
+    }
+
+    OptionalFieldReader& boolean(const char* key, bool& dst) {
+        if (const Json* v = find(key)) {
+            if (!v->is_boolean()) {
+                fail(std::string(key) + " must be true or false");
+            } else {
+                dst = v->get<bool>();
+            }
+        }
+        return *this;
+    }
+
+    OptionalFieldReader& text(const char* key, std::string& dst) {
+        if (const Json* v = find(key)) {
+            if (!v->is_string()) {
+                fail(std::string(key) + " must be a string");
+            } else {
+                dst = v->get<std::string>();
+            }
+        }
+        return *this;
+    }
+
+    OptionalFieldReader& color(const char* key, ColorRGBA& dst) {
+        if (const Json* v = find(key)) {
+            const auto c = colorFromJson(*v);
+            if (!c) {
+                fail(std::string(key) + ": " + c.error().message);
+            } else {
+                dst = c.value();
+            }
+        }
+        return *this;
+    }
+
+    OptionalFieldReader& time(const char* key, RationalTime& dst) {
+        if (const Json* v = find(key)) {
+            const auto t = rationalTimeFromJson(*v);
+            if (!t) {
+                fail(std::string(key) + ": " + t.error().message);
+            } else if (t->value() <= 0) {
+                fail(std::string(key) + " must be positive");
+            } else {
+                dst = t.value();
+            }
+        }
+        return *this;
+    }
+
+    template <typename E, std::size_t N>
+    OptionalFieldReader& name(const char* key,
+                              const std::pair<E, std::string_view> (&names)[N],
+                              E& dst) {
+        if (const Json* v = find(key)) {
+            if (v->is_string()) {
+                for (const auto& [value, text] : names) {
+                    if (v->get_ref<const std::string&>() == text) {
+                        dst = value;
+                        return *this;
+                    }
+                }
+            }
+            fail(std::string(key) + " is not a known name");
+        }
+        return *this;
+    }
+
+    [[nodiscard]] Result<void> result() const {
+        return error_.empty() ? Result<void>::ok()
+                              : Result<void>(Err(ErrorCode::ParseError, error_));
+    }
+
+private:
+    [[nodiscard]] const Json* find(const char* key) const {
+        if (obj_ == nullptr || !error_.empty()) {
+            return nullptr;
+        }
+        const auto it = obj_->find(key);
+        return it != obj_->end() ? &*it : nullptr;
+    }
+    void fail(const std::string& what) {
+        error_ = std::string(owner_) + context_ + " " + what;
+    }
+
+    const char* owner_;
+    const char* context_;
+    const Json* obj_ = nullptr;
+    std::string error_;
+};
+
+constexpr std::pair<StemMode, std::string_view> kStemModeNames[] = {
+    {StemMode::FullMix, "full_mix"},
+    {StemMode::Vocals, "vocals"},
+    {StemMode::Background, "background"},
+};
+
+constexpr std::pair<VoiceCharacter, std::string_view> kVoiceCharacterNames[] = {
+    {VoiceCharacter::None, "none"},
+    {VoiceCharacter::Deep, "deep"},
+    {VoiceCharacter::High, "high"},
+    {VoiceCharacter::Chipmunk, "chipmunk"},
+    {VoiceCharacter::Monster, "monster"},
+    {VoiceCharacter::Robot, "robot"},
+    {VoiceCharacter::Alien, "alien"},
+    {VoiceCharacter::Telephone, "telephone"},
+    {VoiceCharacter::Radio, "radio"},
+    {VoiceCharacter::Megaphone, "megaphone"},
+    {VoiceCharacter::Echo, "echo"},
+    {VoiceCharacter::Cave, "cave"},
+    {VoiceCharacter::Underwater, "underwater"},
+};
+
+[[nodiscard]] Json channelStripToJson(const AudioChannelStrip& strip) {
     Json bands = Json::array();
     for (const ParametricEqBand& b : strip.eqBands) {
         bands.push_back(Json{
@@ -1224,6 +1568,8 @@ template <typename T>
         });
     }
     return Json{
+        {"muted", strip.muted},
+        {"eqEnabled", strip.eqEnabled},
         {"gainDb", animatableToJson(strip.gainDb)},
         {"pan", animatableToJson(strip.pan)},
         {"eqBands", std::move(bands)},
@@ -1247,8 +1593,33 @@ template <typename T>
     };
 }
 
+[[nodiscard]] Json toJson(const AudioChannelStrip& strip) {
+    Json out = channelStripToJson(strip);
+    if (const DuckingSettings& d = strip.ducking; d != DuckingSettings{}) {
+        out["ducking"] = Json{{"enabled", d.enabled},
+                              {"amountDb", d.amountDb},
+                              {"thresholdDb", d.thresholdDb},
+                              {"attackMs", d.attackMs},
+                              {"releaseMs", d.releaseMs},
+                              {"keyTrackId", d.keyTrackId.value()}};
+    }
+    return out;
+}
+
 [[nodiscard]] Result<AudioChannelStrip> channelStripFromJson(const Json& j) {
     AudioChannelStrip strip;
+    if (const auto mIt = j.find("muted"); mIt != j.end() && !mIt->is_null()) {
+        if (!mIt->is_boolean()) {
+            return Err(ErrorCode::ParseError, "AudioChannelStrip.muted must be boolean");
+        }
+        strip.muted = mIt->get<bool>();
+    }
+    if (const auto eqEnIt = j.find("eqEnabled"); eqEnIt != j.end() && !eqEnIt->is_null()) {
+        if (!eqEnIt->is_boolean()) {
+            return Err(ErrorCode::ParseError, "AudioChannelStrip.eqEnabled must be boolean");
+        }
+        strip.eqEnabled = eqEnIt->get<bool>();
+    }
     const auto gainF = requireField(j, "gainDb", "AudioChannelStrip");
     if (!gainF) return Err(gainF.error().code, gainF.error().message);
     const auto panF = requireField(j, "pan", "AudioChannelStrip");
@@ -1337,11 +1708,243 @@ template <typename T>
     if (!den) return Err(den.error().code, den.error().message);
     strip.denoise = den.value();
 
+    std::string keyTrack;
+    if (const auto r = OptionalFieldReader(j, "ducking", "AudioChannelStrip.")
+                           .boolean("enabled", strip.ducking.enabled)
+                           .number("amountDb", 0.0f, 36.0f, strip.ducking.amountDb)
+                           .number("thresholdDb", -60.0f, -6.0f, strip.ducking.thresholdDb)
+                           .number("attackMs", 5.0f, 1000.0f, strip.ducking.attackMs)
+                           .number("releaseMs", 20.0f, 4000.0f, strip.ducking.releaseMs)
+                           .text("keyTrackId", keyTrack)
+                           .result();
+        !r) {
+        return Err(r.error().code, r.error().message);
+    }
+    strip.ducking.keyTrackId = TrackId{keyTrack};
     return strip;
 }
 
+// Voice, stem, loudness and tone settings of a clip, written only when changed.
+void writeClipVoiceSettings(const AudioClipSettings& a, Json& out) {
+    if (a.stem != StemSettings{}) {
+        out["stem"] = Json{{"mode", enumName(kStemModeNames, a.stem.mode)},
+                           {"strength", a.stem.strength}};
+    }
+    if (a.enhance != VoiceEnhanceSettings{}) {
+        out["enhance"] = Json{{"enabled", a.enhance.enabled}, {"amount", a.enhance.amount}};
+    }
+    if (a.voiceChanger != VoiceChangerSettings{}) {
+        out["voiceChanger"] =
+            Json{{"character", enumName(kVoiceCharacterNames, a.voiceChanger.character)},
+                 {"pitchSemitones", a.voiceChanger.pitchSemitones},
+                 {"mix", a.voiceChanger.mix}};
+    }
+    if (a.loudness != LoudnessSettings{}) {
+        out["loudness"] = Json{{"enabled", a.loudness.enabled},
+                               {"targetLufs", a.loudness.targetLufs},
+                               {"measuredLufs", a.loudness.measuredLufs},
+                               {"gainDb", a.loudness.gainDb}};
+    }
+    if (a.tone != ClipToneSettings{}) {
+        out["tone"] = Json{{"bassDb", a.tone.bassDb},
+                           {"midDb", a.tone.midDb},
+                           {"trebleDb", a.tone.trebleDb}};
+    }
+}
+
+[[nodiscard]] Result<void> readClipVoiceSettings(const Json& j, AudioClipSettings& a) {
+    constexpr const char* kOwner = "AudioClipSettings.";
+    if (auto r = OptionalFieldReader(j, "stem", kOwner)
+                     .name("mode", kStemModeNames, a.stem.mode)
+                     .number("strength", 0.0f, 1.0f, a.stem.strength)
+                     .result();
+        !r) {
+        return r;
+    }
+    if (auto r = OptionalFieldReader(j, "enhance", kOwner)
+                     .boolean("enabled", a.enhance.enabled)
+                     .number("amount", 0.0f, 1.0f, a.enhance.amount)
+                     .result();
+        !r) {
+        return r;
+    }
+    if (auto r = OptionalFieldReader(j, "voiceChanger", kOwner)
+                     .name("character", kVoiceCharacterNames, a.voiceChanger.character)
+                     .number("pitchSemitones", -12.0f, 12.0f, a.voiceChanger.pitchSemitones)
+                     .number("mix", 0.0f, 1.0f, a.voiceChanger.mix)
+                     .result();
+        !r) {
+        return r;
+    }
+    if (auto r = OptionalFieldReader(j, "loudness", kOwner)
+                     .boolean("enabled", a.loudness.enabled)
+                     .number("targetLufs", -40.0f, -5.0f, a.loudness.targetLufs)
+                     .number("measuredLufs", -100.0f, 20.0f, a.loudness.measuredLufs)
+                     .number("gainDb", -40.0f, 40.0f, a.loudness.gainDb)
+                     .result();
+        !r) {
+        return r;
+    }
+    return OptionalFieldReader(j, "tone", kOwner)
+        .number("bassDb", -12.0f, 12.0f, a.tone.bassDb)
+        .number("midDb", -12.0f, 12.0f, a.tone.midDb)
+        .number("trebleDb", -12.0f, 12.0f, a.tone.trebleDb)
+        .result();
+}
+
+constexpr std::pair<TextAccentType, std::string_view> kTextAccentTypeNames[] = {
+    {TextAccentType::None, "none"},
+    {TextAccentType::LeftBar, "left_bar"},
+    {TextAccentType::Underline, "underline"},
+    {TextAccentType::Overline, "overline"},
+    {TextAccentType::Frame, "frame"},
+};
+
+constexpr std::pair<TextUnitAnimationType, std::string_view> kTextUnitAnimationTypeNames[] = {
+    {TextUnitAnimationType::None, "none"},
+    {TextUnitAnimationType::Typewriter, "typewriter"},
+    {TextUnitAnimationType::Fade, "fade"},
+    {TextUnitAnimationType::Rise, "rise"},
+    {TextUnitAnimationType::Drop, "drop"},
+    {TextUnitAnimationType::Slide, "slide"},
+    {TextUnitAnimationType::Pop, "pop"},
+    {TextUnitAnimationType::Spin, "spin"},
+    {TextUnitAnimationType::Wave, "wave"},
+    {TextUnitAnimationType::Highlight, "highlight"},
+};
+
+constexpr std::pair<TextAnimationUnit, std::string_view> kTextAnimationUnitNames[] = {
+    {TextAnimationUnit::Character, "character"},
+    {TextAnimationUnit::Word, "word"},
+    {TextAnimationUnit::Line, "line"},
+};
+
+// Title design fields are written only when changed, so older projects keep their exact JSON.
+void writeTitleDesign(const CaptionStyle& s, Json& out) {
+    if (s.outline != TextOutlineStyle{}) {
+        out["outline"] = Json{{"enabled", s.outline.enabled},
+                              {"color", toJson(s.outline.color)},
+                              {"width", s.outline.width}};
+    }
+    if (s.gradient != TextGradientStyle{}) {
+        out["gradient"] = Json{{"enabled", s.gradient.enabled},
+                               {"endColor", toJson(s.gradient.endColor)},
+                               {"angleDegrees", s.gradient.angleDegrees}};
+    }
+    if (s.extrusion != TextExtrusionStyle{}) {
+        out["extrusion"] = Json{{"enabled", s.extrusion.enabled},
+                                {"color", toJson(s.extrusion.color)},
+                                {"depth", s.extrusion.depth},
+                                {"angleDegrees", s.extrusion.angleDegrees},
+                                {"bevel", s.extrusion.bevel}};
+    }
+    if (s.secondaryLine != TextSecondaryLineStyle{}) {
+        out["secondaryLine"] = Json{{"enabled", s.secondaryLine.enabled},
+                                    {"color", toJson(s.secondaryLine.color)},
+                                    {"sizeScale", s.secondaryLine.sizeScale},
+                                    {"bold", s.secondaryLine.bold},
+                                    {"letterSpacing", s.secondaryLine.letterSpacing}};
+    }
+    if (s.accent != TextAccentStyle{}) {
+        out["accent"] = Json{{"type", enumName(kTextAccentTypeNames, s.accent.type)},
+                             {"color", toJson(s.accent.color)},
+                             {"thickness", s.accent.thickness},
+                             {"gap", s.accent.gap}};
+    }
+    if (s.unitAnimation != TextUnitAnimation{}) {
+        out["unitAnimation"] =
+            Json{{"type", enumName(kTextUnitAnimationTypeNames, s.unitAnimation.type)},
+                 {"unit", enumName(kTextAnimationUnitNames, s.unitAnimation.unit)},
+                 {"duration", toJson(s.unitAnimation.duration)},
+                 {"intensity", s.unitAnimation.intensity},
+                 {"animateOut", s.unitAnimation.animateOut},
+                 {"showCursor", s.unitAnimation.showCursor}};
+    }
+    const CaptionStyle defaults;
+    if (s.keyword != defaults.keyword) {
+        out["keyword"] = Json{{"enabled", s.keyword.enabled},
+                              {"color", toJson(s.keyword.color)},
+                              {"sizeScale", s.keyword.sizeScale}};
+    }
+    if (s.translationLine != defaults.translationLine) {
+        out["translationLine"] = Json{{"enabled", s.translationLine.enabled},
+                                      {"color", toJson(s.translationLine.color)},
+                                      {"sizeScale", s.translationLine.sizeScale},
+                                      {"bold", s.translationLine.bold},
+                                      {"letterSpacing", s.translationLine.letterSpacing}};
+    }
+}
+
+[[nodiscard]] Result<void> readTitleDesign(const Json& j, CaptionStyle& s) {
+    const Result<void> results[] = {
+        OptionalFieldReader(j, "outline")
+            .boolean("enabled", s.outline.enabled)
+            .color("color", s.outline.color)
+            .number("width", 0.0f, TextOutlineStyle::kMaxWidth, s.outline.width)
+            .result(),
+        OptionalFieldReader(j, "gradient")
+            .boolean("enabled", s.gradient.enabled)
+            .color("endColor", s.gradient.endColor)
+            .number("angleDegrees", -360.0f, 360.0f, s.gradient.angleDegrees)
+            .result(),
+        OptionalFieldReader(j, "extrusion")
+            .boolean("enabled", s.extrusion.enabled)
+            .color("color", s.extrusion.color)
+            .number("depth", 0.0f, TextExtrusionStyle::kMaxDepth, s.extrusion.depth)
+            .number("angleDegrees", -360.0f, 360.0f, s.extrusion.angleDegrees)
+            .number("bevel", 0.0f, 1.0f, s.extrusion.bevel)
+            .result(),
+        OptionalFieldReader(j, "secondaryLine")
+            .boolean("enabled", s.secondaryLine.enabled)
+            .color("color", s.secondaryLine.color)
+            .number("sizeScale",
+                    TextSecondaryLineStyle::kMinSizeScale,
+                    TextSecondaryLineStyle::kMaxSizeScale,
+                    s.secondaryLine.sizeScale)
+            .boolean("bold", s.secondaryLine.bold)
+            .number("letterSpacing", -20.0f, 100.0f, s.secondaryLine.letterSpacing)
+            .result(),
+        OptionalFieldReader(j, "accent")
+            .name("type", kTextAccentTypeNames, s.accent.type)
+            .color("color", s.accent.color)
+            .number("thickness", 0.0f, TextAccentStyle::kMaxThickness, s.accent.thickness)
+            .number("gap", 0.0f, TextAccentStyle::kMaxGap, s.accent.gap)
+            .result(),
+        OptionalFieldReader(j, "unitAnimation")
+            .name("type", kTextUnitAnimationTypeNames, s.unitAnimation.type)
+            .name("unit", kTextAnimationUnitNames, s.unitAnimation.unit)
+            .time("duration", s.unitAnimation.duration)
+            .number("intensity", 0.0f, 1.0f, s.unitAnimation.intensity)
+            .boolean("animateOut", s.unitAnimation.animateOut)
+            .boolean("showCursor", s.unitAnimation.showCursor)
+            .result(),
+        OptionalFieldReader(j, "keyword")
+            .boolean("enabled", s.keyword.enabled)
+            .color("color", s.keyword.color)
+            .number("sizeScale",
+                    TextKeywordStyle::kMinSizeScale,
+                    TextKeywordStyle::kMaxSizeScale,
+                    s.keyword.sizeScale)
+            .result(),
+        OptionalFieldReader(j, "translationLine")
+            .boolean("enabled", s.translationLine.enabled)
+            .color("color", s.translationLine.color)
+            .number("sizeScale",
+                    TextSecondaryLineStyle::kMinSizeScale,
+                    TextSecondaryLineStyle::kMaxSizeScale,
+                    s.translationLine.sizeScale)
+            .boolean("bold", s.translationLine.bold)
+            .number("letterSpacing", -20.0f, 100.0f, s.translationLine.letterSpacing)
+            .result(),
+    };
+    for (const Result<void>& r : results) {
+        if (!r) return r;
+    }
+    return Result<void>::ok();
+}
+
 [[nodiscard]] Json toJson(const CaptionStyle& s) {
-    return Json{
+    Json out{
         {"fontFamily", s.fontFamily},
         {"fontSize", s.fontSize},
         {"fillColor", toJson(s.fillColor)},
@@ -1376,6 +1979,8 @@ template <typename T>
         {"wordHighlightPillEnabled", s.wordHighlightPillEnabled},
         {"wordHighlightPillColor", toJson(s.wordHighlightPillColor)},
     };
+    writeTitleDesign(s, out);
+    return out;
 }
 
 [[nodiscard]] Result<CaptionStyle> captionStyleFromJson(const Json& j) {
@@ -1514,24 +2119,42 @@ template <typename T>
         if (!col) return Err(col.error().code, col.error().message);
         s.wordHighlightPillColor = col.value();
     }
+    if (const auto r = readTitleDesign(j, s); !r) {
+        return Err(r.error().code, r.error().message);
+    }
     return s;
 }
+
+constexpr std::pair<CaptionLanguages, std::string_view> kCaptionLanguagesNames[] = {
+    {CaptionLanguages::Both, "both"},
+    {CaptionLanguages::Original, "original"},
+    {CaptionLanguages::Translation, "translation"},
+};
 
 [[nodiscard]] Json toJson(const CaptionSegment& seg) {
     Json words = Json::array();
     for (const TimedWord& w : seg.words) {
-        words.push_back(Json{
+        Json word{
             {"text", w.text},
             {"startOffset", toJson(w.startOffset)},
             {"duration", toJson(w.duration)},
             {"confidence", w.confidence},
-        });
+        };
+        if (w.emphasized) {
+            word["emphasized"] = true;
+        }
+        words.push_back(std::move(word));
     }
-    return Json{
+    Json out{
         {"fullText", seg.fullText},
         {"words", std::move(words)},
         {"style", toJson(seg.style)},
     };
+    if (!seg.translation.empty() || seg.languages != CaptionLanguages::Both) {
+        out["translation"] = Json{{"text", seg.translation},
+                                  {"show", enumName(kCaptionLanguagesNames, seg.languages)}};
+    }
+    return out;
 }
 
 [[nodiscard]] Result<CaptionSegment> captionSegmentFromJson(const Json& j) {
@@ -1561,8 +2184,21 @@ template <typename T>
         if (!st) return Err(st.error().code, st.error().message);
         const auto du = rationalTimeFromJson(**duF);
         if (!du) return Err(du.error().code, du.error().message);
-        seg.words.push_back(
-            TimedWord{txt.value(), st.value(), du.value(), static_cast<float>(conf.value())});
+        TimedWord word{txt.value(), st.value(), du.value(), static_cast<float>(conf.value())};
+        if (const auto em = wj.find("emphasized"); em != wj.end()) {
+            if (!em->is_boolean()) {
+                return Err(ErrorCode::ParseError, "TimedWord.emphasized must be true or false");
+            }
+            word.emphasized = em->get<bool>();
+        }
+        seg.words.push_back(std::move(word));
+    }
+    if (const auto translation = OptionalFieldReader(j, "translation", "CaptionSegment.")
+                                     .text("text", seg.translation)
+                                     .name("show", kCaptionLanguagesNames, seg.languages)
+                                     .result();
+        !translation) {
+        return Err(translation.error().code, translation.error().message);
     }
 
     const auto style = captionStyleFromJson(**styleF);
@@ -1874,7 +2510,7 @@ template <typename T>
     for (const EffectInstance& fx : clip.effects) {
         effects.push_back(toJson(fx));
     }
-    return Json{
+    Json out{
         {"id", clip.id.value()},
         {"name", clip.name},
         {"enabled", clip.enabled},
@@ -1914,7 +2550,56 @@ template <typename T>
              {"edgeExpand", clip.backgroundRemoval.edgeExpand},
              {"invert", clip.backgroundRemoval.invert},
          }},
+        {"stabilization",
+         [&]() {
+             Json sampArr = Json::array();
+             for (const StabilizationSample& sm : clip.stabilization.samples) {
+                 sampArr.push_back(Json{
+                     {"sourcePts", toJson(sm.sourcePts)},
+                     {"translationNorm", toJson(sm.translationNorm)},
+                     {"scale", sm.scale},
+                     {"rotationDegrees", sm.rotationDegrees},
+                     {"confidence", sm.confidence},
+                 });
+             }
+             return Json{
+                 {"enabled", clip.stabilization.enabled},
+                 {"smoothness", clip.stabilization.smoothness},
+                 {"maxAutoCrop", clip.stabilization.maxAutoCrop},
+                 {"edgeMirrorPadding", clip.stabilization.edgeMirrorPadding},
+                 {"sourceFileSizeSnapshot", clip.stabilization.sourceFileSizeSnapshot},
+                 {"sourceLastWriteTicksSnapshot", clip.stabilization.sourceLastWriteTicksSnapshot},
+                 {"samples", std::move(sampArr)},
+             };
+         }()},
     };
+    writeClipVoiceSettings(clip.audioSettings, out["audioSettings"]);
+    if (clip.multicam.has_value()) {
+        out["multicam"] = Json{{"group", clip.multicam->groupId.value()}, {"angle", clip.multicam->angle}};
+    }
+    if (clip.animation != ClipAnimationSettings{}) {
+        out["animation"] = Json{
+            {"in",
+             Json{
+                 {"type", ClipAnimationEvaluator::toString(clip.animation.inAnimation.type)},
+                 {"duration", toJson(clip.animation.inAnimation.duration)},
+                 {"intensity", clip.animation.inAnimation.intensity},
+             }},
+            {"out",
+             Json{
+                 {"type", ClipAnimationEvaluator::toString(clip.animation.outAnimation.type)},
+                 {"duration", toJson(clip.animation.outAnimation.duration)},
+                 {"intensity", clip.animation.outAnimation.intensity},
+             }},
+            {"combo",
+             Json{
+                 {"type", ClipAnimationEvaluator::toString(clip.animation.comboAnimation.type)},
+                 {"cycleDuration", toJson(clip.animation.comboAnimation.cycleDuration)},
+                 {"intensity", clip.animation.comboAnimation.intensity},
+             }},
+        };
+    }
+    return out;
 }
 
 [[nodiscard]] Result<Clip> clipFromJson(const Json& j) {
@@ -2037,6 +2722,9 @@ template <typename T>
         aFo.value(),
         aDen.value(),
     };
+    if (const auto r = readClipVoiceSettings(aj, clip.audioSettings); !r) {
+        return Err(r.error().code, r.error().message);
+    }
 
     if (const auto bgIt = j.find("backgroundRemoval"); bgIt != j.end() && !bgIt->is_null()) {
         if (!bgIt->is_object()) {
@@ -2112,6 +2800,150 @@ template <typename T>
         clip.backgroundRemoval = std::move(bg);
     }
 
+    if (const auto stIt = j.find("stabilization"); stIt != j.end() && !stIt->is_null()) {
+        if (!stIt->is_object()) {
+            return Err(ErrorCode::ParseError, "Clip.stabilization must be an object");
+        }
+        StabilizationSettings stab;
+        if (const auto it = stIt->find("enabled"); it != stIt->end() && it->is_boolean()) {
+            stab.enabled = it->get<bool>();
+        }
+        if (const auto it = stIt->find("smoothness"); it != stIt->end() && it->is_number()) {
+            stab.smoothness = std::clamp(it->get<float>(), 0.0f, 1.0f);
+        }
+        if (const auto it = stIt->find("maxAutoCrop"); it != stIt->end() && it->is_number()) {
+            stab.maxAutoCrop = std::clamp(it->get<float>(), 0.0f, 0.35f);
+        }
+        if (const auto it = stIt->find("edgeMirrorPadding");
+            it != stIt->end() && it->is_boolean()) {
+            stab.edgeMirrorPadding = it->get<bool>();
+        }
+        if (const auto it = stIt->find("sourceFileSizeSnapshot");
+            it != stIt->end() && it->is_number_unsigned()) {
+            stab.sourceFileSizeSnapshot = it->get<std::uint64_t>();
+        } else if (const auto itS = stIt->find("sourceFileSizeSnapshot");
+                   itS != stIt->end() && itS->is_number_integer()) {
+            stab.sourceFileSizeSnapshot =
+                static_cast<std::uint64_t>(std::max<std::int64_t>(0, itS->get<std::int64_t>()));
+        }
+        if (const auto it = stIt->find("sourceLastWriteTicksSnapshot");
+            it != stIt->end() && it->is_number_integer()) {
+            stab.sourceLastWriteTicksSnapshot = it->get<std::int64_t>();
+        }
+        if (const auto sArrIt = stIt->find("samples");
+            sArrIt != stIt->end() && !sArrIt->is_null()) {
+            if (!sArrIt->is_array()) {
+                return Err(ErrorCode::ParseError, "StabilizationSettings.samples must be array");
+            }
+            stab.samples.reserve(sArrIt->size());
+            for (const Json& sj : *sArrIt) {
+                const auto ptsF = requireField(sj, "sourcePts", "StabilizationSample");
+                if (!ptsF) return Err(ptsF.error().code, ptsF.error().message);
+                const auto trF2 = requireField(sj, "translationNorm", "StabilizationSample");
+                if (!trF2) return Err(trF2.error().code, trF2.error().message);
+                const auto scN = requireNumber(sj, "scale", "StabilizationSample");
+                if (!scN) return Err(scN.error().code, scN.error().message);
+                const auto rotN = requireNumber(sj, "rotationDegrees", "StabilizationSample");
+                if (!rotN) return Err(rotN.error().code, rotN.error().message);
+
+                const auto pts = rationalTimeFromJson(**ptsF);
+                if (!pts) return Err(pts.error().code, pts.error().message);
+                const auto trVec = vec2FromJson(**trF2);
+                if (!trVec) return Err(trVec.error().code, trVec.error().message);
+
+                float conf = 1.0f;
+                if (const auto cfIt = sj.find("confidence");
+                    cfIt != sj.end() && cfIt->is_number()) {
+                    conf = std::clamp(cfIt->get<float>(), 0.0f, 1.0f);
+                }
+                stab.samples.push_back(StabilizationSample{
+                    pts.value(),
+                    trVec.value(),
+                    static_cast<float>(scN.value()),
+                    static_cast<float>(rotN.value()),
+                    conf,
+                });
+            }
+        }
+        clip.stabilization = std::move(stab);
+    }
+
+    if (const auto animIt = j.find("animation"); animIt != j.end() && !animIt->is_null()) {
+        if (!animIt->is_object()) {
+            return Err(ErrorCode::ParseError, "Clip.animation must be an object");
+        }
+        ClipAnimationSettings anim;
+        auto parseInOutSlot = [&](const char* key, ClipInOutAnimation& outSlot) -> Result<void> {
+            const auto sIt = animIt->find(key);
+            if (sIt == animIt->end() || sIt->is_null()) {
+                return {};
+            }
+            if (!sIt->is_object()) {
+                return Err(ErrorCode::ParseError,
+                           std::string("Clip.animation.") + key + " must be object");
+            }
+            if (const auto tIt = sIt->find("type"); tIt != sIt->end() && tIt->is_string()) {
+                const auto parsed =
+                    ClipAnimationEvaluator::parseInOutType(tIt->get<std::string>());
+                if (!parsed) {
+                    return Err(ErrorCode::ParseError,
+                               "Unknown ClipInOutAnimationType: " + tIt->get<std::string>());
+                }
+                outSlot.type = *parsed;
+            }
+            if (const auto dIt = sIt->find("duration"); dIt != sIt->end() && !dIt->is_null()) {
+                const auto rt = rationalTimeFromJson(*dIt);
+                if (!rt) return Err(rt.error().code, rt.error().message);
+                outSlot.duration = rt.value();
+            }
+            if (const auto iIt = sIt->find("intensity"); iIt != sIt->end() && iIt->is_number()) {
+                outSlot.intensity = std::clamp(iIt->get<float>(), 0.0f, 1.0f);
+            }
+            return {};
+        };
+
+        if (const auto rIn = parseInOutSlot("in", anim.inAnimation); !rIn) {
+            return Err(rIn.error().code, rIn.error().message);
+        }
+        if (const auto rOut = parseInOutSlot("out", anim.outAnimation); !rOut) {
+            return Err(rOut.error().code, rOut.error().message);
+        }
+        if (const auto cIt = animIt->find("combo"); cIt != animIt->end() && !cIt->is_null()) {
+            if (!cIt->is_object()) {
+                return Err(ErrorCode::ParseError, "Clip.animation.combo must be object");
+            }
+            if (const auto tIt = cIt->find("type"); tIt != cIt->end() && tIt->is_string()) {
+                const auto parsed =
+                    ClipAnimationEvaluator::parseComboType(tIt->get<std::string>());
+                if (!parsed) {
+                    return Err(ErrorCode::ParseError,
+                               "Unknown ClipComboAnimationType: " + tIt->get<std::string>());
+                }
+                anim.comboAnimation.type = *parsed;
+            }
+            if (const auto dIt = cIt->find("cycleDuration");
+                dIt != cIt->end() && !dIt->is_null()) {
+                const auto rt = rationalTimeFromJson(*dIt);
+                if (!rt) return Err(rt.error().code, rt.error().message);
+                anim.comboAnimation.cycleDuration = rt.value();
+            }
+            if (const auto iIt = cIt->find("intensity"); iIt != cIt->end() && iIt->is_number()) {
+                anim.comboAnimation.intensity = std::clamp(iIt->get<float>(), 0.0f, 1.0f);
+            }
+        }
+        clip.animation = std::move(anim);
+    }
+    if (const auto it = j.find("multicam"); it != j.end() && !it->is_null()) {
+        const auto group = requireString(*it, "group", "Clip.multicam");
+        if (!group) return Err(group.error().code, group.error().message);
+        const auto angle = requireInt64(*it, "angle", "Clip.multicam");
+        if (!angle) return Err(angle.error().code, angle.error().message);
+        if (angle.value() < 0 || angle.value() >= static_cast<std::int64_t>(MulticamGroup::kMaxAngles)) {
+            return Err(ErrorCode::ParseError, "Clip.multicam.angle is out of range");
+        }
+        clip.multicam = MulticamClipRef{MulticamId(group.value()), static_cast<std::uint32_t>(angle.value())};
+    }
+
     return clip;
 }
 
@@ -2160,6 +2992,187 @@ template <typename T>
     return tr;
 }
 
+constexpr std::pair<ImageBackgroundMode, std::string_view> kImageBackgroundNames[] = {
+    {ImageBackgroundMode::Keep, "keep"},
+    {ImageBackgroundMode::Transparent, "transparent"},
+    {ImageBackgroundMode::Color, "color"},
+    {ImageBackgroundMode::Gradient, "gradient"},
+    {ImageBackgroundMode::Blur, "blur"},
+    {ImageBackgroundMode::Picture, "picture"},
+};
+constexpr std::pair<CutoutSubject, std::string_view> kCutoutSubjectNames[] = {
+    {CutoutSubject::Main, "main"},
+    {CutoutSubject::Face, "face"},
+};
+
+template <typename E, std::size_t N>
+[[nodiscard]] std::string nameOf(const std::pair<E, std::string_view> (&names)[N], E value) {
+    for (const auto& [v, text] : names) {
+        if (v == value) {
+            return std::string(text);
+        }
+    }
+    return std::string(names[0].second);
+}
+
+[[nodiscard]] Json toJson(const std::vector<ImageStroke>& strokes) {
+    Json out = Json::array();
+    for (const ImageStroke& s : strokes) {
+        Json points = Json::array();
+        for (const Vec2& p : s.points) {
+            points.push_back(p.x);
+            points.push_back(p.y);
+        }
+        out.push_back(Json{{"radius", s.radius}, {"points", std::move(points)}});
+    }
+    return out;
+}
+
+// A missing list leaves `out` empty.
+[[nodiscard]] Result<void> readStrokes(const Json& parent, const char* key, std::vector<ImageStroke>& out) {
+    const auto it = parent.find(key);
+    if (it == parent.end() || it->is_null()) {
+        return Result<void>::ok();
+    }
+    const std::string context = std::string("ImageEdit.") + key;
+    if (!it->is_array() || it->size() > ImageEdit::kMaxStrokes) {
+        return Err(ErrorCode::ParseError, context + " must be a list of strokes");
+    }
+    for (const Json& j : *it) {
+        const auto radius = requireNumber(j, "radius", context.c_str());
+        if (!radius) return Err(radius.error().code, radius.error().message);
+        const auto points = requireField(j, "points", context.c_str());
+        if (!points) return Err(points.error().code, points.error().message);
+        const Json& list = **points;
+        if (!list.is_array() || list.size() % 2 != 0 || list.size() > 2 * ImageStroke::kMaxPoints ||
+            !std::all_of(list.begin(), list.end(), [](const Json& v) { return v.is_number(); })) {
+            return Err(ErrorCode::ParseError, context + ".points must hold pairs of numbers");
+        }
+        ImageStroke s;
+        s.radius = static_cast<float>(radius.value());
+        for (std::size_t i = 0; i < list.size(); i += 2) {
+            s.points.push_back(Vec2{list[i].get<float>(), list[i + 1].get<float>()});
+        }
+        out.push_back(std::move(s));
+    }
+    return Result<void>::ok();
+}
+
+// Only what differs from an untouched picture is written.
+[[nodiscard]] Json toJson(const ImageEdit& e) {
+    const ImageEdit plain;
+    Json out{{"source", e.sourceAssetId.value()}};
+    if (!e.removeStrokes.empty()) out["removeStrokes"] = toJson(e.removeStrokes);
+    if (e.removeText) out["removeText"] = true;
+    if (e.enhance != plain.enhance) {
+        out["enhance"] = Json{{"autoTone", e.enhance.autoTone},
+                              {"denoise", e.enhance.denoise},
+                              {"detail", e.enhance.detail},
+                              {"lowLight", e.enhance.lowLight}};
+    }
+    if (e.face != plain.face) {
+        out["face"] = Json{{"smooth", e.face.smooth},
+                           {"evenTone", e.face.evenTone},
+                           {"brighten", e.face.brighten},
+                           {"whitenTeeth", e.face.whitenTeeth},
+                           {"brightenEyes", e.face.brightenEyes},
+                           {"enlargeEyes", e.face.enlargeEyes},
+                           {"slimFace", e.face.slimFace}};
+    }
+    if (e.body != plain.body) {
+        out["body"] = Json{{"slim", e.body.slim},
+                           {"waist", e.body.waist},
+                           {"legs", e.body.legs},
+                           {"shoulders", e.body.shoulders}};
+    }
+    if (e.upscale != 1) out["upscale"] = e.upscale;
+    if (e.resizeWidth != 0) out["resizeWidth"] = e.resizeWidth;
+    if (e.resizeHeight != 0) out["resizeHeight"] = e.resizeHeight;
+    if (e.background != plain.background) {
+        const ImageBackground& b = e.background;
+        Json bg{{"mode", nameOf(kImageBackgroundNames, b.mode)},
+                {"subject", nameOf(kCutoutSubjectNames, b.subject)},
+                {"color", toJson(b.color)},
+                {"color2", toJson(b.color2)},
+                {"blur", b.blur},
+                {"feather", b.feather}};
+        if (!b.picture.empty()) bg["picture"] = pathToUtf8String(b.picture);
+        if (!b.keepStrokes.empty()) bg["keepStrokes"] = toJson(b.keepStrokes);
+        if (!b.dropStrokes.empty()) bg["dropStrokes"] = toJson(b.dropStrokes);
+        out["background"] = std::move(bg);
+    }
+    return out;
+}
+
+[[nodiscard]] Result<ImageEdit> readImageEdit(const Json& j) {
+    if (!j.is_object()) {
+        return Err(ErrorCode::ParseError, "MediaAsset.imageEdit must be an object");
+    }
+    ImageEdit e;
+    const auto source = requireString(j, "source", "ImageEdit");
+    if (!source) return Err(source.error().code, source.error().message);
+    e.sourceAssetId = AssetId(source.value());
+
+    float upscale = 1.0f;
+    float width = 0.0f;
+    float height = 0.0f;
+    std::string picture;
+    const Json self{{"edit", j}};
+    for (const Result<void>& part : {
+             OptionalFieldReader(self, "edit", "ImageEdit.")
+                 .boolean("removeText", e.removeText)
+                 .number("upscale", 1.0f, 4.0f, upscale)
+                 .number("resizeWidth", 0.0f, static_cast<float>(ImageEdit::kMaxSide), width)
+                 .number("resizeHeight", 0.0f, static_cast<float>(ImageEdit::kMaxSide), height)
+                 .result(),
+             OptionalFieldReader(j, "enhance", "ImageEdit.")
+                 .number("autoTone", 0.0f, 1.0f, e.enhance.autoTone)
+                 .number("denoise", 0.0f, 1.0f, e.enhance.denoise)
+                 .number("detail", 0.0f, 1.0f, e.enhance.detail)
+                 .number("lowLight", 0.0f, 1.0f, e.enhance.lowLight)
+                 .result(),
+             OptionalFieldReader(j, "face", "ImageEdit.")
+                 .number("smooth", 0.0f, 1.0f, e.face.smooth)
+                 .number("evenTone", 0.0f, 1.0f, e.face.evenTone)
+                 .number("brighten", 0.0f, 1.0f, e.face.brighten)
+                 .number("whitenTeeth", 0.0f, 1.0f, e.face.whitenTeeth)
+                 .number("brightenEyes", 0.0f, 1.0f, e.face.brightenEyes)
+                 .number("enlargeEyes", 0.0f, 1.0f, e.face.enlargeEyes)
+                 .number("slimFace", 0.0f, 1.0f, e.face.slimFace)
+                 .result(),
+             OptionalFieldReader(j, "body", "ImageEdit.")
+                 .number("slim", -1.0f, 1.0f, e.body.slim)
+                 .number("waist", -1.0f, 1.0f, e.body.waist)
+                 .number("legs", -1.0f, 1.0f, e.body.legs)
+                 .number("shoulders", -1.0f, 1.0f, e.body.shoulders)
+                 .result(),
+             OptionalFieldReader(j, "background", "ImageEdit.")
+                 .name("mode", kImageBackgroundNames, e.background.mode)
+                 .name("subject", kCutoutSubjectNames, e.background.subject)
+                 .color("color", e.background.color)
+                 .color("color2", e.background.color2)
+                 .number("blur", 0.0f, 1.0f, e.background.blur)
+                 .number("feather", 0.0f, 1.0f, e.background.feather)
+                 .text("picture", picture)
+                 .result(),
+             readStrokes(j, "removeStrokes", e.removeStrokes),
+         }) {
+        if (!part) return Err(part.error().code, part.error().message);
+    }
+    if (const auto bg = j.find("background"); bg != j.end() && bg->is_object()) {
+        const auto keep = readStrokes(*bg, "keepStrokes", e.background.keepStrokes);
+        if (!keep) return Err(keep.error().code, keep.error().message);
+        const auto drop = readStrokes(*bg, "dropStrokes", e.background.dropStrokes);
+        if (!drop) return Err(drop.error().code, drop.error().message);
+    }
+    e.upscale = static_cast<std::uint32_t>(std::lround(upscale));
+    e.resizeWidth = static_cast<std::uint32_t>(std::lround(width));
+    e.resizeHeight = static_cast<std::uint32_t>(std::lround(height));
+    e.background.picture = utf8StringToPath(picture);
+    clampImageEdit(e);
+    return e;
+}
+
 [[nodiscard]] Json toJson(const MediaAsset& asset) {
     Json out{
         {"id", asset.id.value()},
@@ -2196,7 +3209,39 @@ template <typename T>
             {"codecName", asset.audio->codecName},
         };
     }
+    if (asset.beats.has_value()) {
+        out["beats"] = Json{{"bpm", asset.beats->bpm}, {"samples", asset.beats->beatSamples}};
+    }
+    if (!asset.licenseNote.empty()) {
+        out["licenseNote"] = asset.licenseNote;
+    }
+    if (asset.imageEdit.has_value()) {
+        out["imageEdit"] = toJson(*asset.imageEdit);
+    }
     return out;
+}
+
+[[nodiscard]] Result<BeatGrid> beatGridFromJson(const Json& j) {
+    const auto bpm = requireNumber(j, "bpm", "BeatGrid");
+    if (!bpm) return Err(bpm.error().code, bpm.error().message);
+    const auto samples = requireField(j, "samples", "BeatGrid");
+    if (!samples) return Err(samples.error().code, samples.error().message);
+    if (!(*samples)->is_array() || (*samples)->size() > BeatGrid::kMaxBeats) {
+        return Err(ErrorCode::ParseError, "BeatGrid.samples must be an array of beat positions");
+    }
+    BeatGrid grid;
+    grid.bpm = std::isfinite(bpm.value()) ? std::clamp(bpm.value(), 0.0, 400.0) : 0.0;
+    grid.beatSamples.reserve((*samples)->size());
+    for (const Json& s : **samples) {
+        if (!s.is_number_integer() || s.get<std::int64_t>() < 0) {
+            return Err(ErrorCode::ParseError, "BeatGrid.samples must hold positions of 0 or more");
+        }
+        grid.beatSamples.push_back(s.get<std::int64_t>());
+    }
+    std::sort(grid.beatSamples.begin(), grid.beatSamples.end());
+    grid.beatSamples.erase(std::unique(grid.beatSamples.begin(), grid.beatSamples.end()),
+                           grid.beatSamples.end());
+    return grid;
 }
 
 [[nodiscard]] Result<MediaAsset> mediaAssetFromJson(const Json& j) {
@@ -2296,6 +3341,22 @@ template <typename T>
         static_cast<std::uint32_t>(pw.value()),
         static_cast<std::uint32_t>(ph.value()),
     };
+    if (const auto it = j.find("beats"); it != j.end() && !it->is_null()) {
+        const auto beats = beatGridFromJson(*it);
+        if (!beats) return Err(beats.error().code, beats.error().message);
+        asset.beats = beats.value();
+    }
+    if (const auto it = j.find("licenseNote"); it != j.end() && !it->is_null()) {
+        if (!it->is_string()) {
+            return Err(ErrorCode::ParseError, "MediaAsset.licenseNote must be a string");
+        }
+        asset.licenseNote = it->get<std::string>();
+    }
+    if (const auto it = j.find("imageEdit"); it != j.end() && !it->is_null()) {
+        const auto edit = readImageEdit(*it);
+        if (!edit) return Err(edit.error().code, edit.error().message);
+        asset.imageEdit = edit.value();
+    }
     return asset;
 }
 
@@ -2413,22 +3474,177 @@ template <typename T>
     return track;
 }
 
+[[nodiscard]] const char* toString(CanvasFitMode m) noexcept {
+    switch (m) {
+        case CanvasFitMode::Fit: return "fit";
+        case CanvasFitMode::Fill: return "fill";
+    }
+    return "fit";
+}
+
+[[nodiscard]] Result<CanvasFitMode> parseCanvasFitMode(std::string_view s) {
+    if (s == "fit") return CanvasFitMode::Fit;
+    if (s == "fill") return CanvasFitMode::Fill;
+    return Err(ErrorCode::ParseError, "Unknown CanvasFitMode: " + std::string(s));
+}
+
+[[nodiscard]] const char* toString(CanvasBackgroundMode m) noexcept {
+    switch (m) {
+        case CanvasBackgroundMode::SolidColor: return "solid";
+        case CanvasBackgroundMode::BlurBackdrop: return "blur_backdrop";
+    }
+    return "solid";
+}
+
+[[nodiscard]] Result<CanvasBackgroundMode> parseCanvasBackgroundMode(std::string_view s) {
+    if (s == "solid" || s == "solid_color") return CanvasBackgroundMode::SolidColor;
+    if (s == "blur_backdrop" || s == "blur") return CanvasBackgroundMode::BlurBackdrop;
+    return Err(ErrorCode::ParseError, "Unknown CanvasBackgroundMode: " + std::string(s));
+}
+
+constexpr std::pair<MarkerColor, std::string_view> kMarkerColorNames[] = {
+    {MarkerColor::Blue, "blue"},     {MarkerColor::Green, "green"}, {MarkerColor::Yellow, "yellow"},
+    {MarkerColor::Orange, "orange"}, {MarkerColor::Red, "red"},     {MarkerColor::Purple, "purple"},
+};
+
+[[nodiscard]] Json markersToJson(const std::vector<TimelineMarker>& markers) {
+    Json out = Json::array();
+    for (const TimelineMarker& m : markers) {
+        out.push_back(Json{{"id", m.id.value()},
+                           {"time", toJson(m.time)},
+                           {"name", m.name},
+                           {"note", m.note},
+                           {"color", enumName(kMarkerColorNames, m.color)}});
+    }
+    return out;
+}
+
+[[nodiscard]] Result<std::vector<TimelineMarker>> markersFromJson(const Json& j) {
+    if (!j.is_array() || j.size() > TimelineMarker::kMaxPerSequence) {
+        return Err(ErrorCode::ParseError, "Sequence.markers must be a list of up to " +
+                                              std::to_string(TimelineMarker::kMaxPerSequence) + " markers");
+    }
+    std::vector<TimelineMarker> out;
+    for (const Json& entry : j) {
+        TimelineMarker m;
+        const auto id = requireString(entry, "id", "Marker");
+        if (!id) return Err(id.error().code, id.error().message);
+        m.id = MarkerId(id.value());
+        const auto timeField = requireField(entry, "time", "Marker");
+        if (!timeField) return Err(timeField.error().code, timeField.error().message);
+        const auto time = rationalTimeFromJson(**timeField);
+        if (!time) return Err(time.error().code, time.error().message);
+        if (time->isNegative()) {
+            return Err(ErrorCode::ParseError, "Marker.time must not be negative");
+        }
+        m.time = time.value();
+        const Json wrapped{{"marker", entry}};
+        const Result<void> rest = OptionalFieldReader(wrapped, "marker", "Sequence.")
+                                      .text("name", m.name)
+                                      .text("note", m.note)
+                                      .name("color", kMarkerColorNames, m.color)
+                                      .result();
+        if (!rest) return Err(rest.error().code, rest.error().message);
+        out.push_back(std::move(m));
+    }
+    std::stable_sort(out.begin(), out.end(), [](const TimelineMarker& a, const TimelineMarker& b) {
+        return a.time < b.time;
+    });
+    return out;
+}
+
+[[nodiscard]] Json multicamsToJson(const std::vector<MulticamGroup>& groups) {
+    Json out = Json::array();
+    for (const MulticamGroup& g : groups) {
+        Json angles = Json::array();
+        for (const MulticamAngle& a : g.angles) {
+            angles.push_back(
+                Json{{"assetId", a.assetId.value()}, {"name", a.name}, {"syncStart", toJson(a.syncStart)}});
+        }
+        out.push_back(Json{{"id", g.id.value()}, {"name", g.name}, {"angles", std::move(angles)}});
+    }
+    return out;
+}
+
+[[nodiscard]] Result<std::vector<MulticamGroup>> multicamsFromJson(const Json& j) {
+    if (!j.is_array()) {
+        return Err(ErrorCode::ParseError, "Project.multicams must be an array");
+    }
+    std::vector<MulticamGroup> out;
+    for (const Json& entry : j) {
+        MulticamGroup g;
+        const auto id = requireString(entry, "id", "Multicam");
+        if (!id) return Err(id.error().code, id.error().message);
+        const auto name = requireString(entry, "name", "Multicam");
+        if (!name) return Err(name.error().code, name.error().message);
+        const auto angles = requireField(entry, "angles", "Multicam");
+        if (!angles) return Err(angles.error().code, angles.error().message);
+        if (!(*angles)->is_array() || (*angles)->size() > MulticamGroup::kMaxAngles) {
+            return Err(ErrorCode::ParseError, "Multicam.angles must be a list of up to " +
+                                                  std::to_string(MulticamGroup::kMaxAngles) + " angles");
+        }
+        g.id = MulticamId(id.value());
+        g.name = name.value();
+        for (const Json& aj : **angles) {
+            const auto asset = requireString(aj, "assetId", "Multicam.angle");
+            if (!asset) return Err(asset.error().code, asset.error().message);
+            const auto label = requireString(aj, "name", "Multicam.angle");
+            if (!label) return Err(label.error().code, label.error().message);
+            const auto start = requireField(aj, "syncStart", "Multicam.angle");
+            if (!start) return Err(start.error().code, start.error().message);
+            const auto time = rationalTimeFromJson(**start);
+            if (!time) return Err(time.error().code, time.error().message);
+            if (time->isNegative()) {
+                return Err(ErrorCode::ParseError, "Multicam.angle.syncStart must not be negative");
+            }
+            g.angles.push_back(MulticamAngle{AssetId(asset.value()), label.value(), time.value()});
+        }
+        out.push_back(std::move(g));
+    }
+    return out;
+}
+
 [[nodiscard]] Json toJson(const Sequence& seq) {
     Json tracks = Json::array();
     for (const Track& tr : seq.tracks) {
         tracks.push_back(toJson(tr));
     }
-    return Json{
+    Json out{
         {"id", seq.id.value()},
         {"name", seq.name},
         {"frameRate", toJson(seq.frameRate)},
         {"width", seq.width},
         {"height", seq.height},
+        {"aspectLabel", seq.aspectLabel},
+        {"defaultScalingMode", toString(seq.defaultScalingMode)},
+        {"background",
+         Json{
+             {"mode", toString(seq.background.mode)},
+             {"solidColor", toJson(seq.background.solidColor)},
+             {"blurStrength", seq.background.blurStrength},
+             {"backdropDarken", seq.background.backdropDarken},
+         }},
+        {"coverFrameTimestamp",
+         seq.coverFrameTimestamp.has_value() ? toJson(*seq.coverFrameTimestamp) : Json(nullptr)},
         {"sampleRate", seq.sampleRate},
         {"colorSpace", toJson(seq.colorSpace)},
         {"tracks", std::move(tracks)},
         {"masterBus", toJson(seq.masterBus)},
     };
+    if (seq.design.has_value()) {
+        Json design{{"template", seq.design->templateId},
+                    {"palette", seq.design->paletteId},
+                    {"gap", seq.design->gap},
+                    {"corner", seq.design->corner}};
+        if (seq.design->background.has_value()) {
+            design["background"] = toJson(*seq.design->background);
+        }
+        out["design"] = std::move(design);
+    }
+    if (!seq.markers.empty()) {
+        out["markers"] = markersToJson(seq.markers);
+    }
+    return out;
 }
 
 [[nodiscard]] Result<Sequence> sequenceFromJson(const Json& j) {
@@ -2467,9 +3683,85 @@ template <typename T>
     seq.frameRate = fr.value();
     seq.width = static_cast<std::uint32_t>(w.value());
     seq.height = static_cast<std::uint32_t>(h.value());
+    seq.aspectLabel = CanvasPresetCatalog::inferAspectLabel(seq.width, seq.height);
     seq.sampleRate = static_cast<std::uint32_t>(sr.value());
     seq.colorSpace = cs.value();
     seq.masterBus = mb.value();
+
+    if (const auto alIt = j.find("aspectLabel"); alIt != j.end() && !alIt->is_null()) {
+        if (!alIt->is_string()) {
+            return Err(ErrorCode::ParseError, "Sequence.aspectLabel must be a string");
+        }
+        seq.aspectLabel = alIt->get<std::string>();
+    }
+    if (const auto smIt = j.find("defaultScalingMode"); smIt != j.end() && !smIt->is_null()) {
+        if (!smIt->is_string()) {
+            return Err(ErrorCode::ParseError, "Sequence.defaultScalingMode must be a string");
+        }
+        const auto parsedSm = parseCanvasFitMode(smIt->get<std::string>());
+        if (!parsedSm) return Err(parsedSm.error().code, parsedSm.error().message);
+        seq.defaultScalingMode = parsedSm.value();
+    }
+    if (const auto bgIt = j.find("background"); bgIt != j.end() && !bgIt->is_null()) {
+        if (!bgIt->is_object()) {
+            return Err(ErrorCode::ParseError, "Sequence.background must be an object");
+        }
+        CanvasBackgroundSettings bg{};
+        if (const auto mIt = bgIt->find("mode"); mIt != bgIt->end() && !mIt->is_null()) {
+            if (!mIt->is_string()) {
+                return Err(ErrorCode::ParseError, "Sequence.background.mode must be a string");
+            }
+            const auto pm = parseCanvasBackgroundMode(mIt->get<std::string>());
+            if (!pm) return Err(pm.error().code, pm.error().message);
+            bg.mode = pm.value();
+        }
+        if (const auto scIt = bgIt->find("solidColor"); scIt != bgIt->end() && !scIt->is_null()) {
+            const auto sc = colorFromJson(*scIt);
+            if (!sc) return Err(sc.error().code, sc.error().message);
+            bg.solidColor = sc.value();
+        }
+        if (const auto bsIt = bgIt->find("blurStrength"); bsIt != bgIt->end() && !bsIt->is_null()) {
+            if (!bsIt->is_number()) {
+                return Err(ErrorCode::ParseError, "Sequence.background.blurStrength must be number");
+            }
+            bg.blurStrength = std::clamp(static_cast<float>(bsIt->get<double>()), 0.0f, 1.0f);
+        }
+        if (const auto bdIt = bgIt->find("backdropDarken");
+            bdIt != bgIt->end() && !bdIt->is_null()) {
+            if (!bdIt->is_number()) {
+                return Err(ErrorCode::ParseError,
+                           "Sequence.background.backdropDarken must be number");
+            }
+            bg.backdropDarken = std::clamp(static_cast<float>(bdIt->get<double>()), 0.0f, 0.85f);
+        }
+        seq.background = bg;
+    }
+    if (const auto cfIt = j.find("coverFrameTimestamp"); cfIt != j.end() && !cfIt->is_null()) {
+        const auto cf = rationalTimeFromJson(*cfIt);
+        if (!cf) return Err(cf.error().code, cf.error().message);
+        seq.coverFrameTimestamp = cf.value();
+    }
+    if (const auto it = j.find("design"); it != j.end() && !it->is_null()) {
+        DesignSettings design;
+        ColorRGBA background;
+        const Result<void> read = OptionalFieldReader(j, "design", "Sequence.")
+                                      .text("template", design.templateId)
+                                      .text("palette", design.paletteId)
+                                      .number("gap", 0.0f, DesignSettings::kMaxGap, design.gap)
+                                      .number("corner", 0.0f, DesignSettings::kMaxCorner, design.corner)
+                                      .color("background", background)
+                                      .result();
+        if (!read) return Err(read.error().code, read.error().message);
+        if (it->contains("background") && !(*it)["background"].is_null()) {
+            design.background = background;
+        }
+        seq.design = std::move(design);
+    }
+    if (const auto it = j.find("markers"); it != j.end() && !it->is_null()) {
+        auto markers = markersFromJson(*it);
+        if (!markers) return Err(markers.error().code, markers.error().message);
+        seq.markers = std::move(markers.value());
+    }
 
     for (const Json& tj : **tracksF) {
         const auto tr = trackFromJson(tj);
@@ -2515,12 +3807,15 @@ template <typename T>
             {"hint", s.hint},
             {"filled", s.filled},
         });
+        if (s.frame.has_value()) {
+            slots.back()["frame"] = Json::array({s.frame->x, s.frame->y, s.frame->width, s.frame->height});
+        }
     }
     Json tagsArr = Json::array();
     for (const std::string& tag : tm.tags) {
         tagsArr.push_back(tag);
     }
-    return Json{
+    Json out{
         {"isTemplate", tm.isTemplate},
         {"templateName", tm.templateName},
         {"author", tm.author},
@@ -2533,6 +3828,10 @@ template <typename T>
         {"previewHint", tm.previewHint},
         {"placeholders", std::move(slots)},
     };
+    if (!tm.musicId.empty()) {
+        out["musicId"] = tm.musicId;
+    }
+    return out;
 }
 
 [[nodiscard]] Result<TemplateManifest> templateManifestFromJson(const Json& j) {
@@ -2584,6 +3883,12 @@ template <typename T>
     }
     if (const auto phIt = j.find("previewHint"); phIt != j.end() && phIt->is_string()) {
         tm.previewHint = phIt->get<std::string>();
+    }
+    if (const auto muIt = j.find("musicId"); muIt != j.end()) {
+        if (!muIt->is_string()) {
+            return Err(ErrorCode::ParseError, "TemplateManifest.musicId must be a string");
+        }
+        tm.musicId = muIt->get<std::string>();
     }
 
     for (const Json& sj : **slotsF) {
@@ -2637,6 +3942,14 @@ template <typename T>
             }
             slot.filled = flIt->get<bool>();
         }
+        if (const auto frIt = sj.find("frame"); frIt != sj.end()) {
+            if (!frIt->is_array() || frIt->size() != 4 ||
+                !std::all_of(frIt->begin(), frIt->end(), [](const Json& v) { return v.is_number(); })) {
+                return Err(ErrorCode::ParseError, "PlaceholderSlot.frame must be four numbers");
+            }
+            const auto part = [&](std::size_t i, float low, float high) { return std::clamp((*frIt)[i].get<float>(), low, high); };
+            slot.frame = RectF{part(0, -1.0f, 1.0f), part(1, -1.0f, 1.0f), part(2, 0.01f, 2.0f), part(3, 0.01f, 2.0f)};
+        }
 
         tm.placeholders.push_back(std::move(slot));
     }
@@ -2665,7 +3978,7 @@ Result<std::string> serializeProjectToJson(const Project& project, int indent) {
         seqsArr.push_back(toJson(seq));
     }
 
-    const Json root{
+    Json root{
         {"schemaVersion", project.schemaVersion},
         {"name", project.name},
         {"activeSequenceId",
@@ -2675,6 +3988,9 @@ Result<std::string> serializeProjectToJson(const Project& project, int indent) {
         {"sequences", std::move(seqsArr)},
         {"templateManifest", toJson(project.templateManifest)},
     };
+    if (!project.multicams.empty()) {
+        root["multicams"] = multicamsToJson(project.multicams);
+    }
 
     try {
         return root.dump(indent);
@@ -2761,12 +4077,45 @@ Result<Project> deserializeProjectFromJson(std::string_view jsonText) {
         if (!tm) return Err(tm.error().code, tm.error().message);
         proj.templateManifest = tm.value();
     }
+    if (const auto it = root.find("multicams"); it != root.end() && !it->is_null()) {
+        auto groups = multicamsFromJson(*it);
+        if (!groups) return Err(groups.error().code, groups.error().message);
+        proj.multicams = std::move(groups.value());
+    }
 
     if (const auto dagRes = proj.validateSequenceGraph(); !dagRes) {
         return Err(dagRes.error().code, dagRes.error().message);
     }
 
     return proj;
+}
+
+Result<std::string> serializeClipToJson(const Clip& clip, int indent) {
+    try {
+        return toJson(clip).dump(indent);
+    } catch (const Json::exception& ex) {
+        return Err(ErrorCode::ParseError, std::string("JSON serialization error: ") + ex.what());
+    }
+}
+
+std::string imageEditToJson(const ImageEdit& edit) {
+    return toJson(edit).dump(-1, ' ', false, Json::error_handler_t::replace);
+}
+
+Result<ImageEdit> imageEditFromJson(std::string_view jsonText) {
+    try {
+        return readImageEdit(Json::parse(jsonText.begin(), jsonText.end()));
+    } catch (const Json::exception& ex) {
+        return Err(ErrorCode::ParseError, std::string("Malformed picture recipe: ") + ex.what());
+    }
+}
+
+Result<Clip> deserializeClipFromJson(std::string_view jsonText) {
+    try {
+        return clipFromJson(Json::parse(jsonText.begin(), jsonText.end()));
+    } catch (const Json::exception& ex) {
+        return Err(ErrorCode::ParseError, std::string("Malformed clip JSON: ") + ex.what());
+    }
 }
 
 Result<void> saveProjectToFile(const Project& project,

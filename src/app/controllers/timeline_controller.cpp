@@ -1,22 +1,31 @@
 #include "controllers/timeline_controller.h"
 
 #include <cutpro/core/commands/command.h>
+#include <cutpro/core/commands/nesting_commands.h>
 #include <cutpro/core/commands/project_commands.h>
 #include <cutpro/core/commands/timeline_commands.h>
 #include <cutpro/core/commands/trim_commands.h>
 #include <cutpro/core/model/filter_preset_catalog.h>
+#include <cutpro/core/model/stock_catalog.h>
 #include <cutpro/core/model/transition_catalog.h>
+#include <cutpro/core/timeline/audio_ops.h>
 #include <cutpro/core/timeline/link_group.h>
 #include <cutpro/core/timeline/snap_index.h>
 #include <cutpro/core/timeline/transition_handle_validator.h>
 #include <cutpro/render/passes/sticker_cache.h>
+#include <cutpro/render/passes/text_rasterizer.h>
 
+#include <QCoreApplication>
+#include <QDir>
 #include <QFileInfo>
+#include <QUrl>
 #include <QVariantMap>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <filesystem>
+#include <string_view>
 #include <unordered_set>
 
 namespace cutpro::app {
@@ -35,11 +44,23 @@ TimelineController::TimelineController(
         endTrimGesture();
         clearSelection();
         clearSnapGuide();
+        if (clipboardBundle_.has_value()) {
+            clipboardBundle_.reset();
+            Q_EMIT clipboardChanged();
+        }
+        Q_EMIT timelineMetricsChanged();
+        Q_EMIT freezeAvailabilityChanged();
+    });
+    connect(&projectController_, &ProjectController::activeSequenceChanged, this, [this]() {
+        endTrimGesture();
+        clearSelection();
+        clearSnapGuide();
         Q_EMIT timelineMetricsChanged();
         Q_EMIT freezeAvailabilityChanged();
     });
     connect(&projectController_, &ProjectController::projectMutated, this, [this]() {
         revalidateSelection();
+        Q_EMIT selectionChanged();
         Q_EMIT timelineMetricsChanged();
         Q_EMIT freezeAvailabilityChanged();
     });
@@ -94,13 +115,57 @@ double TimelineController::sequenceFps() const {
     return 30.0;
 }
 
+namespace {
+
+[[nodiscard]] QString resolveBuiltInStickerSvgUrl(const std::string& svgName) {
+    const QString rel = QStringLiteral("assets/stickers/") +
+                        QString::fromStdString(svgName) + QStringLiteral(".svg");
+    QStringList roots;
+    if (QCoreApplication::instance() != nullptr) {
+        const QString appDir = QCoreApplication::applicationDirPath();
+        roots << appDir << (appDir + QStringLiteral("/.."))
+              << (appDir + QStringLiteral("/../.."));
+    }
+    roots << QDir::currentPath();
+    for (const QString& r : roots) {
+        const QString candidate = QDir(r).filePath(rel);
+        if (QFileInfo::exists(candidate)) {
+            return QUrl::fromLocalFile(candidate).toString();
+        }
+    }
+    return {};
+}
+
+} // namespace
+
 QVariantList TimelineController::builtInStickers() const {
+    return queryBuiltInStickers(QStringLiteral("All"));
+}
+
+QVariantList TimelineController::queryBuiltInStickers(const QString& categoryFilter, const QString& search) const {
+    const std::string words = search.toStdString();
+    const QString norm = categoryFilter.trimmed().toLower();
     QVariantList list;
     for (const auto& info : render::StickerCache::builtInStickers()) {
+        const QString cat = QString::fromStdString(info.category);
+        bool matches = true;
+        if (!norm.isEmpty() && norm != QStringLiteral("all")) {
+            if (norm == QStringLiteral("animated")) {
+                matches = info.animated;
+            } else {
+                matches = (cat.toLower() == norm);
+            }
+        }
+        const std::array<std::string_view, 3> fields{info.displayName, info.category, info.keywords};
+        if (!matches || !core::matchesAllWords(words, fields)) {
+            continue;
+        }
         QVariantMap m;
         m.insert(QStringLiteral("id"), QString::fromStdString(info.stickerId));
         m.insert(QStringLiteral("name"), QString::fromStdString(info.displayName));
         m.insert(QStringLiteral("animated"), info.animated);
+        m.insert(QStringLiteral("category"), cat);
+        m.insert(QStringLiteral("svgUrl"), resolveBuiltInStickerSvgUrl(info.svgName));
         list.push_back(std::move(m));
     }
     return list;
@@ -121,48 +186,115 @@ QVariantList TimelineController::builtInTransitions() const {
     return list;
 }
 
+QStringList TimelineController::stickerCategories() const {
+    QStringList list{QStringLiteral("All"), QStringLiteral("Animated")};
+    for (const auto& info : render::StickerCache::builtInStickers()) {
+        const QString category = QString::fromStdString(info.category);
+        if (!list.contains(category)) {
+            list.push_back(category);
+        }
+    }
+    return list;
+}
+
+QStringList TimelineController::filterCategories() const {
+    QStringList list{QStringLiteral("All")};
+    for (const auto& spec : core::FilterPresetCatalog::builtInPresets()) {
+        const QString category = QString::fromStdString(core::FilterPresetCatalog::categoryName(spec.category));
+        if (!list.contains(category)) {
+            list.push_back(category);
+        }
+    }
+    return list;
+}
+
 QVariantList TimelineController::builtInFilterPresets() const {
+    return queryFilterPresets(QStringLiteral("All"));
+}
+
+QVariantList TimelineController::queryFilterPresets(const QString& category, const QString& search) const {
+    const std::string wanted = category.trimmed().toStdString();
+    const std::string words = search.toStdString();
     QVariantList list;
     for (const auto& spec : core::FilterPresetCatalog::builtInPresets()) {
+        const std::string name = core::FilterPresetCatalog::categoryName(spec.category);
+        const std::array<std::string_view, 2> fields{spec.displayName, name};
+        if ((!wanted.empty() && wanted != "All" && wanted != name) || !core::matchesAllWords(words, fields)) {
+            continue;
+        }
         QVariantMap m;
         m.insert(QStringLiteral("id"), QString::fromStdString(spec.id));
         m.insert(QStringLiteral("name"), QString::fromStdString(spec.displayName));
-        m.insert(QStringLiteral("category"),
-                 QString::fromStdString(core::FilterPresetCatalog::categoryName(spec.category)));
+        m.insert(QStringLiteral("category"), QString::fromStdString(name));
         list.push_back(std::move(m));
     }
     return list;
 }
 
 void TimelineController::selectClip(const QString& clipId) {
-    if (selectedClipId_ == clipId && selectedTransitionId_.isEmpty()) {
+    QStringList list;
+    if (!clipId.isEmpty()) {
+        list.push_back(clipId);
+    }
+    selectClips(list);
+}
+
+void TimelineController::selectClips(const QStringList& clipIds) {
+    QStringList cleaned;
+    for (const QString& id : clipIds) {
+        const QString tr = id.trimmed();
+        if (!tr.isEmpty() && !cleaned.contains(tr)) {
+            cleaned.push_back(tr);
+        }
+    }
+    const QString primary = cleaned.isEmpty() ? QString() : cleaned.last();
+    if (selectedClipId_ == primary && selectedClipIds_ == cleaned &&
+        selectedTransitionId_.isEmpty()) {
         return;
     }
-    selectedClipId_ = clipId;
+    selectedClipId_ = primary;
+    selectedClipIds_ = std::move(cleaned);
     selectedTransitionId_.clear();
-    trackModel_.setSelectedClipId(selectedClipId_);
+    trackModel_.setSelectedClipIds(selectedClipIds_);
     trackModel_.setSelectedTransitionId(QString());
     Q_EMIT selectionChanged();
 }
 
+void TimelineController::toggleClipSelection(const QString& clipId) {
+    const QString trimmed = clipId.trimmed();
+    if (trimmed.isEmpty()) {
+        return;
+    }
+    QStringList next = selectedClipIds_;
+    if (next.contains(trimmed)) {
+        next.removeAll(trimmed);
+    } else {
+        next.push_back(trimmed);
+    }
+    selectClips(next);
+}
+
 void TimelineController::selectTransition(const QString& transitionId) {
-    if (selectedTransitionId_ == transitionId && selectedClipId_.isEmpty()) {
+    if (selectedTransitionId_ == transitionId && selectedClipIds_.isEmpty()) {
         return;
     }
     selectedTransitionId_ = transitionId;
     selectedClipId_.clear();
-    trackModel_.setSelectedClipId(QString());
+    selectedClipIds_.clear();
+    trackModel_.setSelectedClipIds({});
     trackModel_.setSelectedTransitionId(selectedTransitionId_);
     Q_EMIT selectionChanged();
 }
 
 void TimelineController::clearSelection() {
-    if (selectedClipId_.isEmpty() && selectedTransitionId_.isEmpty()) {
+    if (selectedClipId_.isEmpty() && selectedClipIds_.isEmpty() &&
+        selectedTransitionId_.isEmpty()) {
         return;
     }
     selectedClipId_.clear();
+    selectedClipIds_.clear();
     selectedTransitionId_.clear();
-    trackModel_.setSelectedClipId(QString());
+    trackModel_.setSelectedClipIds({});
     trackModel_.setSelectedTransitionId(QString());
     Q_EMIT selectionChanged();
 }
@@ -174,16 +306,24 @@ void TimelineController::revalidateSelection() {
         return;
     }
 
-    if (!selectedClipId_.isEmpty()) {
-        const core::ClipId target{selectedClipId_.toStdString()};
+    if (!selectedClipIds_.isEmpty()) {
+        std::unordered_set<std::string> liveIds;
         for (const core::Track& t : seq->tracks) {
             for (const core::Clip& c : t.clips) {
-                if (c.id == target) {
-                    return;
-                }
+                liveIds.insert(c.id.value());
             }
         }
-        clearSelection();
+        QStringList kept;
+        for (const QString& qid : selectedClipIds_) {
+            if (liveIds.contains(qid.toStdString())) {
+                kept.push_back(qid);
+            }
+        }
+        if (kept.isEmpty()) {
+            clearSelection();
+        } else if (kept != selectedClipIds_) {
+            selectClips(kept);
+        }
         return;
     }
 
@@ -241,6 +381,16 @@ double TimelineController::previewSnapSeconds(double rawSeconds,
                 }
             }
         }
+    }
+
+    for (const core::RationalTime& beat :
+         core::sequenceBeatTimes(projectController_.project(), projectController_.activeSequenceId())) {
+        opts.customMarkers.push_back(
+            {.time = beat, .kind = core::SnapPointKind::Marker, .trackId = {}, .clipId = {}, .label = "Beat"});
+    }
+    for (const core::TimelineMarker& marker : seq->markers) {
+        opts.customMarkers.push_back(
+            {.time = marker.time, .kind = core::SnapPointKind::Marker, .trackId = {}, .clipId = {}, .label = marker.name});
     }
 
     const core::SnapIndex snapIndex = core::SnapIndex::build(*seq, opts);
@@ -542,6 +692,27 @@ bool TimelineController::addTextClip(const QString& initialText,
     return placeOverlayClipAbovePrimary(std::move(clip), "Add Text Title");
 }
 
+bool TimelineController::addTextPresetClip(const core::TextPreset& preset, double atSeconds) {
+    const core::Sequence* seq = projectController_.activeSequence();
+    if (seq == nullptr) {
+        return false;
+    }
+    const double startSec =
+        atSeconds >= 0.0
+            ? atSeconds
+            : (playheadProvider_ ? std::max(0.0, playheadProvider_().toSecondsDouble()) : 0.0);
+    const core::Vec2 size = render::sharedTextRasterizer().measureNormalizedSize(
+        preset.source, seq->width, seq->height);
+    return placeOverlayClipAbovePrimary(
+        core::makeClipFromTextPreset(
+            preset,
+            core::ClipId{"clip_txt_" + std::to_string(nextClipSeq_.fetch_add(1))},
+            secondsToSequenceFrames(startSec),
+            seq->frameRate,
+            size.x),
+        "Add " + preset.name);
+}
+
 bool TimelineController::addStickerClip(const QString& stickerIdOrPath,
                                         double atSeconds,
                                         double durationSeconds) {
@@ -647,115 +818,134 @@ bool TimelineController::applyTransitionOnTrack(const QString& trackId,
         }
     }
 
+    return commitTransitionOnTarget({trackId, fromClipId, toClipId}, std::move(tr));
+}
+
+std::optional<TimelineController::TransitionTarget> TimelineController::resolveTransitionTarget()
+    const {
+    const core::Sequence* seq = projectController_.activeSequence();
+    if (seq == nullptr) {
+        return std::nullopt;
+    }
+    const auto makeTarget = [](const core::Track& t, const core::ClipId& from, const core::ClipId& to) {
+        return TransitionTarget{QString::fromStdString(t.id.value()),
+                                QString::fromStdString(from.value()),
+                                QString::fromStdString(to.value())};
+    };
+
+    // 1. A selected transition is replaced in place
+    if (!selectedTransitionId_.isEmpty()) {
+        const core::TransitionId selTr{selectedTransitionId_.toStdString()};
+        for (const core::Track& t : seq->tracks) {
+            for (const core::Transition& ex : t.transitions) {
+                if (ex.id == selTr) {
+                    return makeTarget(t, ex.fromClipId, ex.toClipId);
+                }
+            }
+        }
+    }
+
+    // 2. If a visual clip is selected, prefer an adjacent touching cut; else single-clip In/Out
+    if (selectedClipId_.isEmpty()) {
+        return std::nullopt;
+    }
+    const core::ClipId selCid{selectedClipId_.toStdString()};
+    for (const core::Track& t : seq->tracks) {
+        if (t.type == core::TrackType::Audio || t.locked) {
+            continue;
+        }
+        for (std::size_t i = 0; i < t.clips.size(); ++i) {
+            if (t.clips[i].id != selCid) {
+                continue;
+            }
+            const core::Clip& cur = t.clips[i];
+            const bool touchesRight =
+                (i + 1U < t.clips.size()) &&
+                (cur.timelineRange().end() == t.clips[i + 1U].timelineStart);
+            const bool touchesLeft =
+                (i > 0U) && (t.clips[i - 1U].timelineRange().end() == cur.timelineStart);
+
+            const double playSec = playheadProvider_ ? playheadProvider_().toSecondsDouble() : 0.0;
+            const double distStart = std::abs(playSec - cur.timelineStart.toSecondsDouble());
+            const double distEnd = std::abs(playSec - cur.timelineRange().end().toSecondsDouble());
+
+            if (touchesLeft && (!touchesRight || distStart < distEnd)) {
+                return makeTarget(t, t.clips[i - 1U].id, cur.id);
+            }
+            if (touchesRight) {
+                return makeTarget(t, cur.id, t.clips[i + 1U].id);
+            }
+            // Standalone clip: Out when the playhead is nearer its end, else In
+            return (distEnd < distStart) ? makeTarget(t, cur.id, core::ClipId{})
+                                         : makeTarget(t, core::ClipId{}, cur.id);
+        }
+    }
+    return std::nullopt;
+}
+
+bool TimelineController::applyTransitionToSelection(const QString& transitionId,
+                                                    double durationSeconds) {
+    const auto target = resolveTransitionTarget();
+    return target.has_value() && applyTransitionOnTrack(target->trackId,
+                                                        target->fromClipId,
+                                                        target->toClipId,
+                                                        transitionId,
+                                                        durationSeconds);
+}
+
+bool TimelineController::commitTransitionOnTarget(const TransitionTarget& target,
+                                                  core::Transition tr) {
     const QString qTrId = QString::fromStdString(tr.id.value());
     if (projectController_.executeCommand(std::make_unique<core::SetTransitionCommand>(
-            projectController_.activeSequenceId(), tid, std::move(tr)))) {
+            projectController_.activeSequenceId(),
+            core::TrackId{target.trackId.toStdString()},
+            std::move(tr)))) {
         selectTransition(qTrId);
         return true;
     }
     return false;
 }
 
-bool TimelineController::applyTransitionToSelection(const QString& transitionId,
-                                                    double durationSeconds) {
+bool TimelineController::applyTransitionPresetToSelection(
+    const core::CustomTransitionPreset& preset) {
     const core::Sequence* seq = projectController_.activeSequence();
-    const core::TransitionSpec* spec =
-        core::TransitionCatalog::findTransition(transitionId.trimmed().toUtf8().toStdString());
-    if (seq == nullptr || spec == nullptr) {
+    const auto target = resolveTransitionTarget();
+    if (seq == nullptr || !target.has_value()) {
         return false;
     }
-
-    // 1. If a transition is currently selected, change its preset type directly
-    if (!selectedTransitionId_.isEmpty()) {
-        const core::TransitionId selTr{selectedTransitionId_.toStdString()};
-        for (const core::Track& t : seq->tracks) {
+    core::Transition tr;
+    tr.id = core::TransitionId{"tr_" + std::to_string(nextTransitionSeq_.fetch_add(1))};
+    tr.fromClipId = core::ClipId{target->fromClipId.toStdString()};
+    tr.toClipId = core::ClipId{target->toClipId.toStdString()};
+    for (const core::Track& t : seq->tracks) {
+        if (t.id.value() == target->trackId.toStdString()) {
             for (const core::Transition& ex : t.transitions) {
-                if (ex.id == selTr) {
-                    return applyTransitionOnTrack(QString::fromStdString(t.id.value()),
-                                                  QString::fromStdString(ex.fromClipId.value()),
-                                                  QString::fromStdString(ex.toClipId.value()),
-                                                  transitionId,
-                                                  durationSeconds);
+                if (ex.fromClipId == tr.fromClipId && ex.toClipId == tr.toClipId) {
+                    tr.id = ex.id;
                 }
             }
         }
     }
+    if (!core::applyPresetToTransition(preset, tr, seq->frameRate)) {
+        return false;
+    }
+    return commitTransitionOnTarget(*target, std::move(tr));
+}
 
-    // 2. If a visual clip is selected, prefer an adjacent touching cut; else apply single-clip In/Out
-    if (!selectedClipId_.isEmpty()) {
-        const core::ClipId selCid{selectedClipId_.toStdString()};
-        for (const core::Track& t : seq->tracks) {
-            if (t.type == core::TrackType::Audio || t.locked) {
-                continue;
-            }
-            for (std::size_t i = 0; i < t.clips.size(); ++i) {
-                if (t.clips[i].id != selCid) {
-                    continue;
-                }
-                const core::Clip& cur = t.clips[i];
-                const bool touchesRight =
-                    (i + 1U < t.clips.size()) &&
-                    (cur.timelineRange().end() == t.clips[i + 1U].timelineStart);
-                const bool touchesLeft =
-                    (i > 0U) && (t.clips[i - 1U].timelineRange().end() == cur.timelineStart);
-
-                const double playSec =
-                    playheadProvider_ ? playheadProvider_().toSecondsDouble() : 0.0;
-                const double distStart = std::abs(playSec - cur.timelineStart.toSecondsDouble());
-                const double distEnd =
-                    std::abs(playSec - cur.timelineRange().end().toSecondsDouble());
-
-                if (touchesLeft && touchesRight) {
-                    if (distStart < distEnd) {
-                        return applyTransitionOnTrack(
-                            QString::fromStdString(t.id.value()),
-                            QString::fromStdString(t.clips[i - 1U].id.value()),
-                            QString::fromStdString(cur.id.value()),
-                            transitionId,
-                            durationSeconds);
-                    }
-                    return applyTransitionOnTrack(
-                        QString::fromStdString(t.id.value()),
-                        QString::fromStdString(cur.id.value()),
-                        QString::fromStdString(t.clips[i + 1U].id.value()),
-                        transitionId,
-                        durationSeconds);
-                }
-                if (touchesRight) {
-                    return applyTransitionOnTrack(
-                        QString::fromStdString(t.id.value()),
-                        QString::fromStdString(cur.id.value()),
-                        QString::fromStdString(t.clips[i + 1U].id.value()),
-                        transitionId,
-                        durationSeconds);
-                }
-                if (touchesLeft) {
-                    return applyTransitionOnTrack(
-                        QString::fromStdString(t.id.value()),
-                        QString::fromStdString(t.clips[i - 1U].id.value()),
-                        QString::fromStdString(cur.id.value()),
-                        transitionId,
-                        durationSeconds);
-                }
-
-                // Standalone clip (no touching neighbors): Single-clip In or Out based on playhead
-                if (distEnd < distStart) {
-                    return applyTransitionOnTrack(QString::fromStdString(t.id.value()),
-                                                  QString::fromStdString(cur.id.value()),
-                                                  QString(),
-                                                  transitionId,
-                                                  durationSeconds);
-                }
-                return applyTransitionOnTrack(QString::fromStdString(t.id.value()),
-                                              QString(),
-                                              QString::fromStdString(cur.id.value()),
-                                              transitionId,
-                                              durationSeconds);
+const core::Transition* TimelineController::selectedTransition() const {
+    const core::Sequence* seq = projectController_.activeSequence();
+    if (seq == nullptr || selectedTransitionId_.isEmpty()) {
+        return nullptr;
+    }
+    const core::TransitionId id{selectedTransitionId_.toStdString()};
+    for (const core::Track& t : seq->tracks) {
+        for (const core::Transition& tr : t.transitions) {
+            if (tr.id == id) {
+                return &tr;
             }
         }
     }
-
-    return false;
+    return nullptr;
 }
 
 bool TimelineController::removeSelectedTransition() {
@@ -1632,6 +1822,319 @@ bool TimelineController::toggleTrackMagnetic(const QString& trackId) {
         }
     }
     return false;
+}
+
+QString TimelineController::insertAdjustmentLayer(double atSeconds, double durationSeconds) {
+    const core::Sequence* seq = projectController_.activeSequence();
+    if (seq == nullptr) {
+        return {};
+    }
+    const core::Rational fps = seq->frameRate;
+    const core::RationalTime startPos =
+        (atSeconds >= 0.0)
+            ? secondsToSequenceFrames(atSeconds)
+            : (playheadProvider_ ? playheadProvider_().rescaledTo(fps)
+                                 : core::RationalTime{0, fps});
+    const auto durFrames = std::max<std::int64_t>(
+        1,
+        static_cast<std::int64_t>(std::llround(std::max(0.1, durationSeconds) * fps.toDouble())));
+    const core::RationalTime dur{durFrames, fps};
+
+    core::ClipId createdId;
+    core::InsertAdjustmentLayerOptions opts;
+    opts.clipName = "Adjustment Layer";
+    if (!projectController_.executeCommand(std::make_unique<core::InsertAdjustmentLayerCommand>(
+            projectController_.activeSequenceId(), startPos, dur, opts, &createdId))) {
+        return {};
+    }
+
+    const QString qId = QString::fromStdString(createdId.value());
+    selectClip(qId);
+    projectController_.setStatusMessage(QStringLiteral("Inserted Adjustment Layer"));
+    return qId;
+}
+
+QString TimelineController::nestSelectedClips(const QString& name) {
+    return nestClips(selectedClipIds_, name);
+}
+
+QString TimelineController::nestClips(const QStringList& clipIds, const QString& name) {
+    std::vector<core::ClipId> targetIds;
+    targetIds.reserve(static_cast<std::size_t>(clipIds.size()));
+    for (const QString& qid : clipIds) {
+        const std::string s = qid.trimmed().toStdString();
+        if (!s.empty()) {
+            targetIds.emplace_back(s);
+        }
+    }
+    if (targetIds.empty()) {
+        return {};
+    }
+
+    core::NestClipsOptions opts;
+    opts.includeLinkedClips = linkedSelectionEnabled_;
+    const std::string trimmedName = name.trimmed().toStdString();
+    opts.nestedSequenceName =
+        trimmedName.empty()
+            ? ("Nested Sequence " + std::to_string(nextNestSeq_.fetch_add(1)))
+            : trimmedName;
+
+    core::SequenceId createdSeqId;
+    core::ClipId createdClipId;
+    if (!projectController_.executeCommand(std::make_unique<core::NestClipsIntoSequenceCommand>(
+            projectController_.activeSequenceId(),
+            std::move(targetIds),
+            opts,
+            &createdSeqId,
+            &createdClipId))) {
+        return {};
+    }
+
+    const QString qSeqId = QString::fromStdString(createdSeqId.value());
+    const QString qClipId = QString::fromStdString(createdClipId.value());
+    (void)projectController_.openSequenceTab(qSeqId, /*makeActive=*/false);
+    if (!qClipId.isEmpty()) {
+        selectClip(qClipId);
+    }
+    projectController_.setStatusMessage(
+        QStringLiteral("Nested selection into ") +
+        QString::fromStdString(opts.nestedSequenceName));
+    return qSeqId;
+}
+
+bool TimelineController::openNestedClipSequence(const QString& clipId) {
+    const core::Sequence* seq = projectController_.activeSequence();
+    if (seq == nullptr || clipId.trimmed().isEmpty()) {
+        return false;
+    }
+    const core::ClipId target{clipId.trimmed().toStdString()};
+    for (const core::Track& t : seq->tracks) {
+        for (const core::Clip& c : t.clips) {
+            if (c.id == target) {
+                if (const auto* seqSrc = std::get_if<core::SequenceClipSource>(&c.source)) {
+                    return projectController_.openSequenceTab(
+                        QString::fromStdString(seqSrc->sequenceId.value()),
+                        /*makeActive=*/true);
+                }
+                return false;
+            }
+        }
+    }
+    return false;
+}
+
+bool TimelineController::canGroupSelection() const {
+    const core::Sequence* seq = projectController_.activeSequence();
+    if (seq == nullptr || selectedClipIds_.size() < 2) {
+        return false;
+    }
+
+    std::unordered_set<core::ClipId> expanded;
+    std::optional<core::LinkGroupId> commonGroup;
+    bool allSameExistingGroup = true;
+
+    for (const QString& qid : selectedClipIds_) {
+        const core::ClipId cid{qid.trimmed().toStdString()};
+        const auto resolved = core::resolveTargetClips(*seq, cid, /*includeLinked=*/true);
+        if (!resolved.hasValue()) {
+            return false;
+        }
+        for (const core::ClipLocation& loc : resolved.value()) {
+            if (seq->tracks[loc.trackIndex].locked) {
+                return false;
+            }
+            expanded.insert(loc.clipId);
+            const auto& grp = seq->tracks[loc.trackIndex].clips[loc.clipIndex].linkGroupId;
+            if (!grp.has_value()) {
+                allSameExistingGroup = false;
+            } else if (!commonGroup.has_value()) {
+                commonGroup = *grp;
+            } else if (*commonGroup != *grp) {
+                allSameExistingGroup = false;
+            }
+        }
+    }
+
+    return expanded.size() >= 2 && !allSameExistingGroup;
+}
+
+bool TimelineController::canUngroupSelection() const {
+    const core::Sequence* seq = projectController_.activeSequence();
+    if (seq == nullptr || selectedClipIds_.isEmpty()) {
+        return false;
+    }
+
+    for (const QString& qid : selectedClipIds_) {
+        const core::ClipId cid{qid.trimmed().toStdString()};
+        const auto loc = core::findClipInSequence(*seq, cid);
+        if (!loc.has_value()) {
+            continue;
+        }
+        if (seq->tracks[loc->trackIndex].locked) {
+            return false;
+        }
+        if (seq->tracks[loc->trackIndex].clips[loc->clipIndex].linkGroupId.has_value()) {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool TimelineController::copySelectedClips() {
+    if (selectedClipIds_.isEmpty()) {
+        return false;
+    }
+    std::vector<core::ClipId> ids;
+    ids.reserve(static_cast<std::size_t>(selectedClipIds_.size()));
+    for (const QString& qid : selectedClipIds_) {
+        const std::string s = qid.trimmed().toStdString();
+        if (!s.empty()) {
+            ids.emplace_back(s);
+        }
+    }
+    const auto bundleRes = core::copyClipsToClipboard(
+        projectController_.project(),
+        projectController_.activeSequenceId(),
+        ids,
+        linkedSelectionEnabled_);
+    if (!bundleRes.hasValue()) {
+        projectController_.setStatusMessage(
+            QStringLiteral("Copy failed: ") + QString::fromStdString(bundleRes.error().message));
+        return false;
+    }
+
+    clipboardBundle_ = bundleRes.value();
+    Q_EMIT clipboardChanged();
+    projectController_.setStatusMessage(
+        QStringLiteral("Copied %1 clip(s) to clipboard")
+            .arg(static_cast<int>(clipboardBundle_->entries.size())));
+    return true;
+}
+
+bool TimelineController::pasteClipsAtPlayhead() {
+    const core::Sequence* seq = projectController_.activeSequence();
+    if (seq == nullptr) {
+        return false;
+    }
+    const double sec = playheadProvider_ ? playheadProvider_().toSecondsDouble() : 0.0;
+    return pasteClipsAtSeconds(std::max(0.0, sec));
+}
+
+bool TimelineController::pasteClipsAtSeconds(double timelineSeconds) {
+    if (!clipboardBundle_.has_value() || clipboardBundle_->empty()) {
+        projectController_.setStatusMessage(QStringLiteral("Clipboard is empty"));
+        return false;
+    }
+    const core::RationalTime pasteStart = secondsToSequenceFrames(std::max(0.0, timelineSeconds));
+    std::vector<core::ClipId> pastedIds;
+    core::PasteClipsOptions opts;
+    opts.createNewTracksIfOccupied = true;
+
+    if (!projectController_.executeCommand(std::make_unique<core::PasteClipsCommand>(
+            projectController_.activeSequenceId(),
+            *clipboardBundle_,
+            pasteStart,
+            opts,
+            &pastedIds))) {
+        return false;
+    }
+
+    QStringList qIds;
+    for (const core::ClipId& cid : pastedIds) {
+        qIds.push_back(QString::fromStdString(cid.value()));
+    }
+    if (!qIds.isEmpty()) {
+        selectClips(qIds);
+    }
+    projectController_.setStatusMessage(
+        QStringLiteral("Pasted %1 clip(s)").arg(static_cast<int>(pastedIds.size())));
+    return true;
+}
+
+bool TimelineController::duplicateSelectedClips() {
+    if (selectedClipIds_.isEmpty()) {
+        return false;
+    }
+    std::vector<core::ClipId> ids;
+    ids.reserve(static_cast<std::size_t>(selectedClipIds_.size()));
+    for (const QString& qid : selectedClipIds_) {
+        const std::string s = qid.trimmed().toStdString();
+        if (!s.empty()) {
+            ids.emplace_back(s);
+        }
+    }
+
+    std::vector<core::ClipId> duplicatedIds;
+    if (!projectController_.executeCommand(std::make_unique<core::DuplicateClipsCommand>(
+            projectController_.activeSequenceId(),
+            std::move(ids),
+            linkedSelectionEnabled_,
+            &duplicatedIds))) {
+        return false;
+    }
+
+    QStringList qIds;
+    for (const core::ClipId& cid : duplicatedIds) {
+        qIds.push_back(QString::fromStdString(cid.value()));
+    }
+    if (!qIds.isEmpty()) {
+        selectClips(qIds);
+    }
+    projectController_.setStatusMessage(
+        QStringLiteral("Duplicated %1 clip(s)").arg(static_cast<int>(duplicatedIds.size())));
+    return true;
+}
+
+bool TimelineController::groupSelectedClips() {
+    if (selectedClipIds_.size() < 2) {
+        return false;
+    }
+    std::vector<core::ClipId> ids;
+    ids.reserve(static_cast<std::size_t>(selectedClipIds_.size()));
+    for (const QString& qid : selectedClipIds_) {
+        const std::string s = qid.trimmed().toStdString();
+        if (!s.empty()) {
+            ids.emplace_back(s);
+        }
+    }
+
+    core::LinkGroupId newGrpId;
+    if (!projectController_.executeCommand(std::make_unique<core::GroupClipsCommand>(
+            projectController_.activeSequenceId(),
+            std::move(ids),
+            /*expandExistingLinks=*/true,
+            &newGrpId))) {
+        return false;
+    }
+
+    Q_EMIT selectionChanged();
+    projectController_.setStatusMessage(QStringLiteral("Grouped selected clips"));
+    return true;
+}
+
+bool TimelineController::ungroupSelectedClips() {
+    if (selectedClipIds_.isEmpty()) {
+        return false;
+    }
+    std::vector<core::ClipId> ids;
+    ids.reserve(static_cast<std::size_t>(selectedClipIds_.size()));
+    for (const QString& qid : selectedClipIds_) {
+        const std::string s = qid.trimmed().toStdString();
+        if (!s.empty()) {
+            ids.emplace_back(s);
+        }
+    }
+
+    if (!projectController_.executeCommand(std::make_unique<core::UngroupClipsCommand>(
+            projectController_.activeSequenceId(),
+            std::move(ids),
+            /*ungroupEntireGroup=*/true))) {
+        return false;
+    }
+
+    Q_EMIT selectionChanged();
+    projectController_.setStatusMessage(QStringLiteral("Ungrouped clips"));
+    return true;
 }
 
 } // namespace cutpro::app

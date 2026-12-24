@@ -35,6 +35,8 @@ struct MaskIdTag {};
 struct TransitionIdTag {};
 struct LinkGroupIdTag {};
 struct PlaceholderIdTag {};
+struct MarkerIdTag {};
+struct MulticamIdTag {};
 
 using AssetId = StrongId<AssetIdTag>;
 using SequenceId = StrongId<SequenceIdTag>;
@@ -45,6 +47,8 @@ using MaskId = StrongId<MaskIdTag>;
 using TransitionId = StrongId<TransitionIdTag>;
 using LinkGroupId = StrongId<LinkGroupIdTag>;
 using PlaceholderId = StrongId<PlaceholderIdTag>;
+using MarkerId = StrongId<MarkerIdTag>;
+using MulticamId = StrongId<MulticamIdTag>;
 
 } // namespace cutpro::core
 

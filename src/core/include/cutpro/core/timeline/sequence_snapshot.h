@@ -73,6 +73,14 @@ public:
     [[nodiscard]] Rational frameRate() const noexcept { return frameRate_; }
     [[nodiscard]] std::uint32_t width() const noexcept { return width_; }
     [[nodiscard]] std::uint32_t height() const noexcept { return height_; }
+    [[nodiscard]] const std::string& aspectLabel() const noexcept { return aspectLabel_; }
+    [[nodiscard]] CanvasFitMode defaultScalingMode() const noexcept { return defaultScalingMode_; }
+    [[nodiscard]] const CanvasBackgroundSettings& background() const noexcept {
+        return background_;
+    }
+    [[nodiscard]] const std::optional<RationalTime>& coverFrameTimestamp() const noexcept {
+        return coverFrameTimestamp_;
+    }
     [[nodiscard]] std::uint32_t sampleRate() const noexcept { return sampleRate_; }
     [[nodiscard]] const ColorSpace& colorSpace() const noexcept { return colorSpace_; }
     [[nodiscard]] const AudioChannelStrip& masterBus() const noexcept { return masterBus_; }
@@ -110,6 +118,10 @@ private:
     Rational frameRate_ = kRate30;
     std::uint32_t width_ = 1920;
     std::uint32_t height_ = 1080;
+    std::string aspectLabel_ = "16:9";
+    CanvasFitMode defaultScalingMode_ = CanvasFitMode::Fit;
+    CanvasBackgroundSettings background_{};
+    std::optional<RationalTime> coverFrameTimestamp_{};
     std::uint32_t sampleRate_ = 48000;
     ColorSpace colorSpace_ = ColorSpace::bt709Limited();
     AudioChannelStrip masterBus_;

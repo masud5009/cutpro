@@ -1,59 +1,14 @@
 #include <cutpro/core/commands/caption_commands.h>
 
+#include <cutpro/core/model/caption_text.h>
+#include <cutpro/core/timeline/caption_ops.h>
+
 #include <algorithm>
 #include <cmath>
 #include <unordered_set>
 #include <variant>
 
 namespace cutpro::core {
-
-namespace {
-
-void rebuildTrackCaptionCueCache(Track& track) {
-    if (track.type != TrackType::Caption) {
-        return;
-    }
-    std::stable_sort(track.clips.begin(),
-                     track.clips.end(),
-                     [](const Clip& a, const Clip& b) noexcept {
-                         return a.timelineStart < b.timelineStart;
-                     });
-    track.captionCues.clear();
-    track.captionCues.reserve(track.clips.size());
-    for (const Clip& c : track.clips) {
-        if (const auto* ts = std::get_if<TextClipSource>(&c.source)) {
-            if (ts->captionData.has_value()) {
-                track.captionCues.push_back(*ts->captionData);
-            } else {
-                CaptionSegment seg;
-                seg.fullText = ts->text;
-                seg.style = ts->style;
-                seg.words = SubtitleIo::buildProportionalTimedWords(ts->text, c.duration);
-                track.captionCues.push_back(std::move(seg));
-            }
-        }
-    }
-}
-
-[[nodiscard]] std::string summarizeCueName(std::string_view utf8Text) {
-    std::string flat;
-    flat.reserve(std::min<std::size_t>(utf8Text.size(), 48U));
-    for (const char ch : utf8Text) {
-        if (ch == '\r' || ch == '\n') {
-            if (!flat.empty() && flat.back() != ' ') {
-                flat.push_back(' ');
-            }
-        } else {
-            flat.push_back(ch);
-        }
-        if (flat.size() >= 48U) {
-            break;
-        }
-    }
-    return flat.empty() ? std::string("Caption") : flat;
-}
-
-} // namespace
 
 std::vector<TimedCaptionCue> extractCaptionCuesFromSequence(const Sequence& sequence) {
     std::vector<TimedCaptionCue> out;
@@ -80,6 +35,9 @@ std::vector<TimedCaptionCue> extractCaptionCuesFromSequence(const Sequence& sequ
                 cue.words = ts->captionData->words;
             } else {
                 cue.words = SubtitleIo::buildProportionalTimedWords(cue.text, cue.duration);
+            }
+            if (ts->captionData.has_value()) {
+                cue.translation = ts->captionData->translation;
             }
             out.push_back(std::move(cue));
         }
@@ -118,40 +76,9 @@ Result<void> GenerateCaptionsCommand::execute(Project& project) {
     }
     Sequence& seq = seqIt->second;
 
-    // Locate existing unlocked `TrackType::Caption` track or insert one right above all visual tracks
-    Track* captionTrack = nullptr;
-    for (Track& t : seq.tracks) {
-        if (t.type == TrackType::Caption) {
-            if (t.locked) {
-                return Err(ErrorCode::InvalidState,
-                           "Caption track '" + t.id.value() + "' is locked");
-            }
-            captionTrack = &t;
-            break;
-        }
-    }
-
-    if (captionTrack == nullptr) {
-        Track newTrack;
-        newTrack.id = TrackId{"cc1"};
-        std::size_t suffix = 2;
-        while (std::any_of(seq.tracks.begin(), seq.tracks.end(), [&](const Track& t) {
-            return t.id == newTrack.id;
-        })) {
-            newTrack.id = TrackId{"cc" + std::to_string(suffix++)};
-        }
-        newTrack.name = "CC1  •  Auto Captions";
-        newTrack.type = TrackType::Caption;
-        newTrack.visible = true;
-        newTrack.syncLock = true;
-
-        // Place right before the first Audio track so Captions composite on top of all Video tracks!
-        auto insertIt = std::find_if(seq.tracks.begin(), seq.tracks.end(), [](const Track& t) {
-            return t.type == TrackType::Audio;
-        });
-        auto placedIt = seq.tracks.insert(insertIt, std::move(newTrack));
-        captionTrack = &(*placedIt);
-    }
+    const auto trackRes = captionTrackFor(seq);
+    if (!trackRes) return Err(trackRes.error().code, trackRes.error().message);
+    Track* captionTrack = trackRes.value();
 
     affectedTrackId_ = captionTrack->id;
 
@@ -205,43 +132,12 @@ Result<void> GenerateCaptionsCommand::execute(Project& project) {
         }
         usedClipIds.insert(cid);
 
-        CaptionSegment seg;
-        seg.fullText = rawCue.text;
-        seg.style = style_;
-        if (!rawCue.words.empty()) {
-            seg.words.reserve(rawCue.words.size());
-            for (TimedWord w : rawCue.words) {
-                if (w.startOffset.isNegative()) {
-                    w.startOffset = RationalTime{0, w.startOffset.rate()};
-                }
-                if (w.duration.value() <= 0) {
-                    w.duration = RationalTime{1, Rational{1000, 1}};
-                }
-                seg.words.push_back(std::move(w));
-            }
-        } else {
-            seg.words = SubtitleIo::buildProportionalTimedWords(rawCue.text, durFrames);
-        }
-
-        TextClipSource txtSrc;
-        txtSrc.text = rawCue.text;
-        txtSrc.style = style_;
-        txtSrc.captionData = seg;
-
-        Clip clip;
-        clip.id = cid;
-        clip.name = summarizeCueName(rawCue.text);
-        clip.source = std::move(txtSrc);
-        clip.timelineStart = startFrames;
-        clip.duration = durFrames;
-        clip.sourceIn = RationalTime{0, fps};
-        clip.transform.position.setStaticValue(defaultNormalizedPos_);
-
+        Clip clip = makeCaptionClip(cid, rawCue, startFrames, durFrames, style_, defaultNormalizedPos_);
         minAllowedStart = clip.timelineRange().end();
         captionTrack->clips.push_back(std::move(clip));
     }
 
-    rebuildTrackCaptionCueCache(*captionTrack);
+    refreshCaptionTrack(*captionTrack);
 
     beforeProject_ = project;
     afterProject_ = candidate;
@@ -343,7 +239,7 @@ Result<void> UpdateCaptionCueCommand::execute(Project& project) {
         }
         const bool textActuallyChanged = (*newText_ != txtSrc->text);
         txtSrc->text = *newText_;
-        targetClip->name = summarizeCueName(txtSrc->text);
+        targetClip->name = txtSrc->text.substr(0, txtSrc->text.find('\n'));
         if (!txtSrc->captionData.has_value()) {
             CaptionSegment seg;
             seg.fullText = txtSrc->text;
@@ -353,8 +249,8 @@ Result<void> UpdateCaptionCueCommand::execute(Project& project) {
         } else {
             txtSrc->captionData->fullText = txtSrc->text;
             if (textActuallyChanged) {
-                txtSrc->captionData->words =
-                    SubtitleIo::buildProportionalTimedWords(txtSrc->text, targetClip->duration);
+                txtSrc->captionData->words = wordsForEditedText(
+                    txtSrc->captionData->words, txtSrc->text, targetClip->duration);
             }
         }
     } else if (durationChanged && txtSrc->captionData.has_value() &&
@@ -371,7 +267,7 @@ Result<void> UpdateCaptionCueCommand::execute(Project& project) {
         }
     }
 
-    rebuildTrackCaptionCueCache(*targetTrack);
+    refreshCaptionTrack(*targetTrack);
 
     beforeProject_ = project;
     afterProject_ = candidate;
@@ -406,10 +302,23 @@ bool UpdateCaptionCueCommand::tryMergeWith(const ICommand& next) {
 
 ApplyCaptionTrackStyleCommand::ApplyCaptionTrackStyleCommand(SequenceId sequenceId,
                                                              CaptionStyle style,
-                                                             std::string mergeKey)
+                                                             std::string mergeKey,
+                                                             std::optional<Vec2> position)
+    : ApplyCaptionTrackStyleCommand(
+          std::move(sequenceId),
+          [style = std::move(style)](CaptionStyle& s) { s = style; },
+          std::move(mergeKey),
+          position) {}
+
+ApplyCaptionTrackStyleCommand::ApplyCaptionTrackStyleCommand(
+    SequenceId sequenceId,
+    std::function<void(CaptionStyle&)> edit,
+    std::string mergeKey,
+    std::optional<Vec2> position)
     : sequenceId_(std::move(sequenceId)),
-      style_(std::move(style)),
-      mergeKey_(std::move(mergeKey)) {}
+      edit_(std::move(edit)),
+      mergeKey_(std::move(mergeKey)),
+      position_(position) {}
 
 Result<void> ApplyCaptionTrackStyleCommand::execute(Project& project) {
     if (afterProject_.has_value()) {
@@ -429,13 +338,16 @@ Result<void> ApplyCaptionTrackStyleCommand::execute(Project& project) {
         }
         for (Clip& clip : track.clips) {
             if (auto* ts = std::get_if<TextClipSource>(&clip.source)) {
-                ts->style = style_;
+                edit_(ts->style);
                 if (ts->captionData.has_value()) {
-                    ts->captionData->style = style_;
+                    ts->captionData->style = ts->style;
+                }
+                if (position_.has_value()) {
+                    clip.transform.position.setStaticValue(*position_);
                 }
             }
         }
-        rebuildTrackCaptionCueCache(track);
+        refreshCaptionTrack(track);
     }
 
     beforeProject_ = project;

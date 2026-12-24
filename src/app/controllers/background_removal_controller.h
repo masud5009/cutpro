@@ -78,6 +78,8 @@ public:
     Q_INVOKABLE void setCustomModelFileUrl(const QUrl& fileUrl);
 
     [[nodiscard]] bool selectedModelAvailable() const;
+    // The selected matting model, or empty when it is not installed or not allowed
+    [[nodiscard]] std::filesystem::path availableModelPath() const;
     [[nodiscard]] QString modelStatusHint() const;
     [[nodiscard]] QString licenseComplianceNotice() const;
 

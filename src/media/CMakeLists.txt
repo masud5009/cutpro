@@ -9,6 +9,7 @@ add_library(cutpro_media STATIC
     proxy/proxy_disk_cache.cpp
     proxy/proxy_generator.cpp
     proxy/media_source_resolver.cpp
+    analysis/auto_color_analyzer.cpp
 )
 add_library(cutpro::media ALIAS cutpro_media)
 

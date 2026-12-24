@@ -1,8 +1,16 @@
 #include "viewmodels/timeline_track_model.h"
 
+#include <cutpro/core/math/blend_math.h>
+#include <cutpro/core/math/clip_animation_evaluator.h>
+#include <cutpro/core/model/color_grade_ops.h>
 #include <cutpro/core/model/filter_preset_catalog.h>
 #include <cutpro/core/model/keyframe_ops.h>
+#include <cutpro/core/model/mask_ops.h>
 #include <cutpro/core/model/transition_catalog.h>
+#include <cutpro/core/model/vfx_effects.h>
+#include <cutpro/core/model/video_fx_catalog.h>
+#include <cutpro/core/timeline/audio_ops.h>
+#include <cutpro/core/timeline/link_group.h>
 #include <cutpro/core/timeline/transition_handle_validator.h>
 #include <cutpro/core/timeline/trim_tools.h>
 
@@ -62,6 +70,10 @@ TimelineTrackModel::TimelineTrackModel(ProjectController& projectController,
             this,
             &TimelineTrackModel::rebuildTrackOrder);
     connect(&projectController_,
+            &ProjectController::activeSequenceChanged,
+            this,
+            &TimelineTrackModel::rebuildTrackOrder);
+    connect(&projectController_,
             &ProjectController::projectMutated,
             this,
             &TimelineTrackModel::notifyClipsUpdated);
@@ -114,7 +126,19 @@ void TimelineTrackModel::notifyClipsUpdated() {
         rebuildTrackOrder();
         return;
     }
-    if (seq->tracks.size() != displayTrackOrder_.size()) {
+    std::vector<core::TrackId> expectedOrder;
+    expectedOrder.reserve(seq->tracks.size());
+    for (auto it = seq->tracks.rbegin(); it != seq->tracks.rend(); ++it) {
+        if (it->type != core::TrackType::Audio) {
+            expectedOrder.push_back(it->id);
+        }
+    }
+    for (const core::Track& t : seq->tracks) {
+        if (t.type == core::TrackType::Audio) {
+            expectedOrder.push_back(t.id);
+        }
+    }
+    if (expectedOrder != displayTrackOrder_) {
         rebuildTrackOrder();
         return;
     }
@@ -141,10 +165,26 @@ void TimelineTrackModel::setViewportRange(double startSec, double endSec) {
 }
 
 void TimelineTrackModel::setSelectedClipId(const QString& clipId) {
-    if (selectedClipId_ == clipId) {
+    QStringList list;
+    if (!clipId.isEmpty()) {
+        list.push_back(clipId);
+    }
+    setSelectedClipIds(list);
+}
+
+void TimelineTrackModel::setSelectedClipIds(const QStringList& clipIds) {
+    QSet<QString> nextSet;
+    for (const QString& id : clipIds) {
+        if (!id.isEmpty()) {
+            nextSet.insert(id);
+        }
+    }
+    const QString primary = clipIds.isEmpty() ? QString() : clipIds.last();
+    if (selectedClipId_ == primary && selectedClipIds_ == nextSet) {
         return;
     }
-    selectedClipId_ = clipId;
+    selectedClipId_ = primary;
+    selectedClipIds_ = std::move(nextSet);
     if (!displayTrackOrder_.empty()) {
         Q_EMIT dataChanged(index(0, 0),
                            index(static_cast<int>(displayTrackOrder_.size()) - 1, 0),
@@ -223,7 +263,7 @@ QVariant TimelineTrackModel::data(const QModelIndex& index, int role) const {
                 const double cStart = clip.timelineStart.toSecondsDouble();
                 const double cDur = clip.duration.toSecondsDouble();
                 const double cEnd = cStart + cDur;
-                const bool isSelected = (qClipId == selectedClipId_);
+                const bool isSelected = selectedClipIds_.contains(qClipId);
 
                 if (!isSelected && (cEnd < winStart || cStart > winEnd)) {
                     continue;
@@ -239,12 +279,39 @@ QVariant TimelineTrackModel::data(const QModelIndex& index, int role) const {
                 m.insert(QStringLiteral("selected"), isSelected);
                 m.insert(QStringLiteral("isVideo"), track->type != core::TrackType::Audio);
                 m.insert(QStringLiteral("linked"), clip.linkGroupId.has_value());
+                bool isMultiClipGroup = false;
+                if (clip.linkGroupId.has_value()) {
+                    const auto members = core::findClipsInLinkGroup(*seq, *clip.linkGroupId);
+                    if (members.size() > 2U ||
+                        (members.size() == 2U &&
+                         members[0].trackIndex == members[1].trackIndex)) {
+                        isMultiClipGroup = true;
+                    } else if (clip.linkGroupId->value().starts_with("grp_merged")) {
+                        isMultiClipGroup = true;
+                    }
+                }
+                m.insert(QStringLiteral("isGrouped"), isMultiClipGroup);
+                m.insert(QStringLiteral("isFlipped"),
+                         (track->type != core::TrackType::Audio) &&
+                             (clip.transform.flipHorizontal || clip.transform.flipVertical));
                 m.insert(QStringLiteral("clipMuted"), clip.audioSettings.muted);
 
                 QString clipKind = QStringLiteral("other");
+                bool isNestedSequence = false;
+                QString nestedSequenceId;
+                bool isAdjustmentLayer = false;
                 if (std::holds_alternative<core::MediaClipSource>(clip.source)) {
                     clipKind = (track->type == core::TrackType::Audio) ? QStringLiteral("audio")
                                                                        : QStringLiteral("media");
+                } else if (const auto* seqSrc = std::get_if<core::SequenceClipSource>(&clip.source)) {
+                    clipKind = (track->type == core::TrackType::Audio)
+                                   ? QStringLiteral("nested_audio")
+                                   : QStringLiteral("nested");
+                    isNestedSequence = true;
+                    nestedSequenceId = QString::fromStdString(seqSrc->sequenceId.value());
+                } else if (std::holds_alternative<core::AdjustmentLayerSource>(clip.source)) {
+                    clipKind = QStringLiteral("adjustment");
+                    isAdjustmentLayer = true;
                 } else if (std::holds_alternative<core::TextClipSource>(clip.source)) {
                     clipKind = (track->type == core::TrackType::Caption)
                                    ? QStringLiteral("caption")
@@ -253,6 +320,23 @@ QVariant TimelineTrackModel::data(const QModelIndex& index, int role) const {
                     clipKind = QStringLiteral("sticker");
                 }
                 m.insert(QStringLiteral("clipKind"), clipKind);
+                m.insert(QStringLiteral("isNestedSequence"), isNestedSequence);
+                m.insert(QStringLiteral("nestedSequenceId"), nestedSequenceId);
+                m.insert(QStringLiteral("isAdjustmentLayer"), isAdjustmentLayer);
+
+                const bool hasCustomBlend =
+                    (track->type != core::TrackType::Audio) &&
+                    (clip.blendMode != core::BlendMode::Normal);
+                QString blendBadge;
+                if (hasCustomBlend) {
+                    if (const auto* bSpec = core::findBlendModeSpec(clip.blendMode)) {
+                        blendBadge = QString::fromUtf8(
+                            bSpec->badgeLabel.data(),
+                            static_cast<qsizetype>(bSpec->badgeLabel.size()));
+                    }
+                }
+                m.insert(QStringLiteral("hasCustomBlendMode"), hasCustomBlend);
+                m.insert(QStringLiteral("blendModeBadge"), blendBadge);
 
                 QString filterLabel;
                 if (const auto optF = core::FilterPresetCatalog::evaluateClipFilter(
@@ -264,6 +348,15 @@ QVariant TimelineTrackModel::data(const QModelIndex& index, int role) const {
                 }
                 m.insert(QStringLiteral("hasFilter"), !filterLabel.isEmpty());
                 m.insert(QStringLiteral("filterName"), filterLabel);
+
+                const bool hasGrade =
+                    clip.colorGrade.enabled &&
+                    core::hasStoredColorGradeAdjustments(clip.colorGrade);
+                const bool hasLut =
+                    hasGrade && clip.colorGrade.lut.enabled &&
+                    !clip.colorGrade.lut.lutPath.empty();
+                m.insert(QStringLiteral("hasColorGrade"), hasGrade);
+                m.insert(QStringLiteral("hasLut"), hasLut);
 
                 const bool isFreeze = clip.timeRemap.isFreezeFrame();
                 const bool isRamp = clip.timeRemap.isSpeedRamp();
@@ -347,6 +440,86 @@ QVariant TimelineTrackModel::data(const QModelIndex& index, int role) const {
                 }
                 m.insert(QStringLiteral("hasBgRemoval"), hasBgRemoval);
                 m.insert(QStringLiteral("bgMatteStale"), bgMatteStale);
+                m.insert(QStringLiteral("hasMasks"),
+                         (track->type != core::TrackType::Audio) &&
+                             core::hasAnyActiveMasksOnClip(clip));
+
+                const bool isVisTrack = (track->type != core::TrackType::Audio);
+                const auto optCk = core::VfxEffectCatalog::evaluateChromaKey(
+                    clip, core::RationalTime{0, seq->frameRate});
+                const auto optMb = core::VfxEffectCatalog::evaluateMotionBlur(
+                    clip, core::RationalTime{0, seq->frameRate});
+                m.insert(QStringLiteral("hasChromaKey"),
+                         isVisTrack && optCk.has_value() && optCk->enabled);
+                m.insert(QStringLiteral("hasMotionBlur"),
+                         isVisTrack && optMb.has_value() && optMb->enabled);
+                m.insert(QStringLiteral("isStabilized"),
+                         isVisTrack && clip.stabilization.enabled &&
+                             clip.stabilization.hasTrajectory());
+                m.insert(QStringLiteral("hasOpticalFlow"),
+                         isVisTrack && !isFreeze &&
+                             clip.timeRemap.frameBlend == core::FrameBlendMode::OpticalFlow);
+
+                int enabledVfxCount = 0;
+                QStringList enabledVfxNames;
+                if (isVisTrack) {
+                    const auto vfxList = core::VideoFxCatalog::listClipVideoFx(
+                        clip, core::RationalTime{0, seq->frameRate});
+                    for (const auto& vfxItem : vfxList) {
+                        if (!vfxItem.enabled || vfxItem.intensity <= 0.0001f) {
+                            continue;
+                        }
+                        ++enabledVfxCount;
+                        if (const auto* spec = core::VideoFxCatalog::findEffect(vfxItem.fxId)) {
+                            enabledVfxNames.push_back(QString::fromStdString(spec->displayName));
+                        } else {
+                            enabledVfxNames.push_back(QString::fromStdString(vfxItem.fxId));
+                        }
+                    }
+                }
+                m.insert(QStringLiteral("videoFxCount"), enabledVfxCount);
+                m.insert(QStringLiteral("videoFxSummary"),
+                         enabledVfxNames.join(QStringLiteral(", ")));
+
+                QStringList animParts;
+                if (isVisTrack) {
+                    core::ClipAnimationSettings effAnim = clip.animation;
+                    if (effAnim.isIdentity()) {
+                        if (const auto* ts = std::get_if<core::TextClipSource>(&clip.source)) {
+                            effAnim.inAnimation.type = static_cast<core::ClipInOutAnimationType>(
+                                static_cast<std::uint8_t>(ts->inAnimation.type));
+                            effAnim.outAnimation.type = static_cast<core::ClipInOutAnimationType>(
+                                static_cast<std::uint8_t>(ts->outAnimation.type));
+                            effAnim.comboAnimation.type = static_cast<core::ClipComboAnimationType>(
+                                static_cast<std::uint8_t>(ts->loopAnimation.type));
+                        }
+                    }
+                    if (effAnim.inAnimation.type != core::ClipInOutAnimationType::None &&
+                        effAnim.inAnimation.intensity > 0.0f) {
+                        animParts.push_back(QStringLiteral("In:") + QString::fromUtf8(
+                            core::ClipAnimationEvaluator::toString(effAnim.inAnimation.type)));
+                    }
+                    if (effAnim.outAnimation.type != core::ClipInOutAnimationType::None &&
+                        effAnim.outAnimation.intensity > 0.0f) {
+                        animParts.push_back(QStringLiteral("Out:") + QString::fromUtf8(
+                            core::ClipAnimationEvaluator::toString(effAnim.outAnimation.type)));
+                    }
+                    if (effAnim.comboAnimation.type != core::ClipComboAnimationType::None &&
+                        effAnim.comboAnimation.intensity > 0.0f) {
+                        animParts.push_back(QString::fromUtf8(
+                            core::ClipAnimationEvaluator::toString(effAnim.comboAnimation.type)));
+                    }
+                }
+                const bool has3D =
+                    isVisTrack &&
+                    (clip.transform.has3DPerspective(core::RationalTime{0, seq->frameRate}) ||
+                     clip.transform.rotateXDegrees.isAnimated() ||
+                     clip.transform.rotateYDegrees.isAnimated() ||
+                     clip.transform.zDepthOffset.isAnimated());
+                m.insert(QStringLiteral("hasClipAnimation"), !animParts.isEmpty());
+                m.insert(QStringLiteral("clipAnimationSummary"),
+                         animParts.join(QStringLiteral(", ")));
+                m.insert(QStringLiteral("has3DPerspective"), has3D);
 
                 // Media handle limits & adjacent cut indicators (Step 4.1)
                 const core::HandleLimitInfo handles = core::computeClipHandleLimits(
@@ -397,9 +570,25 @@ QVariant TimelineTrackModel::data(const QModelIndex& index, int role) const {
                 m.insert(QStringLiteral("splitOffsetOutFrames"), splitOutFrames);
                 m.insert(QStringLiteral("splitEditBadgeText"), splitBadgeText);
 
-                // Deduplicated clip-local keyframe timestamps for clickable `◆` timeline diamonds (Step 4.2)
-                const std::vector<core::RationalTime> kfTimes =
+                // Deduplicated clip-local keyframe timestamps for clickable `◆` timeline diamonds (Steps 4.2 & 4.6)
+                std::vector<core::RationalTime> kfTimes =
                     core::collectAllClipKeyframeTimes(clip);
+                for (const core::Mask& msk : clip.masks) {
+                    const auto mskTimes = core::collectMaskKeyframeTimes(msk);
+                    kfTimes.insert(kfTimes.end(), mskTimes.begin(), mskTimes.end());
+                }
+                if (kfTimes.size() > 1U) {
+                    std::sort(kfTimes.begin(), kfTimes.end());
+                    std::vector<core::RationalTime> dedup;
+                    dedup.reserve(kfTimes.size());
+                    for (const core::RationalTime& kt : kfTimes) {
+                        if (dedup.empty() ||
+                            std::abs((kt - dedup.back()).toSecondsDouble()) > 1e-4) {
+                            dedup.push_back(kt);
+                        }
+                    }
+                    kfTimes = std::move(dedup);
+                }
                 QVariantList kfSecList;
                 if (!kfTimes.empty()) {
                     kfSecList.reserve(static_cast<qsizetype>(kfTimes.size()));
@@ -415,6 +604,31 @@ QVariant TimelineTrackModel::data(const QModelIndex& index, int role) const {
                 m.insert(QStringLiteral("placeholderSlotId"), placeholderSlotId);
                 m.insert(QStringLiteral("thumbnailUrl"), thumbUrl);
                 m.insert(QStringLiteral("waveformPeaks"), peaks);
+
+                // Beats as seconds from the clip's start, thinned out where they would merge
+                QVariantList beatSecs;
+                const core::AudioClipSettings& audio = clip.audioSettings;
+                if (const auto* mediaSrc = std::get_if<core::MediaClipSource>(&clip.source);
+                    mediaSrc != nullptr && !audio.muted) {
+                    const auto& assets = projectController_.project().assets;
+                    if (const auto aIt = assets.find(mediaSrc->assetId);
+                        aIt != assets.end() && aIt->second.beats.has_value()) {
+                        for (const core::RationalTime& beat : core::clipBeatTimes(clip, aIt->second)) {
+                            const double sec = beat.toSecondsDouble();
+                            if (sec >= viewportStartSec_ - 1.0 && sec <= viewportEndSec_ + 1.0) {
+                                beatSecs.push_back(sec - cStart);
+                            }
+                        }
+                    }
+                }
+                m.insert(QStringLiteral("beatTimesSec"), beatSecs);
+                m.insert(QStringLiteral("isMulticam"), clip.multicam.has_value());
+                m.insert(QStringLiteral("audioTag"),
+                         audio.stem.mode == core::StemMode::Vocals       ? QStringLiteral("VOCALS")
+                         : audio.stem.mode == core::StemMode::Background ? QStringLiteral("MUSIC")
+                         : audio.voiceChanger.isEnabled()                ? QStringLiteral("VOICE FX")
+                         : audio.enhance.isEnabled()                     ? QStringLiteral("ENHANCED")
+                                                                         : QString());
                 visible.push_back(std::move(m));
             }
             return visible;
@@ -438,9 +652,8 @@ QVariant TimelineTrackModel::data(const QModelIndex& index, int role) const {
                 }
 
                 const auto* spec = core::TransitionCatalog::findTransition(tr.shaderId);
-                const QString label = (spec != nullptr)
-                                          ? QString::fromStdString(spec->displayName)
-                                          : QString::fromStdString(tr.shaderId);
+                const QString label =
+                    QString::fromStdString(core::TransitionCatalog::displayNameFor(tr));
 
                 QVariantMap tm;
                 tm.insert(QStringLiteral("transitionId"), qTrId);

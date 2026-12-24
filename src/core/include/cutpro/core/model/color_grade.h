@@ -4,6 +4,9 @@
 #include <cutpro/core/math/vec.h>
 #include <cutpro/core/model/animatable.h>
 
+#include <array>
+#include <cstddef>
+#include <cstdint>
 #include <filesystem>
 
 namespace cutpro::core {
@@ -59,12 +62,55 @@ struct LutReference {
                                          const LutReference&) noexcept = default;
 };
 
+// Standard HSL Secondary colour ranges, in hue order (stored and uploaded in this order)
+enum class HslColorRange : std::uint8_t {
+    Red = 0,
+    Orange = 1,
+    Yellow = 2,
+    Green = 3,
+    Cyan = 4,
+    Blue = 5,
+    Purple = 6,
+    Magenta = 7,
+};
+
+inline constexpr std::size_t kHslColorRangeCount = 8U;
+
+// Zero-centered shifts, each `[-1, +1]`:
+// - `hueShift`:        +/-1 turns the hue by +/-30 degrees
+// - `saturationShift`: -1 removes all colour, +1 doubles the saturation
+// - `lightnessShift`:  +/-1 moves the lightness half way to white / black
+struct HslRangeAdjustment {
+    float hueShift = 0.0f;
+    float saturationShift = 0.0f;
+    float lightnessShift = 0.0f;
+
+    [[nodiscard]] friend bool operator==(const HslRangeAdjustment&,
+                                         const HslRangeAdjustment&) noexcept = default;
+};
+
+struct HslSecondary {
+    std::array<HslRangeAdjustment, kHslColorRangeCount> ranges{};
+
+    [[nodiscard]] HslRangeAdjustment& operator[](HslColorRange r) noexcept {
+        return ranges[static_cast<std::size_t>(r)];
+    }
+    [[nodiscard]] const HslRangeAdjustment& operator[](HslColorRange r) const noexcept {
+        return ranges[static_cast<std::size_t>(r)];
+    }
+
+    [[nodiscard]] friend bool operator==(const HslSecondary&,
+                                         const HslSecondary&) noexcept = default;
+};
+
 struct ColorGrade {
     bool enabled = true;
     BasicColorControls basic;
     ColorWheels wheels;
     ColorCurves curves;
     LutReference lut;
+    HslSecondary hslSecondary;
+    float sharpen = 0.0f; // Unsharp mask amount `[0, 1]`
 
     [[nodiscard]] friend bool operator==(const ColorGrade&, const ColorGrade&) noexcept = default;
 };

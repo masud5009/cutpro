@@ -4,15 +4,20 @@
 #include "viewmodels/media_bin_model.h"
 #include "viewmodels/timeline_track_model.h"
 
+#include <cutpro/core/commands/clipboard_and_group_commands.h>
+#include <cutpro/core/model/custom_transition_preset.h>
+#include <cutpro/core/model/text_preset.h>
 #include <cutpro/core/timeline/trim_tools.h>
 
 #include <QObject>
 #include <QString>
+#include <QStringList>
 #include <QUrl>
 #include <QVariantList>
 
 #include <atomic>
 #include <functional>
+#include <optional>
 
 namespace cutpro::app {
 
@@ -24,6 +29,8 @@ class TimelineController : public QObject {
 
     Q_PROPERTY(TimelineTrackModel* trackModel READ trackModel CONSTANT)
     Q_PROPERTY(QString selectedClipId READ selectedClipId WRITE selectClip NOTIFY selectionChanged)
+    Q_PROPERTY(QStringList selectedClipIds READ selectedClipIds NOTIFY selectionChanged)
+    Q_PROPERTY(int selectedClipCount READ selectedClipCount NOTIFY selectionChanged)
     Q_PROPERTY(QString selectedTransitionId READ selectedTransitionId WRITE selectTransition NOTIFY selectionChanged)
     Q_PROPERTY(double pixelsPerSecond READ pixelsPerSecond WRITE setPixelsPerSecond NOTIFY zoomChanged)
     Q_PROPERTY(bool snappingEnabled READ snappingEnabled WRITE setSnappingEnabled NOTIFY snappingChanged)
@@ -31,6 +38,8 @@ class TimelineController : public QObject {
     Q_PROPERTY(double totalDurationSeconds READ totalDurationSeconds NOTIFY timelineMetricsChanged)
     Q_PROPERTY(double sequenceFps READ sequenceFps NOTIFY timelineMetricsChanged)
     Q_PROPERTY(QVariantList builtInStickers READ builtInStickers CONSTANT)
+    Q_PROPERTY(QStringList stickerCategories READ stickerCategories CONSTANT)
+    Q_PROPERTY(QStringList filterCategories READ filterCategories CONSTANT)
     Q_PROPERTY(QVariantList builtInTransitions READ builtInTransitions CONSTANT)
     Q_PROPERTY(QVariantList builtInFilterPresets READ builtInFilterPresets CONSTANT)
     Q_PROPERTY(bool canFreezeAtPlayhead READ canFreezeAtPlayhead NOTIFY freezeAvailabilityChanged)
@@ -41,6 +50,11 @@ class TimelineController : public QObject {
     Q_PROPERTY(bool linkedSelectionEnabled READ linkedSelectionEnabled WRITE setLinkedSelectionEnabled NOTIFY linkedSelectionChanged)
     Q_PROPERTY(bool isTrimGestureActive READ isTrimGestureActive NOTIFY trimGestureChanged)
 
+    // Clipboard (`Ctrl+C`/`Ctrl+V`/`Ctrl+D`) & Multi-Clip Grouping (`Ctrl+G`/`Ctrl+Shift+G`)
+    Q_PROPERTY(bool hasClipboard READ hasClipboard NOTIFY clipboardChanged)
+    Q_PROPERTY(bool canGroupSelection READ canGroupSelection NOTIFY selectionChanged)
+    Q_PROPERTY(bool canUngroupSelection READ canUngroupSelection NOTIFY selectionChanged)
+
 public:
     TimelineController(ProjectController& projectController,
                        MediaBinModel& mediaBinModel,
@@ -49,6 +63,10 @@ public:
 
     [[nodiscard]] TimelineTrackModel* trackModel() noexcept { return &trackModel_; }
     [[nodiscard]] const QString& selectedClipId() const noexcept { return selectedClipId_; }
+    [[nodiscard]] const QStringList& selectedClipIds() const noexcept { return selectedClipIds_; }
+    [[nodiscard]] int selectedClipCount() const noexcept {
+        return static_cast<int>(selectedClipIds_.size());
+    }
     [[nodiscard]] const QString& selectedTransitionId() const noexcept {
         return selectedTransitionId_;
     }
@@ -63,6 +81,10 @@ public:
     [[nodiscard]] double totalDurationSeconds() const;
     [[nodiscard]] double sequenceFps() const;
     [[nodiscard]] QVariantList builtInStickers() const;
+    Q_INVOKABLE QVariantList queryBuiltInStickers(const QString& categoryFilter, const QString& search = {}) const;
+    [[nodiscard]] QStringList stickerCategories() const;
+    [[nodiscard]] QStringList filterCategories() const;
+    Q_INVOKABLE [[nodiscard]] QVariantList queryFilterPresets(const QString& category, const QString& search = {}) const;
     [[nodiscard]] QVariantList builtInTransitions() const;
     [[nodiscard]] QVariantList builtInFilterPresets() const;
     [[nodiscard]] bool canFreezeAtPlayhead() const;
@@ -77,11 +99,18 @@ public:
     Q_INVOKABLE void setLinkedSelectionEnabled(bool enabled);
 
     [[nodiscard]] bool isTrimGestureActive() const noexcept { return activeGesture_.active; }
+    [[nodiscard]] bool hasClipboard() const noexcept {
+        return clipboardBundle_.has_value() && !clipboardBundle_->empty();
+    }
+    [[nodiscard]] bool canGroupSelection() const;
+    [[nodiscard]] bool canUngroupSelection() const;
 
     void setTrimMonitorSink(
         std::function<void(const std::optional<core::TrimMonitorState>&)> sink);
 
     Q_INVOKABLE void selectClip(const QString& clipId);
+    Q_INVOKABLE void toggleClipSelection(const QString& clipId);
+    Q_INVOKABLE void selectClips(const QStringList& clipIds);
     Q_INVOKABLE void selectTransition(const QString& transitionId);
     Q_INVOKABLE void clearSelection();
 
@@ -109,6 +138,21 @@ public:
                                        double atSeconds = -1.0,
                                        double durationSeconds = 3.0);
 
+    // Phase 4 Step 4.5: Adjustment Layers & Nested Sequences
+    Q_INVOKABLE QString insertAdjustmentLayer(double atSeconds = -1.0,
+                                              double durationSeconds = 5.0);
+    Q_INVOKABLE QString nestSelectedClips(const QString& name = QString());
+    Q_INVOKABLE QString nestClips(const QStringList& clipIds, const QString& name = QString());
+    Q_INVOKABLE bool openNestedClipSequence(const QString& clipId);
+
+    // Clipboard Duplicate / Copy / Paste & Clip Grouping / Ungrouping
+    Q_INVOKABLE bool copySelectedClips();
+    Q_INVOKABLE bool pasteClipsAtPlayhead();
+    Q_INVOKABLE bool pasteClipsAtSeconds(double timelineSeconds);
+    Q_INVOKABLE bool duplicateSelectedClips();
+    Q_INVOKABLE bool groupSelectedClips();
+    Q_INVOKABLE bool ungroupSelectedClips();
+
     // Transition placement & removal
     Q_INVOKABLE bool applyTransitionToSelection(const QString& transitionId,
                                                 double durationSeconds = -1.0);
@@ -117,6 +161,10 @@ public:
                                             const QString& toClipId,
                                             const QString& transitionId,
                                             double durationSeconds = -1.0);
+    // Applies type, parameters, duration and alignment of a `.cptran` preset as one undo step.
+    bool addTextPresetClip(const core::TextPreset& preset, double atSeconds);
+    bool applyTransitionPresetToSelection(const core::CustomTransitionPreset& preset);
+    [[nodiscard]] const core::Transition* selectedTransition() const;
     Q_INVOKABLE bool removeSelectedTransition();
 
     // Speed, Reverse & 1-Click Freeze Frame actions
@@ -176,8 +224,18 @@ Q_SIGNALS:
     void toolModeChanged();
     void linkedSelectionChanged();
     void trimGestureChanged();
+    void clipboardChanged();
 
 private:
+    // Track and cut (or single clip edge, with one id empty) a new transition would go to
+    struct TransitionTarget {
+        QString trackId;
+        QString fromClipId;
+        QString toClipId;
+    };
+
+    [[nodiscard]] std::optional<TransitionTarget> resolveTransitionTarget() const;
+    bool commitTransitionOnTarget(const TransitionTarget& target, core::Transition tr);
     void revalidateSelection();
     [[nodiscard]] core::RationalTime secondsToSequenceFrames(double seconds) const;
     bool placeOverlayClipAbovePrimary(core::Clip clip, const std::string& commandTitle);
@@ -188,6 +246,7 @@ private:
     std::function<core::RationalTime()> playheadProvider_;
 
     QString selectedClipId_;
+    QStringList selectedClipIds_;
     QString selectedTransitionId_;
     double pixelsPerSecond_ = 85.0;
     double lastScrollPx_ = 0.0;
@@ -217,12 +276,14 @@ private:
     bool linkedSelectionEnabled_ = true;
     ActiveGestureState activeGesture_{};
     std::function<void(const std::optional<core::TrimMonitorState>&)> trimMonitorSink_;
+    std::optional<core::ClipboardClipBundle> clipboardBundle_;
 
     std::atomic<std::uint64_t> nextClipSeq_{1};
     std::atomic<std::uint64_t> nextLinkSeq_{1};
     std::atomic<std::uint64_t> nextTrackSeq_{3};
     std::atomic<std::uint64_t> nextTransitionSeq_{1};
     std::atomic<std::uint64_t> nextTrimGestureSeq_{1};
+    std::atomic<std::uint64_t> nextNestSeq_{1};
 };
 
 } // namespace cutpro::app

@@ -1,5 +1,6 @@
 #include <cutpro/core/commands/template_commands.h>
 
+#include <cutpro/core/model/design_catalog.h>
 #include <cutpro/core/timeline/link_group.h>
 #include <cutpro/core/timeline/timeline_ops.h>
 #include <cutpro/core/timeline/transition_handle_validator.h>
@@ -212,6 +213,7 @@ Result<void> ReplacePlaceholderMediaCommand::execute(Project& project) {
         }
 
         c.source = MediaClipSource{targetAssetId_};
+        c.multicam.reset();
         if (!newAsset.name.empty()) {
             c.name = newAsset.name;
         }
@@ -233,6 +235,20 @@ Result<void> ReplacePlaceholderMediaCommand::execute(Project& project) {
                 c.timeRemap.constantSourceSpan =
                     c.duration.scaledBy(rateRat, RoundingMode::Nearest).valueOr(c.duration);
             }
+        }
+    }
+
+    if (mutSlot->frame.has_value() && newHasVideo && newAsset.video.has_value() && newAsset.video->width > 0 &&
+        newAsset.video->height > 0) {
+        const bool turned = std::abs(newAsset.video->rotationDegrees % 180) == 90;
+        const std::uint32_t w = turned ? newAsset.video->height : newAsset.video->width;
+        const std::uint32_t h = turned ? newAsset.video->width : newAsset.video->height;
+        fitPhotoToCell(*primary.clip, w, h, primary.seq->width, primary.seq->height, *mutSlot->frame, DesignShape::Rectangle, 0.0f);
+        // A longer video starts a little later, so that transitions have moving pictures on both sides
+        if (assetHasFiniteDuration && !slotIsFreeze && durationPolicy_ == PlaceholderDurationPolicy::TrimToSlot) {
+            const double spare = newAsset.duration.toSecondsDouble() - slotDurSec * existingRate;
+            const double before = std::clamp(spare * 0.5, 0.0, 0.5);
+            primary.clip->sourceIn = RationalTime{std::llround(before * seqFps.toDouble()), seqFps};
         }
     }
 

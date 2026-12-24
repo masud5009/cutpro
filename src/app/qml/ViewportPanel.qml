@@ -3,27 +3,139 @@ import QtQuick.Controls
 import QtQuick.Layouts
 import CutPro.App
 
+// Spacious Low-Glare Studio Video Stage + Slim 36px Transport Bar
 Rectangle {
     id: panel
     required property var workspace
+    signal requestOpenSequenceSettings()
 
-    color: "#0C0E13"
-    border.color: "#222736"
+    color: Theme.bgCanvas
+    border.color: Theme.borderSubtle
     border.width: 1
+
+    function formatDurationTimecode(totalSec) {
+        var s = Math.max(0.0, Number(totalSec || 0.0))
+        var fps = Math.max(1.0, panel.workspace.timeline.sequenceFps)
+        var wholeSec = Math.floor(s)
+        var frames = Math.floor((s - wholeSec) * fps)
+        var hrs = Math.floor(wholeSec / 3600)
+        var mins = Math.floor((wholeSec % 3600) / 60)
+        var secs = wholeSec % 60
+        function pad2(n) { return (n < 10 ? "0" : "") + n }
+        return pad2(hrs) + ":" + pad2(mins) + ":" + pad2(secs) + ":" + pad2(frames)
+    }
+
+    Popup {
+        id: volumePopover
+        parent: volBtn
+        x: Math.round((volBtn.width - width) * 0.5)
+        y: -height - 6
+        width: 168
+        padding: 10
+        closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
+
+        background: Rectangle {
+            radius: Theme.radiusCard
+            color: Theme.bgPopup
+            border.color: Theme.borderStrong
+            border.width: 1
+        }
+
+        contentItem: ColumnLayout {
+            spacing: 6
+
+            RowLayout {
+                Layout.fillWidth: true
+                Text {
+                    text: "Monitor Volume"
+                    color: Theme.textSecondary
+                    font.family: Theme.fontUi
+                    font.pixelSize: Theme.sizeSection
+                    Layout.fillWidth: true
+                }
+                Text {
+                    text: panel.workspace.playback.masterMuted
+                          ? "Muted"
+                          : (Math.round(panel.workspace.playback.masterVolume * 100) + "%")
+                    color: Theme.textPrimary
+                    font.family: Theme.fontMono
+                    font.pixelSize: Theme.sizeSection
+                }
+            }
+
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: 6
+
+                StudioIconButton {
+                    iconName: panel.workspace.playback.masterMuted ? "volume-mute" : "volume"
+                    buttonSize: 22
+                    iconSize: 13
+                    activeState: panel.workspace.playback.masterMuted
+                    activeAccent: Theme.danger
+                    activeBg: Theme.dangerSubtle
+                    onClicked: panel.workspace.playback.masterMuted = !panel.workspace.playback.masterMuted
+                }
+
+                Slider {
+                    id: masterVolSlider
+                    Layout.fillWidth: true
+                    implicitHeight: 16
+                    from: 0.0
+                    to: 1.25
+                    value: panel.workspace.playback.masterVolume
+                    onMoved: {
+                        if (panel.workspace.playback.masterMuted && value > 0.01) {
+                            panel.workspace.playback.masterMuted = false
+                        }
+                        panel.workspace.playback.masterVolume = value
+                    }
+
+                    background: Rectangle {
+                        x: masterVolSlider.leftPadding
+                        y: masterVolSlider.topPadding + masterVolSlider.availableHeight / 2 - height / 2
+                        width: masterVolSlider.availableWidth
+                        height: 4
+                        radius: 2
+                        color: Theme.bgRecessed
+                        Rectangle {
+                            width: masterVolSlider.visualPosition * parent.width
+                            height: parent.height
+                            radius: 2
+                            color: Theme.accent
+                        }
+                    }
+
+                    handle: Rectangle {
+                        x: masterVolSlider.leftPadding + masterVolSlider.visualPosition * (masterVolSlider.availableWidth - width)
+                        y: masterVolSlider.topPadding + masterVolSlider.availableHeight / 2 - height / 2
+                        width: 12
+                        height: 12
+                        radius: 6
+                        color: "#FFFFFF"
+                        border.width: 1.5
+                        border.color: Theme.accent
+                    }
+                }
+            }
+        }
+    }
 
     ColumnLayout {
         anchors.fill: parent
         spacing: 0
 
-        // Aspect-preserving studio canvas area + Interactive Transform Gizmo Overlay
+        // =========================================================
+        // SPACIOUS CENTER STAGE + INTERACTIVE OVERLAYS
+        // =========================================================
         Item {
             id: stageContainer
             Layout.fillWidth: true
             Layout.fillHeight: true
             clip: true
 
-            readonly property double stageMarginPx: 12.0
-            readonly property bool dualActive: panel.workspace.playback.isTrimMonitorActive
+            readonly property double stageMarginPx: 16.0
+            readonly property bool dualActive: panel.workspace.playback.isTrimMonitorActive || panel.workspace.multicam.viewOpen
             readonly property double seqAspect: Math.max(0.2, panel.workspace.playback.sequenceAspectRatio)
             readonly property double effectiveAspect: dualActive ? (seqAspect * 2.0) : seqAspect
             readonly property double padW: Math.max(2.0, stageContainer.width - 2.0 * stageMarginPx)
@@ -37,11 +149,18 @@ Rectangle {
             Connections {
                 target: panel.workspace.inspector
                 function onClipChanged() { gizmoCanvas.requestPaint() }
+                function onMotionPathChanged() { gizmoCanvas.requestPaint() }
             }
             Connections {
                 target: panel.workspace.playback
                 function onPlayheadChanged() { gizmoCanvas.requestPaint() }
                 function onSequenceAspectChanged() { gizmoCanvas.requestPaint() }
+            }
+            Connections {
+                target: panel.workspace.masks
+                function onMasksChanged() { gizmoCanvas.requestPaint() }
+                function onOverlayModeChanged() { gizmoCanvas.requestPaint() }
+                function onTrackerStateChanged() { gizmoCanvas.requestPaint() }
             }
 
             Rectangle {
@@ -49,8 +168,8 @@ Rectangle {
                 anchors.centerIn: parent
                 width: Math.round(stageContainer.fitW)
                 height: Math.round(stageContainer.fitH)
-                color: "#060709"
-                border.color: "#242A38"
+                color: "#050608"
+                border.color: "#1F2430"
                 border.width: 1
 
                 VideoViewportItem {
@@ -59,28 +178,139 @@ Rectangle {
                     playback: panel.workspace.playback
                 }
 
-                // Dual-Up (`OUT | IN`) Trim Monitor HUD Overlay (Active during Ripple/Roll/Slip/Slide)
+                // Chroma Key Eyedropper HUD Pill (Monochrome Pipette SVG — zero emojis)
+                Rectangle {
+                    visible: !stageContainer.dualActive && panel.workspace.vfx.eyedropperActive
+                    anchors.top: parent.top
+                    anchors.left: parent.left
+                    anchors.margins: 10
+                    radius: Theme.radiusControl
+                    color: "#EB12151C"
+                    border.color: Theme.teal
+                    implicitWidth: eyedropperHudRow.implicitWidth + 16
+                    implicitHeight: 26
+                    z: 22
+
+                    RowLayout {
+                        id: eyedropperHudRow
+                        anchors.centerIn: parent
+                        spacing: 7
+
+                        StudioIcon {
+                            name: "pipette"
+                            size: 13
+                            iconColor: Theme.teal
+                        }
+
+                        Rectangle {
+                            width: 12
+                            height: 12
+                            radius: 3
+                            color: panel.workspace.vfx.eyedropperHoverHex
+                            border.color: "#FFFFFF"
+                            border.width: 1
+                        }
+
+                        Text {
+                            text: panel.workspace.vfx.eyedropperHoverHex + "  ·  Click screen color"
+                            color: Theme.textPrimary
+                            font.family: Theme.fontMono
+                            font.pixelSize: Theme.sizeMicro
+                        }
+
+                        StudioIconButton {
+                            iconName: "close"
+                            buttonSize: 18
+                            iconSize: 11
+                            tooltipText: "Cancel Eyedropper (Esc)"
+                            onClicked: panel.workspace.vfx.eyedropperActive = false
+                        }
+                    }
+                }
+
+                // Mask / Pen / Tracker ROI Mode HUD Pill
+                Rectangle {
+                    visible: !stageContainer.dualActive && panel.workspace.masks.overlayMode > 0 &&
+                             panel.workspace.masks.canMaskSelectedClip
+                    anchors.top: parent.top
+                    anchors.right: parent.right
+                    anchors.margins: 10
+                    radius: Theme.radiusControl
+                    color: "#EB12151C"
+                    border.color: panel.workspace.masks.overlayMode === 3 ? Theme.accent : Theme.teal
+                    implicitWidth: maskModeHudRow.implicitWidth + 16
+                    implicitHeight: 26
+                    z: 20
+
+                    RowLayout {
+                        id: maskModeHudRow
+                        anchors.centerIn: parent
+                        spacing: 7
+
+                        StudioIcon {
+                            name: {
+                                var m = panel.workspace.masks.overlayMode
+                                if (m === 2) return "pen-tool"
+                                if (m === 3) return "target"
+                                return "mask"
+                            }
+                            size: 13
+                            iconColor: panel.workspace.masks.overlayMode === 3 ? Theme.accent : Theme.teal
+                        }
+
+                        Text {
+                            text: {
+                                var m = panel.workspace.masks.overlayMode
+                                if (m === 2) return "Pen Bezier  ·  Click/drag points, Enter to close"
+                                if (m === 3) return "Tracker ROI  ·  Position over textured feature"
+                                return "Mask Edit  ·  Drag vertices or handles"
+                            }
+                            color: Theme.textPrimary
+                            font.family: Theme.fontUi
+                            font.pixelSize: Theme.sizeSection
+                        }
+
+                        StudioButton {
+                            controlHeight: 20
+                            fontPixelSize: Theme.sizeMicro
+                            text: "Done"
+                            onClicked: {
+                                if (panel.workspace.masks.isPenToolActive) {
+                                    panel.workspace.masks.finishPenPath(true)
+                                }
+                                panel.workspace.masks.overlayMode = 0
+                            }
+                        }
+                    }
+                }
+
+                MulticamView {
+                    anchors.fill: parent
+                    visible: panel.workspace.multicam.viewOpen && !panel.workspace.playback.isTrimMonitorActive
+                    workspace: panel.workspace
+                }
+
+                // Clean Dual-Up (`OUT | IN`) Trim Monitor Overlay
                 Item {
                     anchors.fill: parent
-                    visible: stageContainer.dualActive
+                    visible: panel.workspace.playback.isTrimMonitorActive
 
-                    // Left Pane Border & Header Pill (`OUT` / `SLIP IN` / `PREV OUT`)
                     Rectangle {
                         x: 0
                         y: 0
                         width: Math.max(2, Math.floor(parent.width * 0.5) - 1)
                         height: parent.height
                         color: "transparent"
-                        border.width: panel.workspace.playback.trimLeftAtLimit ? 2 : 1
-                        border.color: panel.workspace.playback.trimLeftAtLimit ? "#EF4444" : "#2E374B"
+                        border.width: 1
+                        border.color: panel.workspace.playback.trimLeftAtLimit ? Theme.danger : Theme.borderSubtle
 
                         Rectangle {
                             anchors.top: parent.top
                             anchors.left: parent.left
                             anchors.margins: 8
-                            radius: 4
-                            color: "#D90B0E14"
-                            border.color: panel.workspace.playback.trimLeftAtLimit ? "#EF4444" : "#38BDF8"
+                            radius: Theme.radiusBadge
+                            color: "#E012151C"
+                            border.color: panel.workspace.playback.trimLeftAtLimit ? Theme.danger : Theme.borderStrong
                             implicitWidth: leftHdrRow.implicitWidth + 14
                             implicitHeight: 22
 
@@ -91,16 +321,18 @@ Rectangle {
 
                                 Text {
                                     text: panel.workspace.playback.trimLeftLabel
-                                    color: panel.workspace.playback.trimLeftAtLimit ? "#FCA5A5" : "#7DD3FC"
-                                    font.pixelSize: 10
+                                    color: panel.workspace.playback.trimLeftAtLimit ? Theme.danger : Theme.accent
+                                    font.family: Theme.fontUi
+                                    font.pixelSize: Theme.sizeMicro
                                     font.weight: Font.Bold
                                 }
 
                                 Text {
                                     visible: panel.workspace.playback.trimLeftClipName.length > 0
                                     text: panel.workspace.playback.trimLeftClipName
-                                    color: "#E5E7EB"
-                                    font.pixelSize: 10
+                                    color: Theme.textPrimary
+                                    font.family: Theme.fontUi
+                                    font.pixelSize: Theme.sizeMicro
                                     elide: Text.ElideRight
                                     Layout.maximumWidth: 120
                                 }
@@ -108,41 +340,38 @@ Rectangle {
                                 Text {
                                     visible: panel.workspace.playback.trimLeftHandleText.length > 0
                                     text: panel.workspace.playback.trimLeftHandleText
-                                    color: panel.workspace.playback.trimLeftAtLimit ? "#F87171" : "#6EE7B7"
+                                    color: panel.workspace.playback.trimLeftAtLimit ? Theme.danger : Theme.textSecondary
+                                    font.family: Theme.fontMono
                                     font.pixelSize: 9
-                                    font.family: "Consolas"
-                                    font.weight: Font.Bold
                                 }
                             }
                         }
                     }
 
-                    // Center Divider Line
                     Rectangle {
                         x: Math.floor(parent.width * 0.5) - 1
                         y: 0
-                        width: 2
+                        width: 1
                         height: parent.height
-                        color: "#1F2937"
+                        color: Theme.borderStrong
                     }
 
-                    // Right Pane Border & Header Pill (`IN` / `SLIP OUT` / `NEXT IN`)
                     Rectangle {
                         x: Math.floor(parent.width * 0.5) + 1
                         y: 0
                         width: Math.max(2, parent.width - Math.floor(parent.width * 0.5) - 1)
                         height: parent.height
                         color: "transparent"
-                        border.width: panel.workspace.playback.trimRightAtLimit ? 2 : 1
-                        border.color: panel.workspace.playback.trimRightAtLimit ? "#EF4444" : "#2E374B"
+                        border.width: 1
+                        border.color: panel.workspace.playback.trimRightAtLimit ? Theme.danger : Theme.borderSubtle
 
                         Rectangle {
                             anchors.top: parent.top
                             anchors.left: parent.left
                             anchors.margins: 8
-                            radius: 4
-                            color: "#D90B0E14"
-                            border.color: panel.workspace.playback.trimRightAtLimit ? "#EF4444" : "#34D399"
+                            radius: Theme.radiusBadge
+                            color: "#E012151C"
+                            border.color: panel.workspace.playback.trimRightAtLimit ? Theme.danger : Theme.borderStrong
                             implicitWidth: rightHdrRow.implicitWidth + 14
                             implicitHeight: 22
 
@@ -153,16 +382,18 @@ Rectangle {
 
                                 Text {
                                     text: panel.workspace.playback.trimRightLabel
-                                    color: panel.workspace.playback.trimRightAtLimit ? "#FCA5A5" : "#6EE7B7"
-                                    font.pixelSize: 10
+                                    color: panel.workspace.playback.trimRightAtLimit ? Theme.danger : Theme.teal
+                                    font.family: Theme.fontUi
+                                    font.pixelSize: Theme.sizeMicro
                                     font.weight: Font.Bold
                                 }
 
                                 Text {
                                     visible: panel.workspace.playback.trimRightClipName.length > 0
                                     text: panel.workspace.playback.trimRightClipName
-                                    color: "#E5E7EB"
-                                    font.pixelSize: 10
+                                    color: Theme.textPrimary
+                                    font.family: Theme.fontUi
+                                    font.pixelSize: Theme.sizeMicro
                                     elide: Text.ElideRight
                                     Layout.maximumWidth: 120
                                 }
@@ -170,26 +401,24 @@ Rectangle {
                                 Text {
                                     visible: panel.workspace.playback.trimRightHandleText.length > 0
                                     text: panel.workspace.playback.trimRightHandleText
-                                    color: panel.workspace.playback.trimRightAtLimit ? "#F87171" : "#6EE7B7"
+                                    color: panel.workspace.playback.trimRightAtLimit ? Theme.danger : Theme.textSecondary
+                                    font.family: Theme.fontMono
                                     font.pixelSize: 9
-                                    font.family: "Consolas"
-                                    font.weight: Font.Bold
                                 }
                             }
                         }
                     }
 
-                    // Bottom-Center Signed Frame / Timecode Delta Pill
                     Rectangle {
                         anchors.horizontalCenter: parent.horizontalCenter
                         anchors.bottom: parent.bottom
                         anchors.bottomMargin: 10
-                        radius: 5
-                        color: "#EB0B0D12"
+                        radius: Theme.radiusControl
+                        color: "#EB12151C"
                         border.color: (panel.workspace.playback.trimLeftAtLimit ||
                                        panel.workspace.playback.trimRightAtLimit)
-                                      ? "#EF4444"
-                                      : (panel.workspace.playback.trimSyncLockClamped ? "#F59E0B" : "#3B82F6")
+                                      ? Theme.danger
+                                      : (panel.workspace.playback.trimSyncLockClamped ? Theme.warning : Theme.borderStrong)
                         implicitWidth: deltaHudRow.implicitWidth + 18
                         implicitHeight: 24
 
@@ -200,23 +429,25 @@ Rectangle {
 
                             Text {
                                 text: panel.workspace.playback.trimToolBadge
-                                color: "#FBBF24"
-                                font.pixelSize: 10
+                                color: Theme.accent
+                                font.family: Theme.fontUi
+                                font.pixelSize: Theme.sizeMicro
                                 font.weight: Font.Bold
                             }
 
                             Text {
                                 text: panel.workspace.playback.trimDeltaText
-                                color: "#F9FAFB"
-                                font.pixelSize: 11
-                                font.family: "Consolas"
-                                font.weight: Font.Bold
+                                color: Theme.textPrimary
+                                font.family: Theme.fontMono
+                                font.pixelSize: Theme.sizeSection
+                                font.weight: Font.DemiBold
                             }
 
                             Text {
                                 visible: panel.workspace.playback.trimSyncLockClamped
-                                text: "SYNC-LOCK CLAMP"
-                                color: "#FCD34D"
+                                text: "SYNC CLAMP"
+                                color: Theme.warning
+                                font.family: Theme.fontUi
                                 font.pixelSize: 9
                                 font.weight: Font.Bold
                             }
@@ -225,26 +456,175 @@ Rectangle {
                 }
             }
 
-            // Interactive Viewport Transform Gizmo (Bounding Box + 4 Resize Corners + Top Rotate Handle)
+            // Clean Thin Viewport Gizmo / Mask / Tracker Canvas
             Canvas {
                 id: gizmoCanvas
                 anchors.fill: parent
-                visible: panel.workspace.inspector.isVisualClip && !stageContainer.dualActive
+                visible: (panel.workspace.inspector.isVisualClip ||
+                          (panel.workspace.masks.overlayMode > 0 && panel.workspace.masks.canMaskSelectedClip)) &&
+                         !stageContainer.dualActive
 
                 onPaint: {
                     var ctx = getContext("2d")
                     ctx.clearRect(0, 0, width, height)
-                    if (!panel.workspace.inspector.isVisualClip || width < 16 || height < 16) return
+                    if (width < 16 || height < 16) return
+
+                    var ovMode = panel.workspace.masks.overlayMode
+                    if (ovMode > 0 && panel.workspace.masks.canMaskSelectedClip) {
+                        var ov = panel.workspace.masks.computeViewportOverlay(
+                            width, height, stageContainer.stageMarginPx)
+                        if (!ov || !ov.visible) return
+
+                        ctx.save()
+                        if (ovMode === 3) {
+                            var conf = Number(ov.confidence || 1.0)
+                            var roiCol = conf >= 0.70 ? "#14B8A6" : (conf >= 0.45 ? "#F59E0B" : "#EF4444")
+                            ctx.strokeStyle = roiCol
+                            ctx.lineWidth = 1.4
+                            ctx.beginPath()
+                            ctx.moveTo(ov.roiTlX, ov.roiTlY)
+                            ctx.lineTo(ov.roiTrX, ov.roiTrY)
+                            ctx.lineTo(ov.roiBrX, ov.roiBrY)
+                            ctx.lineTo(ov.roiBlX, ov.roiBlY)
+                            ctx.closePath()
+                            ctx.stroke()
+
+                            var rcx = ov.roiCenterX
+                            var rcy = ov.roiCenterY
+                            ctx.beginPath()
+                            ctx.moveTo(rcx - 7, rcy); ctx.lineTo(rcx + 7, rcy)
+                            ctx.moveTo(rcx, rcy - 7); ctx.lineTo(rcx, rcy + 7)
+                            ctx.stroke()
+
+                            var rCorners = [
+                                [ov.roiTlX, ov.roiTlY], [ov.roiTrX, ov.roiTrY],
+                                [ov.roiBrX, ov.roiBrY], [ov.roiBlX, ov.roiBlY]
+                            ]
+                            ctx.fillStyle = "#FFFFFF"
+                            for (var rc = 0; rc < 4; ++rc) {
+                                ctx.beginPath()
+                                ctx.arc(rCorners[rc][0], rCorners[rc][1], 3.2, 0, Math.PI * 2.0)
+                                ctx.fill()
+                                ctx.stroke()
+                            }
+                            ctx.restore()
+                            return
+                        }
+
+                        var st = Number(ov.shapeType || 0)
+                        var maskStroke = Boolean(ov.inverted) ? "#F472B6" : "#14B8A6"
+                        ctx.strokeStyle = maskStroke
+                        ctx.lineWidth = 1.5
+
+                        if (st === 2) {
+                            var verts = ov.vertices || []
+                            var closed = Boolean(ov.closed)
+                            if (verts.length >= 2) {
+                                ctx.beginPath()
+                                ctx.moveTo(verts[0].x, verts[0].y)
+                                var segCount = closed ? verts.length : (verts.length - 1)
+                                for (var s = 0; s < segCount; ++s) {
+                                    var v0 = verts[s]
+                                    var v1 = verts[(s + 1) % verts.length]
+                                    ctx.bezierCurveTo(v0.outX, v0.outY, v1.inX, v1.inY, v1.x, v1.y)
+                                }
+                                if (closed) ctx.closePath()
+                                ctx.stroke()
+                            }
+
+                            if (Boolean(ov.penActive) && gizmoMouseArea.pressed) {
+                                ctx.strokeStyle = "#8814B8A6"
+                                ctx.lineWidth = 1.0
+                                ctx.beginPath()
+                                ctx.moveTo(gizmoMouseArea.pressVx, gizmoMouseArea.pressVy)
+                                ctx.lineTo(gizmoMouseArea.lastMouseX, gizmoMouseArea.lastMouseY)
+                                ctx.stroke()
+                            }
+
+                            for (var vi = 0; vi < verts.length; ++vi) {
+                                var vp = verts[vi]
+                                if (Boolean(vp.hasHandles)) {
+                                    ctx.strokeStyle = "#64748B"
+                                    ctx.lineWidth = 1.0
+                                    ctx.beginPath()
+                                    ctx.moveTo(vp.inX, vp.inY)
+                                    ctx.lineTo(vp.x, vp.y)
+                                    ctx.lineTo(vp.outX, vp.outY)
+                                    ctx.stroke()
+
+                                    ctx.fillStyle = "#38BDF8"
+                                    ctx.beginPath(); ctx.arc(vp.inX, vp.inY, 3.0, 0, Math.PI * 2.0); ctx.fill()
+                                    ctx.beginPath(); ctx.arc(vp.outX, vp.outY, 3.0, 0, Math.PI * 2.0); ctx.fill()
+                                }
+
+                                var isStartCloseable = Boolean(ov.penActive) && vi === 0 && verts.length >= 3
+                                ctx.fillStyle = isStartCloseable ? "#22C55E" : (Boolean(vp.selected) ? "#3B82F6" : "#FFFFFF")
+                                ctx.strokeStyle = "#0B0D11"
+                                ctx.lineWidth = 1.2
+                                ctx.beginPath()
+                                ctx.arc(vp.x, vp.y, 3.6, 0, Math.PI * 2.0)
+                                ctx.fill()
+                                ctx.stroke()
+                            }
+                        } else {
+                            if (st === 1) {
+                                var ecx = 0.25 * (ov.tlX + ov.trX + ov.brX + ov.blX)
+                                var ecy = 0.25 * (ov.tlY + ov.trY + ov.brY + ov.blY)
+                                var rxX = 0.5 * (ov.trX - ov.tlX)
+                                var rxY = 0.5 * (ov.trY - ov.tlY)
+                                var ryX = 0.5 * (ov.blX - ov.tlX)
+                                var ryY = 0.5 * (ov.blY - ov.tlY)
+
+                                ctx.beginPath()
+                                for (var step = 0; step <= 48; ++step) {
+                                    var ang = (step / 48.0) * Math.PI * 2.0
+                                    var px = ecx + Math.cos(ang) * rxX + Math.sin(ang) * ryX
+                                    var py = ecy + Math.cos(ang) * rxY + Math.sin(ang) * ryY
+                                    if (step === 0) ctx.moveTo(px, py)
+                                    else ctx.lineTo(px, py)
+                                }
+                                ctx.closePath()
+                                ctx.stroke()
+                            } else {
+                                ctx.beginPath()
+                                ctx.moveTo(ov.tlX, ov.tlY)
+                                ctx.lineTo(ov.trX, ov.trY)
+                                ctx.lineTo(ov.brX, ov.brY)
+                                ctx.lineTo(ov.blX, ov.blY)
+                                ctx.closePath()
+                                ctx.stroke()
+                            }
+
+                            if (!Boolean(ov.locked)) {
+                                var mCorners = [
+                                    [ov.tlX, ov.tlY], [ov.trX, ov.trY],
+                                    [ov.brX, ov.brY], [ov.blX, ov.blY]
+                                ]
+                                ctx.fillStyle = "#FFFFFF"
+                                ctx.strokeStyle = maskStroke
+                                for (var mc = 0; mc < 4; ++mc) {
+                                    ctx.beginPath()
+                                    ctx.arc(mCorners[mc][0], mCorners[mc][1], 3.4, 0, Math.PI * 2.0)
+                                    ctx.fill()
+                                    ctx.stroke()
+                                }
+                            }
+                        }
+                        ctx.restore()
+                        return
+                    }
+
+                    if (!panel.workspace.inspector.isVisualClip) return
 
                     var g = panel.workspace.inspector.computeViewportGizmo(
                         width, height, stageContainer.stageMarginPx)
                     if (!g || !g.visible) return
 
                     ctx.save()
-                    ctx.strokeStyle = g.locked ? "#9CA3AF" : "#38BDF8"
-                    ctx.lineWidth = 1.6
+                    ctx.strokeStyle = g.locked ? "#64748B" : "#38BDF8"
+                    ctx.lineWidth = 1.25
 
-                    // Oriented bounding quad
+                    // Clean 1.25px cyan bounding frame
                     ctx.beginPath()
                     ctx.moveTo(g.tlX, g.tlY)
                     ctx.lineTo(g.trX, g.trY)
@@ -254,48 +634,120 @@ Rectangle {
                     ctx.stroke()
 
                     if (!g.locked) {
-                        // Stem to rotation handle
+                        // Subtle stem + 5px circular rotation handle
                         ctx.beginPath()
                         ctx.moveTo(g.topMidX, g.topMidY)
                         ctx.lineTo(g.rotX, g.rotY)
                         ctx.stroke()
 
-                        // Rotation knob (circle)
-                        ctx.fillStyle = "#FBBF24"
-                        ctx.strokeStyle = "#0B0D12"
+                        ctx.fillStyle = "#FFFFFF"
+                        ctx.strokeStyle = "#3B82F6"
                         ctx.lineWidth = 1.5
                         ctx.beginPath()
-                        ctx.arc(g.rotX, g.rotY, 5.5, 0, Math.PI * 2.0)
+                        ctx.arc(g.rotX, g.rotY, 4.2, 0, Math.PI * 2.0)
                         ctx.fill()
                         ctx.stroke()
 
-                        // 4 Corner scale handles
+                        // Crisp 6px circular corner scale handles
                         var corners = [
                             [g.tlX, g.tlY],
                             [g.trX, g.trY],
                             [g.brX, g.brY],
                             [g.blX, g.blY]
                         ]
-                        ctx.fillStyle = "#FFFFFF"
-                        ctx.strokeStyle = "#2563EB"
                         for (var i = 0; i < 4; ++i) {
-                            var cx = corners[i][0]
-                            var cy = corners[i][1]
-                            ctx.fillRect(cx - 4.5, cy - 4.5, 9.0, 9.0)
-                            ctx.strokeRect(cx - 4.5, cy - 4.5, 9.0, 9.0)
+                            ctx.beginPath()
+                            ctx.arc(corners[i][0], corners[i][1], 3.4, 0, Math.PI * 2.0)
+                            ctx.fill()
+                            ctx.stroke()
                         }
+                    }
 
-                        // Anchor crosshair
-                        ctx.strokeStyle = "#8838BDF8"
-                        ctx.lineWidth = 1.0
-                        ctx.beginPath()
-                        ctx.moveTo(g.anchorX - 5, g.anchorY)
-                        ctx.lineTo(g.anchorX + 5, g.anchorY)
-                        ctx.moveTo(g.anchorX, g.anchorY - 5)
-                        ctx.lineTo(g.anchorX, g.anchorY + 5)
-                        ctx.stroke()
+                    // Curved Spatial Motion Path Overlay (only when explicitly enabled & >= 2 waypoints)
+                    if (panel.workspace.inspector.showMotionPath &&
+                        panel.workspace.inspector.hasMotionPath) {
+                        var mp = panel.workspace.inspector.computeViewportMotionPath(
+                            width, height, stageContainer.stageMarginPx)
+                        if (mp && mp.visible) {
+                            var cpts = mp.curvePoints || []
+                            if (cpts.length >= 2) {
+                                ctx.strokeStyle = "#14B8A6"
+                                ctx.lineWidth = 1.75
+                                ctx.beginPath()
+                                ctx.moveTo(cpts[0].x, cpts[0].y)
+                                for (var ci = 1; ci < cpts.length; ++ci) {
+                                    ctx.lineTo(cpts[ci].x, cpts[ci].y)
+                                }
+                                ctx.stroke()
+                            }
+
+                            var wps = mp.waypoints || []
+                            for (var wi = 0; wi < wps.length; ++wi) {
+                                var wp = wps[wi]
+                                var isAtPh = Boolean(wp.atPlayhead)
+                                ctx.beginPath()
+                                ctx.arc(wp.x, wp.y, isAtPh ? 4.8 : 3.8, 0, Math.PI * 2.0)
+                                ctx.fillStyle = isAtPh ? "#F59E0B" : "#14B8A6"
+                                ctx.strokeStyle = "#FFFFFF"
+                                ctx.lineWidth = 1.3
+                                ctx.fill()
+                                ctx.stroke()
+                            }
+
+                            ctx.beginPath()
+                            ctx.arc(mp.playheadX, mp.playheadY, 2.8, 0, Math.PI * 2.0)
+                            ctx.fillStyle = "#FFFFFF"
+                            ctx.fill()
+                        }
                     }
                     ctx.restore()
+                }
+            }
+
+            // Brush strokes of the image editor
+            Canvas {
+                id: brushCanvas
+                anchors.fill: parent
+                visible: panel.workspace.images.brushMode > 0 && !stageContainer.dualActive
+                onWidthChanged: requestPaint()
+                onHeightChanged: requestPaint()
+
+                Connections {
+                    target: panel.workspace.images
+                    function onStrokesChanged() { brushCanvas.requestPaint() }
+                    function onBrushChanged() { brushCanvas.requestPaint() }
+                }
+
+                onPaint: {
+                    var ctx = getContext("2d")
+                    ctx.reset()
+                    var strokes = panel.workspace.images.viewportStrokes(width, height, stageContainer.stageMarginPx)
+                    ctx.lineCap = "round"
+                    ctx.lineJoin = "round"
+                    for (var i = 0; i < strokes.length; ++i) {
+                        var s = strokes[i]
+                        ctx.strokeStyle = s.mode === 2 ? "rgba(34,197,94,0.45)" : "rgba(239,68,68,0.45)"
+                        ctx.lineWidth = Math.max(1, 2 * s.radius)
+                        ctx.beginPath()
+                        ctx.moveTo(s.points[0], s.points[1])
+                        ctx.lineTo(s.points[0] + 0.01, s.points[1])
+                        for (var k = 2; k + 1 < s.points.length; k += 2) ctx.lineTo(s.points[k], s.points[k + 1])
+                        ctx.stroke()
+                    }
+                }
+
+                Rectangle {
+                    readonly property double r: brushCanvas.visible && gizmoMouseArea.containsMouse
+                        ? panel.workspace.images.brushRadiusPx(brushCanvas.width, brushCanvas.height, stageContainer.stageMarginPx) : 0
+                    visible: r > 0
+                    x: gizmoMouseArea.mouseX - r
+                    y: gizmoMouseArea.mouseY - r
+                    width: 2 * r
+                    height: 2 * r
+                    radius: r
+                    color: "transparent"
+                    border.width: 1.5
+                    border.color: "#FFFFFF"
                 }
             }
 
@@ -305,11 +757,14 @@ Rectangle {
                 hoverEnabled: true
                 enabled: !stageContainer.dualActive
 
-                // GizmoHandle codes: 0=None, 1=Body, 2=TL, 3=TR, 4=BR, 5=BL, 6=Rotate
                 property int activeHandle: 0
                 property int hoveredHandle: 0
+                property int activeWaypointIdx: -1
+                property int hoveredWaypointIdx: -1
                 property double pressVx: 0.0
                 property double pressVy: 0.0
+                property double lastMouseX: 0.0
+                property double lastMouseY: 0.0
                 property double anchorVx: 0.0
                 property double anchorVy: 0.0
                 property double startPosX: 0.0
@@ -317,7 +772,30 @@ Rectangle {
                 property double startScale: 1.0
                 property double startRotDeg: 0.0
 
+                property bool painting: false
+                property int maskDragKind: 0
+                property int maskTargetIdx: -1
+                property double lastEyedropperSampleMs: 0.0
+
+                function pointInQuad(px, py, ax, ay, bx, by, cx, cy, dx, dy) {
+                    var c1 = (bx - ax) * (py - ay) - (by - ay) * (px - ax)
+                    var c2 = (cx - bx) * (py - by) - (cy - by) * (px - bx)
+                    var c3 = (dx - cx) * (py - cy) - (dy - cy) * (px - cx)
+                    var c4 = (ax - dx) * (py - dy) - (ay - dy) * (px - dx)
+                    var hasNeg = (c1 < 0) || (c2 < 0) || (c3 < 0) || (c4 < 0)
+                    var hasPos = (c1 > 0) || (c2 > 0) || (c3 > 0) || (c4 > 0)
+                    return !(hasNeg && hasPos)
+                }
+
                 cursorShape: {
+                    if (panel.workspace.vfx.eyedropperActive || panel.workspace.images.brushMode > 0) return Qt.CrossCursor
+                    var ovMode = panel.workspace.masks.overlayMode
+                    if (ovMode === 2) return Qt.CrossCursor
+                    if (ovMode === 1 || ovMode === 3) {
+                        return pressed ? Qt.ClosedHandCursor : Qt.CrossCursor
+                    }
+                    var wpH = pressed ? activeWaypointIdx : hoveredWaypointIdx
+                    if (wpH >= 0) return pressed ? Qt.ClosedHandCursor : Qt.PointingHandCursor
                     var h = pressed ? activeHandle : hoveredHandle
                     if (h === 6) return Qt.PointingHandCursor
                     if (h === 2 || h === 4) return Qt.SizeFDiagCursor
@@ -327,10 +805,138 @@ Rectangle {
                 }
 
                 onPressed: function(mouse) {
-                    if (!panel.workspace.inspector.isVisualClip) {
-                        activeHandle = 0
+                    if (panel.workspace.vfx.eyedropperActive) {
+                        panel.workspace.vfx.pickChromaKeyFromViewport(
+                            mouse.x, mouse.y,
+                            stageContainer.width, stageContainer.height, stageContainer.stageMarginPx)
                         return
                     }
+                    if (panel.workspace.images.brushMode > 0) {
+                        painting = panel.workspace.images.strokeBegin(
+                            mouse.x, mouse.y,
+                            stageContainer.width, stageContainer.height, stageContainer.stageMarginPx)
+                        return
+                    }
+                    pressVx = mouse.x
+                    pressVy = mouse.y
+                    lastMouseX = mouse.x
+                    lastMouseY = mouse.y
+                    maskDragKind = 0
+                    maskTargetIdx = -1
+
+                    var ovMode = panel.workspace.masks.overlayMode
+                    if (ovMode > 0 && panel.workspace.masks.canMaskSelectedClip) {
+                        if (ovMode === 2) {
+                            gizmoCanvas.requestPaint()
+                            return
+                        }
+                        var ov = panel.workspace.masks.computeViewportOverlay(
+                            stageContainer.width, stageContainer.height, stageContainer.stageMarginPx)
+                        if (!ov || !ov.visible || Boolean(ov.locked)) return
+
+                        var hitR2 = 81.0
+                        if (ovMode === 3) {
+                            var rC = [
+                                [ov.roiTlX, ov.roiTlY], [ov.roiTrX, ov.roiTrY],
+                                [ov.roiBrX, ov.roiBrY], [ov.roiBlX, ov.roiBlY]
+                            ]
+                            for (var rc = 0; rc < 4; ++rc) {
+                                var rdx = mouse.x - rC[rc][0]
+                                var rdy = mouse.y - rC[rc][1]
+                                if (rdx * rdx + rdy * rdy <= hitR2) {
+                                    maskDragKind = 7
+                                    maskTargetIdx = rc
+                                    return
+                                }
+                            }
+                            if (pointInQuad(mouse.x, mouse.y,
+                                            ov.roiTlX, ov.roiTlY, ov.roiTrX, ov.roiTrY,
+                                            ov.roiBrX, ov.roiBrY, ov.roiBlX, ov.roiBlY)) {
+                                maskDragKind = 6
+                            }
+                            return
+                        }
+
+                        var st = Number(ov.shapeType || 0)
+                        if (st === 2) {
+                            var verts = ov.vertices || []
+                            for (var hi = 0; hi < verts.length; ++hi) {
+                                var vh = verts[hi]
+                                if (Boolean(vh.hasHandles)) {
+                                    var odx = mouse.x - vh.outX
+                                    var ody = mouse.y - vh.outY
+                                    if (odx * odx + ody * ody <= hitR2) {
+                                        maskDragKind = 5
+                                        maskTargetIdx = hi
+                                        panel.workspace.masks.beginViewportDrag()
+                                        return
+                                    }
+                                    var idxIn = mouse.x - vh.inX
+                                    var idyIn = mouse.y - vh.inY
+                                    if (idxIn * idxIn + idyIn * idyIn <= hitR2) {
+                                        maskDragKind = 4
+                                        maskTargetIdx = hi
+                                        panel.workspace.masks.beginViewportDrag()
+                                        return
+                                    }
+                                }
+                            }
+                            for (var vi = 0; vi < verts.length; ++vi) {
+                                var vdx = mouse.x - verts[vi].x
+                                var vdy = mouse.y - verts[vi].y
+                                if (vdx * vdx + vdy * vdy <= hitR2) {
+                                    maskDragKind = 3
+                                    maskTargetIdx = vi
+                                    panel.workspace.masks.selectedVertexIndex = vi
+                                    panel.workspace.masks.beginViewportDrag()
+                                    return
+                                }
+                            }
+                            maskDragKind = 1
+                            panel.workspace.masks.beginViewportDrag()
+                        } else {
+                            var mC = [
+                                [ov.tlX, ov.tlY], [ov.trX, ov.trY],
+                                [ov.brX, ov.brY], [ov.blX, ov.blY]
+                            ]
+                            for (var mc = 0; mc < 4; ++mc) {
+                                var mdx = mouse.x - mC[mc][0]
+                                var mdy = mouse.y - mC[mc][1]
+                                if (mdx * mdx + mdy * mdy <= hitR2) {
+                                    maskDragKind = 2
+                                    maskTargetIdx = mc
+                                    panel.workspace.masks.beginViewportDrag()
+                                    return
+                                }
+                            }
+                            if (pointInQuad(mouse.x, mouse.y,
+                                            ov.tlX, ov.tlY, ov.trX, ov.trY,
+                                            ov.brX, ov.brY, ov.blX, ov.blY)) {
+                                maskDragKind = 1
+                                panel.workspace.masks.beginViewportDrag()
+                            }
+                        }
+                        return
+                    }
+
+                    if (!panel.workspace.inspector.isVisualClip) {
+                        activeHandle = 0
+                        activeWaypointIdx = -1
+                        return
+                    }
+                    if (panel.workspace.inspector.showMotionPath &&
+                        panel.workspace.inspector.hasMotionPath) {
+                        var wpHit = panel.workspace.inspector.hitTestMotionPathWaypoint(
+                            mouse.x, mouse.y,
+                            stageContainer.width, stageContainer.height, stageContainer.stageMarginPx)
+                        if (wpHit >= 0) {
+                            activeWaypointIdx = wpHit
+                            activeHandle = 0
+                            panel.workspace.inspector.beginGizmoInteraction()
+                            return
+                        }
+                    }
+                    activeWaypointIdx = -1
                     var hit = panel.workspace.inspector.hitTestViewportGizmo(
                         mouse.x, mouse.y, stageContainer.width, stageContainer.height, stageContainer.stageMarginPx)
                     if (hit <= 0) {
@@ -342,8 +948,6 @@ Rectangle {
                     var g = panel.workspace.inspector.computeViewportGizmo(
                         stageContainer.width, stageContainer.height, stageContainer.stageMarginPx)
                     activeHandle = hit
-                    pressVx = mouse.x
-                    pressVy = mouse.y
                     anchorVx = g.anchorX
                     anchorVy = g.anchorY
                     startPosX = g.posX
@@ -354,13 +958,80 @@ Rectangle {
                 }
 
                 onPositionChanged: function(mouse) {
+                    if (panel.workspace.vfx.eyedropperActive) {
+                        var nowMs = Date.now()
+                        if (nowMs - lastEyedropperSampleMs >= 90.0) {
+                            lastEyedropperSampleMs = nowMs
+                            panel.workspace.vfx.sampleViewportHexAt(
+                                mouse.x, mouse.y,
+                                stageContainer.width, stageContainer.height, stageContainer.stageMarginPx)
+                        }
+                        return
+                    }
+                    if (painting || panel.workspace.images.brushMode > 0) {
+                        if (painting) {
+                            panel.workspace.images.strokeMove(
+                                mouse.x, mouse.y,
+                                stageContainer.width, stageContainer.height, stageContainer.stageMarginPx)
+                        }
+                        return
+                    }
+                    var ovMode = panel.workspace.masks.overlayMode
+                    if (ovMode > 0 && panel.workspace.masks.canMaskSelectedClip) {
+                        if (!pressed) return
+                        if (ovMode === 2) {
+                            lastMouseX = mouse.x
+                            lastMouseY = mouse.y
+                            gizmoCanvas.requestPaint()
+                            return
+                        }
+                        var vw = stageContainer.width
+                        var vh = stageContainer.height
+                        var mg = stageContainer.stageMarginPx
+                        var brk = (mouse.modifiers & Qt.AltModifier) !== 0
+                        if (maskDragKind === 1) {
+                            panel.workspace.masks.dragMaskShapeTranslate(
+                                lastMouseX, lastMouseY, mouse.x, mouse.y, vw, vh, mg)
+                        } else if (maskDragKind === 2) {
+                            panel.workspace.masks.dragMaskRectCorner(maskTargetIdx, mouse.x, mouse.y, vw, vh, mg)
+                        } else if (maskDragKind === 3) {
+                            panel.workspace.masks.dragMaskBezierVertex(maskTargetIdx, mouse.x, mouse.y, vw, vh, mg)
+                        } else if (maskDragKind === 4) {
+                            panel.workspace.masks.dragMaskBezierHandle(maskTargetIdx, false, mouse.x, mouse.y, brk, vw, vh, mg)
+                        } else if (maskDragKind === 5) {
+                            panel.workspace.masks.dragMaskBezierHandle(maskTargetIdx, true, mouse.x, mouse.y, brk, vw, vh, mg)
+                        } else if (maskDragKind === 6) {
+                            panel.workspace.masks.dragTrackerRoiTranslate(
+                                lastMouseX, lastMouseY, mouse.x, mouse.y, vw, vh, mg)
+                        } else if (maskDragKind === 7) {
+                            panel.workspace.masks.dragTrackerRoiCorner(maskTargetIdx, mouse.x, mouse.y, vw, vh, mg)
+                        }
+                        lastMouseX = mouse.x
+                        lastMouseY = mouse.y
+                        return
+                    }
+
                     if (!pressed) {
                         if (panel.workspace.inspector.isVisualClip) {
+                            hoveredWaypointIdx = (panel.workspace.inspector.showMotionPath &&
+                                                  panel.workspace.inspector.hasMotionPath)
+                                ? panel.workspace.inspector.hitTestMotionPathWaypoint(
+                                      mouse.x, mouse.y,
+                                      stageContainer.width, stageContainer.height, stageContainer.stageMarginPx)
+                                : -1
                             hoveredHandle = panel.workspace.inspector.hitTestViewportGizmo(
                                 mouse.x, mouse.y, stageContainer.width, stageContainer.height, stageContainer.stageMarginPx)
                         } else {
+                            hoveredWaypointIdx = -1
                             hoveredHandle = 0
                         }
+                        return
+                    }
+
+                    if (activeWaypointIdx >= 0) {
+                        panel.workspace.inspector.dragMotionPathWaypoint(
+                            activeWaypointIdx, mouse.x, mouse.y,
+                            stageContainer.width, stageContainer.height, stageContainer.stageMarginPx)
                         return
                     }
 
@@ -379,206 +1050,253 @@ Rectangle {
                     }
                 }
 
-                onReleased: { activeHandle = 0 }
-                onCanceled: { activeHandle = 0 }
+                onReleased: function(mouse) {
+                    if (painting) {
+                        painting = false
+                        panel.workspace.images.strokeEnd()
+                        return
+                    }
+                    var ovMode = panel.workspace.masks.overlayMode
+                    if (ovMode === 2 && panel.workspace.masks.canMaskSelectedClip) {
+                        panel.workspace.masks.penAddOrCloseVertex(
+                            pressVx, pressVy, mouse.x, mouse.y,
+                            stageContainer.width, stageContainer.height, stageContainer.stageMarginPx)
+                        gizmoCanvas.requestPaint()
+                    } else if (maskDragKind >= 1 && maskDragKind <= 5) {
+                        panel.workspace.masks.endViewportDrag()
+                    }
+                    maskDragKind = 0
+                    maskTargetIdx = -1
+                    activeHandle = 0
+                    activeWaypointIdx = -1
+                }
+
+                onCanceled: {
+                    if (painting) {
+                        painting = false
+                        panel.workspace.images.strokeCancel()
+                    }
+                    if (maskDragKind >= 1 && maskDragKind <= 5) {
+                        panel.workspace.masks.endViewportDrag()
+                    }
+                    maskDragKind = 0
+                    maskTargetIdx = -1
+                    activeHandle = 0
+                    activeWaypointIdx = -1
+                }
+
+                onDoubleClicked: function(mouse) {
+                    if (panel.workspace.images.brushMode > 0) return
+                    if (panel.workspace.masks.overlayMode === 1 && panel.workspace.masks.canMaskSelectedClip) {
+                        var ov = panel.workspace.masks.computeViewportOverlay(
+                            stageContainer.width, stageContainer.height, stageContainer.stageMarginPx)
+                        if (ov && ov.visible && Number(ov.shapeType || 0) === 2) {
+                            var verts = ov.vertices || []
+                            for (var vi = 0; vi < verts.length; ++vi) {
+                                var vdx = mouse.x - verts[vi].x
+                                var vdy = mouse.y - verts[vi].y
+                                if (vdx * vdx + vdy * vdy <= 81.0) {
+                                    panel.workspace.masks.toggleMaskBezierVertexSmooth(vi)
+                                    return
+                                }
+                            }
+                        }
+                    }
+                }
             }
         }
 
-        // Transport & Preview Quality Bar
+        // =========================================================
+        // SLIM 36px STUDIO TRANSPORT BAR
+        // =========================================================
         Rectangle {
             Layout.fillWidth: true
-            Layout.preferredHeight: 44
-            color: "#12151D"
-            border.color: "#222736"
+            Layout.preferredHeight: 36
+            color: Theme.bgPanel
+            border.color: Theme.borderSubtle
             border.width: 1
 
-            RowLayout {
+            Item {
                 anchors.fill: parent
-                anchors.leftMargin: 12
-                anchors.rightMargin: 12
-                spacing: 8
+                anchors.leftMargin: Theme.sp12
+                anchors.rightMargin: Theme.sp12
 
-                Rectangle {
-                    radius: 4
-                    color: "#0B0D12"
-                    border.color: "#252B3B"
-                    implicitWidth: 108
-                    implicitHeight: 28
+                // LEFT: Crisp Tabular Monospace Timecode (`current / duration`)
+                RowLayout {
+                    anchors.left: parent.left
+                    anchors.verticalCenter: parent.verticalCenter
+                    spacing: 4
 
                     Text {
-                        anchors.centerIn: parent
                         text: panel.workspace.playback.timecodeText
-                        color: "#60A5FA"
-                        font.family: "Consolas"
-                        font.pixelSize: 13
+                        color: Theme.accent
+                        font.family: Theme.fontMono
+                        font.pixelSize: Theme.sizeBody
                         font.weight: Font.DemiBold
                     }
-                }
 
-                Item { Layout.fillWidth: true }
-
-                Button {
-                    text: "|<"
-                    implicitWidth: 32
-                    implicitHeight: 28
-                    ToolTip.visible: hovered
-                    ToolTip.text: "Jump to Start (Home)"
-                    onClicked: panel.workspace.playback.seekToStart()
-                    background: Rectangle {
-                        radius: 4
-                        color: parent.hovered ? "#242B3D" : "#191E2B"
-                        border.color: "#2D354A"
-                    }
-                    contentItem: Text {
-                        text: parent.text
-                        color: "#E5E7EB"
-                        font.pixelSize: 11
-                        horizontalAlignment: Text.AlignHCenter
-                        verticalAlignment: Text.AlignVCenter
+                    Text {
+                        visible: panel.width > 500
+                        text: "/ " + panel.formatDurationTimecode(panel.workspace.timeline.totalDurationSeconds)
+                        color: Theme.textMuted
+                        font.family: Theme.fontMono
+                        font.pixelSize: Theme.sizeSection
                     }
                 }
 
-                Button {
-                    text: "-1f"
-                    implicitWidth: 34
-                    implicitHeight: 28
-                    ToolTip.visible: hovered
-                    ToolTip.text: "Step Back 1 Frame (Left)"
-                    onClicked: panel.workspace.playback.stepFrames(-1)
-                    background: Rectangle {
-                        radius: 4
-                        color: parent.hovered ? "#242B3D" : "#191E2B"
-                        border.color: "#2D354A"
+                // CENTER: Clean Monochrome Transport Controls + Circular Play/Pause
+                RowLayout {
+                    anchors.centerIn: parent
+                    spacing: 4
+
+                    StudioIconButton {
+                        iconName: "skip-start"
+                        buttonSize: 26
+                        iconSize: 13
+                        tooltipText: "Jump to Start (Home)"
+                        onClicked: panel.workspace.playback.seekToStart()
                     }
-                    contentItem: Text {
-                        text: parent.text
-                        color: "#E5E7EB"
-                        font.pixelSize: 11
-                        horizontalAlignment: Text.AlignHCenter
-                        verticalAlignment: Text.AlignVCenter
+
+                    StudioIconButton {
+                        iconName: "step-back"
+                        buttonSize: 26
+                        iconSize: 13
+                        tooltipText: "Previous Frame (Left Arrow)"
+                        onClicked: panel.workspace.playback.stepFrames(-1)
+                    }
+
+                    Rectangle {
+                        width: 28
+                        height: 28
+                        radius: 14
+                        color: playHover.hovered ? Theme.accentHover : Theme.accent
+
+                        HoverHandler { id: playHover }
+
+                        StudioIcon {
+                            anchors.centerIn: parent
+                            anchors.horizontalCenterOffset: panel.workspace.playback.isPlaying ? 0 : 1
+                            name: panel.workspace.playback.isPlaying ? "pause" : "play"
+                            size: 13
+                            filled: true
+                            iconColor: "#FFFFFF"
+                        }
+
+                        MouseArea {
+                            anchors.fill: parent
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: function(mouse) {
+                                void(mouse)
+                                panel.workspace.playback.togglePlayPause()
+                            }
+                        }
+
+                        ToolTip.visible: playHover.hovered
+                        ToolTip.delay: 320
+                        ToolTip.text: panel.workspace.playback.isPlaying ? "Pause (Space)" : "Play (Space)"
+                    }
+
+                    StudioIconButton {
+                        iconName: "step-forward"
+                        buttonSize: 26
+                        iconSize: 13
+                        tooltipText: "Next Frame (Right Arrow)"
+                        onClicked: panel.workspace.playback.stepFrames(1)
+                    }
+
+                    StudioIconButton {
+                        iconName: "skip-end"
+                        buttonSize: 26
+                        iconSize: 13
+                        tooltipText: "Jump to End (End)"
+                        onClicked: panel.workspace.playback.seekToEnd()
                     }
                 }
 
-                Button {
-                    text: panel.workspace.playback.isPlaying ? "Pause" : "Play"
-                    implicitWidth: 68
-                    implicitHeight: 30
-                    ToolTip.visible: hovered
-                    ToolTip.text: "Play / Pause (Space)"
-                    onClicked: panel.workspace.playback.togglePlayPause()
-                    background: Rectangle {
-                        radius: 5
-                        color: panel.workspace.playback.isPlaying ? "#D97706" : "#2563EB"
-                    }
-                    contentItem: Text {
-                        text: parent.text
-                        color: "#FFFFFF"
-                        font.pixelSize: 12
-                        font.weight: Font.Bold
-                        horizontalAlignment: Text.AlignHCenter
-                        verticalAlignment: Text.AlignVCenter
-                    }
-                }
+                // RIGHT: Preview Quality Dropdown + Motion Path + Cover + Volume + Blur BG / Canvas
+                RowLayout {
+                    anchors.right: parent.right
+                    anchors.verticalCenter: parent.verticalCenter
+                    spacing: 4
 
-                Button {
-                    text: "+1f"
-                    implicitWidth: 34
-                    implicitHeight: 28
-                    ToolTip.visible: hovered
-                    ToolTip.text: "Step Forward 1 Frame (Right)"
-                    onClicked: panel.workspace.playback.stepFrames(1)
-                    background: Rectangle {
-                        radius: 4
-                        color: parent.hovered ? "#242B3D" : "#191E2B"
-                        border.color: "#2D354A"
+                    StudioComboBox {
+                        id: scaleCombo
+                        implicitWidth: 68
+                        implicitHeight: 24
+                        font.pixelSize: Theme.sizeSection
+                        model: ["Full", "1/2", "1/4"]
+                        currentIndex: panel.workspace.playback.previewScaleIndex
+                        onActivated: function(idx) {
+                            panel.workspace.playback.previewScaleIndex = idx
+                        }
+                        ToolTip.visible: hovered
+                        ToolTip.text: "Preview Resolution (auto-sharpens to Full on pause)"
                     }
-                    contentItem: Text {
-                        text: parent.text
-                        color: "#E5E7EB"
-                        font.pixelSize: 11
-                        horizontalAlignment: Text.AlignHCenter
-                        verticalAlignment: Text.AlignVCenter
-                    }
-                }
 
-                Button {
-                    text: ">|"
-                    implicitWidth: 32
-                    implicitHeight: 28
-                    ToolTip.visible: hovered
-                    ToolTip.text: "Jump to End (End)"
-                    onClicked: panel.workspace.playback.seekToEnd()
-                    background: Rectangle {
-                        radius: 4
-                        color: parent.hovered ? "#242B3D" : "#191E2B"
-                        border.color: "#2D354A"
+                    StudioIconButton {
+                        visible: panel.workspace.inspector.isVisualClip &&
+                                 (panel.workspace.inspector.hasMotionPath ||
+                                  panel.workspace.inspector.showMotionPath)
+                        iconName: "curve"
+                        buttonSize: 26
+                        iconSize: 14
+                        activeState: panel.workspace.inspector.showMotionPath
+                        activeAccent: Theme.teal
+                        activeBg: Theme.tealSubtle
+                        tooltipText: "Toggle Custom Motion Path Overlay"
+                        onClicked: {
+                            panel.workspace.inspector.showMotionPath =
+                                !panel.workspace.inspector.showMotionPath
+                        }
                     }
-                    contentItem: Text {
-                        text: parent.text
-                        color: "#E5E7EB"
-                        font.pixelSize: 11
-                        horizontalAlignment: Text.AlignHCenter
-                        verticalAlignment: Text.AlignVCenter
-                    }
-                }
 
-                Item { Layout.fillWidth: true }
+                    StudioIconButton {
+                        iconName: "camera"
+                        buttonSize: 26
+                        iconSize: 14
+                        activeState: panel.workspace.project.hasCoverFrame
+                        activeAccent: Theme.warning
+                        activeBg: Theme.warningSubtle
+                        tooltipText: "Set Video Cover Frame at Playhead"
+                        onClicked: panel.workspace.exporter.setCoverFrameAtPlayhead()
+                    }
 
-                Text {
-                    text: "Quality:"
-                    color: "#9CA3AF"
-                    font.pixelSize: 11
-                }
+                    StudioIconButton {
+                        id: volBtn
+                        iconName: panel.workspace.playback.masterMuted ? "volume-mute" : "volume"
+                        buttonSize: 26
+                        iconSize: 14
+                        activeState: panel.workspace.playback.masterMuted
+                        activeAccent: Theme.danger
+                        activeBg: Theme.dangerSubtle
+                        tooltipText: "Monitor Volume & Mute"
+                        onClicked: {
+                            if (volumePopover.visible) volumePopover.close()
+                            else volumePopover.open()
+                        }
+                    }
 
-                ComboBox {
-                    id: scaleCombo
-                    implicitWidth: 78
-                    implicitHeight: 26
-                    model: ["Full", "1/2", "1/4"]
-                    currentIndex: panel.workspace.playback.previewScaleIndex
-                    onActivated: function(idx) {
-                        panel.workspace.playback.previewScaleIndex = idx
+                    StudioIconButton {
+                        iconName: "blur-bg"
+                        buttonSize: 26
+                        iconSize: 14
+                        activeState: panel.workspace.project.canvasBackgroundMode === 1
+                        activeAccent: Theme.teal
+                        activeBg: Theme.tealSubtle
+                        tooltipText: "Toggle Blurred Canvas Backdrop"
+                        onClicked: {
+                            panel.workspace.project.canvasBackgroundMode =
+                                (panel.workspace.project.canvasBackgroundMode === 1) ? 0 : 1
+                        }
                     }
-                    contentItem: Text {
-                        leftPadding: 8
-                        text: scaleCombo.displayText
-                        color: "#E5E7EB"
-                        font.pixelSize: 11
-                        verticalAlignment: Text.AlignVCenter
-                    }
-                    background: Rectangle {
-                        radius: 4
-                        color: "#191E2B"
-                        border.color: "#2D354A"
-                    }
-                }
 
-                Button {
-                    text: panel.workspace.playback.masterMuted ? "Muted" : "Vol"
-                    implicitWidth: 46
-                    implicitHeight: 26
-                    onClicked: panel.workspace.playback.masterMuted = !panel.workspace.playback.masterMuted
-                    background: Rectangle {
-                        radius: 4
-                        color: panel.workspace.playback.masterMuted ? "#451A1A" : "#191E2B"
-                        border.color: panel.workspace.playback.masterMuted ? "#EF4444" : "#2D354A"
+                    StudioIconButton {
+                        iconName: "aspect-ratio"
+                        buttonSize: 26
+                        iconSize: 14
+                        tooltipText: "Canvas & Sequence Settings (" + panel.workspace.project.canvasSummaryText + ")"
+                        onClicked: panel.requestOpenSequenceSettings()
                     }
-                    contentItem: Text {
-                        text: parent.text
-                        color: panel.workspace.playback.masterMuted ? "#FCA5A5" : "#D1D5DB"
-                        font.pixelSize: 11
-                        horizontalAlignment: Text.AlignHCenter
-                        verticalAlignment: Text.AlignVCenter
-                    }
-                }
-
-                Slider {
-                    id: masterVolSlider
-                    implicitWidth: 76
-                    from: 0.0
-                    to: 1.25
-                    value: panel.workspace.playback.masterVolume
-                    onMoved: panel.workspace.playback.masterVolume = value
                 }
             }
         }

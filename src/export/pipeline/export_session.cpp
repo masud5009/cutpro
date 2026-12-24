@@ -4,6 +4,7 @@
 #include <cutpro/audio/mixer/multi_track_mixer.h>
 #include <cutpro/core/model/clip.h>
 #include <cutpro/export/encoders/hw_sw_encoder_selector.h>
+#include <cutpro/export/presets/export_options.h>
 #include <cutpro/media/cache/frame_cache.h>
 #include <cutpro/media/decode/decoder_pool.h>
 #include <cutpro/media/proxy/media_source_resolver.h>
@@ -11,6 +12,8 @@
 #include <cutpro/render/passes/compositor.h>
 #include <cutpro/render/rhi/rhi_context.h>
 #include <cutpro/render/rhi/texture_pool.h>
+
+#include "mux_util.h"
 
 #include <algorithm>
 #include <array>
@@ -30,202 +33,12 @@ extern "C" {
 #include <libavutil/frame.h>
 #include <libavutil/mathematics.h>
 #include <libswresample/swresample.h>
+#include <libavutil/opt.h>
+#include <libavutil/buffer.h>
 #include <libswscale/swscale.h>
 }
 
-#ifdef _WIN32
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#ifndef WIN32_LEAN_AND_MEAN
-#define WIN32_LEAN_AND_MEAN
-#endif
-#include <windows.h>
-#endif
-
 namespace cutpro::export_engine {
-
-namespace {
-
-struct FormatOutDeleter {
-    void operator()(AVFormatContext* ctx) const noexcept {
-        if (ctx != nullptr) {
-            if (ctx->oformat != nullptr && (ctx->oformat->flags & AVFMT_NOFILE) == 0 &&
-                ctx->pb != nullptr) {
-                avio_closep(&ctx->pb);
-            }
-            avformat_free_context(ctx);
-        }
-    }
-};
-
-struct SwsDeleter {
-    void operator()(SwsContext* ctx) const noexcept {
-        if (ctx != nullptr) {
-            sws_freeContext(ctx);
-        }
-    }
-};
-
-struct SwrDeleter {
-    void operator()(SwrContext* ctx) const noexcept {
-        if (ctx != nullptr) {
-            swr_free(&ctx);
-        }
-    }
-};
-
-struct AudioFifoDeleter {
-    void operator()(AVAudioFifo* fifo) const noexcept {
-        if (fifo != nullptr) {
-            av_audio_fifo_free(fifo);
-        }
-    }
-};
-
-struct AvFrameDeleter {
-    void operator()(AVFrame* f) const noexcept {
-        if (f != nullptr) {
-            av_frame_free(&f);
-        }
-    }
-};
-
-struct AvPacketDeleter {
-    void operator()(AVPacket* p) const noexcept {
-        if (p != nullptr) {
-            av_packet_free(&p);
-        }
-    }
-};
-
-struct AvDictGuard {
-    AVDictionary* dict = nullptr;
-    ~AvDictGuard() {
-        if (dict != nullptr) {
-            av_dict_free(&dict);
-        }
-    }
-};
-
-using FormatOutputPtr = std::unique_ptr<AVFormatContext, FormatOutDeleter>;
-using SwsContextPtr = std::unique_ptr<SwsContext, SwsDeleter>;
-using SwrContextPtr = std::unique_ptr<SwrContext, SwrDeleter>;
-using AudioFifoPtr = std::unique_ptr<AVAudioFifo, AudioFifoDeleter>;
-using FramePtr = std::unique_ptr<AVFrame, AvFrameDeleter>;
-using PacketPtr = std::unique_ptr<AVPacket, AvPacketDeleter>;
-
-class TempFileGuard {
-public:
-    explicit TempFileGuard(std::filesystem::path tempPath) noexcept
-        : tempPath_(std::move(tempPath)) {}
-
-    ~TempFileGuard() {
-        if (armed_ && !tempPath_.empty()) {
-            std::error_code ec;
-            std::filesystem::remove(tempPath_, ec);
-        }
-    }
-
-    TempFileGuard(const TempFileGuard&) = delete;
-    TempFileGuard& operator=(const TempFileGuard&) = delete;
-
-    void disarm() noexcept { armed_ = false; }
-
-private:
-    std::filesystem::path tempPath_;
-    bool armed_ = true;
-};
-
-[[nodiscard]] std::string toUtf8Path(const std::filesystem::path& p) {
-    const std::u8string u8 = p.u8string();
-    std::string out;
-    out.reserve(u8.size());
-    for (const char8_t c : u8) {
-        out.push_back(static_cast<char>(c));
-    }
-    return out;
-}
-
-[[nodiscard]] std::string avErrorStr(int rc) {
-    std::array<char, AV_ERROR_MAX_STRING_SIZE> buf{};
-    av_strerror(rc, buf.data(), buf.size());
-    return std::string(buf.data());
-}
-
-[[nodiscard]] const char* muxerFormatName(ExportContainer container) noexcept {
-    switch (container) {
-        case ExportContainer::Wav:
-            return "wav";
-        case ExportContainer::M4a:
-            return "ipod";
-        case ExportContainer::Mp4:
-        default:
-            return "mp4";
-    }
-}
-
-[[nodiscard]] std::filesystem::path makeTempSiblingPath(const std::filesystem::path& outputPath) {
-    static std::atomic<std::uint64_t> sCounter{1};
-    const auto id = sCounter.fetch_add(1, std::memory_order_relaxed);
-    const std::string suffix = ".tmp." + std::to_string(id);
-    std::u8string u8 = outputPath.u8string();
-    u8.append(suffix.begin(), suffix.end());
-    return std::filesystem::path(u8);
-}
-
-[[nodiscard]] bool atomicMoveReplace(const std::filesystem::path& tempPath,
-                                     const std::filesystem::path& finalPath) noexcept {
-#ifdef _WIN32
-    return MoveFileExW(tempPath.c_str(),
-                       finalPath.c_str(),
-                       MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) != 0;
-#else
-    std::error_code ec;
-    std::filesystem::rename(tempPath, finalPath, ec);
-    return !ec;
-#endif
-}
-
-[[nodiscard]] int selectSwsMatrixTable(core::MatrixCoefficients m) noexcept {
-    switch (m) {
-        case core::MatrixCoefficients::BT601:
-            return SWS_CS_ITU601;
-        case core::MatrixCoefficients::BT2020NCL:
-            return SWS_CS_BT2020;
-        case core::MatrixCoefficients::BT709:
-        case core::MatrixCoefficients::IdentityRGB:
-        default:
-            return SWS_CS_ITU709;
-    }
-}
-
-[[nodiscard]] bool drainPacketsToMuxer(AVFormatContext* outFmt,
-                                       AVCodecContext* encCtx,
-                                       AVStream* outStream,
-                                       AVPacket* pkt,
-                                       std::int64_t defaultPacketDurationTicks = 0) {
-    for (;;) {
-        const int rc = avcodec_receive_packet(encCtx, pkt);
-        if (rc == AVERROR(EAGAIN) || rc == AVERROR_EOF) {
-            return true;
-        }
-        if (rc < 0) {
-            return false;
-        }
-        if (pkt->duration <= 0 && defaultPacketDurationTicks > 0) {
-            pkt->duration = defaultPacketDurationTicks;
-        }
-        av_packet_rescale_ts(pkt, encCtx->time_base, outStream->time_base);
-        pkt->stream_index = outStream->index;
-        pkt->pos = -1;
-        if (av_interleaved_write_frame(outFmt, pkt) < 0) {
-            return false;
-        }
-    }
-}
-
-} // namespace
 
 ExportSession::~ExportSession() {
     cancel();
@@ -274,6 +87,38 @@ core::Result<ExportResult> ExportSession::run(const core::SequenceSnapshot& snap
                                               const ExportSettings& settings,
                                               const ExportProgressCallback& onProgress,
                                               std::stop_token stopToken) {
+    if (settings.maxFileBytes == 0) {
+        return runOnce(snapshot, settings, onProgress, stopToken, nullptr);
+    }
+    constexpr int kAttempts = 3;
+    ExportSettings current = settings;
+    for (int attempt = 1;; ++attempt) {
+        std::uint64_t tooLarge = 0;
+        const auto report = [&onProgress, attempt](const ExportProgress& p) {
+            if (onProgress) {
+                ExportProgress numbered = p;
+                numbered.attempt = attempt;
+                onProgress(numbered);
+            }
+        };
+        auto result = runOnce(snapshot, current, report, stopToken, attempt < kAttempts ? &tooLarge : nullptr);
+        if (tooLarge == 0) {
+            if (result) {
+                result->withinMaxFileBytes = result->fileBytes <= settings.maxFileBytes;
+            }
+            return result;
+        }
+        const double ratio = static_cast<double>(settings.maxFileBytes) / static_cast<double>(tooLarge);
+        current.videoBitrateBps =
+            std::max<std::uint64_t>(80'000ULL, static_cast<std::uint64_t>(static_cast<double>(current.videoBitrateBps) * ratio * 0.9));
+    }
+}
+
+core::Result<ExportResult> ExportSession::runOnce(const core::SequenceSnapshot& snapshot,
+                                                  const ExportSettings& settings,
+                                                  const ExportProgressCallback& onProgress,
+                                                  std::stop_token stopToken,
+                                                  std::uint64_t* tooLargeBytes) {
     const auto tStart = std::chrono::steady_clock::now();
     auto elapsedSecNow = [&]() -> double {
         return std::chrono::duration<double>(std::chrono::steady_clock::now() - tStart).count();
@@ -335,6 +180,14 @@ core::Result<ExportResult> ExportSession::run(const core::SequenceSnapshot& snap
     std::error_code dirEc;
     if (const auto parent = settings.outputPath.parent_path(); !parent.empty()) {
         std::filesystem::create_directories(parent, dirEc);
+        std::error_code spaceEc;
+        const auto space = std::filesystem::space(parent, spaceEc);
+        const std::uint64_t needed = estimatedBytes(settings, exportDuration.toSecondsDouble());
+        if (!spaceEc && space.available < needed + needed / 10) {
+            return core::Err(core::ErrorCode::IoError,
+                             "Not enough free space: this export needs about " +
+                                 std::to_string(needed / 1'000'000ULL + 1ULL) + " MB");
+        }
     }
 
     // Mandatory Rule 3: Always resolve assets in `ResolveMode::Export`, bypassing proxies!
@@ -395,22 +248,26 @@ core::Result<ExportResult> ExportSession::run(const core::SequenceSnapshot& snap
         }
         HwSwEncoderSelector::applyColorSpaceToParameters(settings.colorSpace,
                                                          outVideoStream->codecpar);
+        HwSwEncoderSelector::applyCodecTag(outVideoStream->codecpar);
         outVideoStream->time_base = videoEnc->context->time_base;
         outVideoStream->avg_frame_rate = videoEnc->context->framerate;
         outVideoStream->r_frame_rate = videoEnc->context->framerate;
 
         const auto dstPixFmt = static_cast<AVPixelFormat>(videoEnc->pixelFormat);
-        rgbaToYuvSws.reset(sws_getContext(static_cast<int>(outW),
-                                          static_cast<int>(outH),
-                                          AV_PIX_FMT_RGBA,
-                                          static_cast<int>(outW),
-                                          static_cast<int>(outH),
-                                          dstPixFmt,
-                                          SWS_BILINEAR,
-                                          nullptr,
-                                          nullptr,
-                                          nullptr));
-        if (!rgbaToYuvSws) {
+        rgbaToYuvSws.reset(sws_alloc_context());
+        if (rgbaToYuvSws) {
+            void* o = rgbaToYuvSws.get();
+            (void)av_opt_set_int(o, "srcw", outW, 0);
+            (void)av_opt_set_int(o, "srch", outH, 0);
+            (void)av_opt_set_int(o, "src_format", AV_PIX_FMT_RGBA, 0);
+            (void)av_opt_set_int(o, "dstw", outW, 0);
+            (void)av_opt_set_int(o, "dsth", outH, 0);
+            (void)av_opt_set_int(o, "dst_format", dstPixFmt, 0);
+            (void)av_opt_set_int(o, "sws_flags", SWS_BILINEAR, 0);
+            // Half of the processor: decoding goes on at the same time
+            (void)av_opt_set_int(o, "threads", std::clamp<int>(static_cast<int>(std::thread::hardware_concurrency() / 2), 1, 8), 0);
+        }
+        if (!rgbaToYuvSws || sws_init_context(rgbaToYuvSws.get(), nullptr, nullptr) < 0) {
             return core::Err(core::ErrorCode::InvalidState, "Failed to create RGBA->YUV SwsContext");
         }
         const int* csCoeffs = sws_getCoefficients(selectSwsMatrixTable(settings.colorSpace.matrix));
@@ -507,7 +364,7 @@ core::Result<ExportResult> ExportSession::run(const core::SequenceSnapshot& snap
 
     AvDictGuard muxDict;
     if (settings.fastStart &&
-        (settings.container == ExportContainer::Mp4 || settings.container == ExportContainer::M4a)) {
+        settings.container != ExportContainer::Wav) {
         (void)av_dict_set(&muxDict.dict, "movflags", "+faststart", 0);
     }
     if (const int rc = avformat_write_header(outFmt.get(), &muxDict.dict); rc < 0) {
@@ -716,15 +573,15 @@ core::Result<ExportResult> ExportSession::run(const core::SequenceSnapshot& snap
                 return core::Err(core::ErrorCode::InvalidState, "encVideoFrame not writable");
             }
 
-            const std::uint8_t* srcSlice[4] = {rgbaRes->pixels.data(), nullptr, nullptr, nullptr};
-            const int srcStride[4] = {static_cast<int>(rgbaRes->strideBytes), 0, 0, 0};
-            if (sws_scale(rgbaToYuvSws.get(),
-                          srcSlice,
-                          srcStride,
-                          0,
-                          static_cast<int>(outH),
-                          encVideoFrame->data,
-                          encVideoFrame->linesize) <= 0) {
+            // Only a view: the buffer frees nothing, and `rgbaRes` outlives it
+            FramePtr picture(av_frame_alloc());
+            picture->format = AV_PIX_FMT_RGBA;
+            picture->width = static_cast<int>(outW);
+            picture->height = static_cast<int>(outH);
+            picture->data[0] = const_cast<std::uint8_t*>(rgbaRes->pixels.data());
+            picture->linesize[0] = static_cast<int>(rgbaRes->strideBytes);
+            picture->buf[0] = av_buffer_create(picture->data[0], rgbaRes->pixels.size(), [](void*, std::uint8_t*) {}, nullptr, AV_BUFFER_FLAG_READONLY);
+            if (picture->buf[0] == nullptr || sws_scale_frame(rgbaToYuvSws.get(), encVideoFrame.get(), picture.get()) < 0) {
                 return core::Err(core::ErrorCode::InvalidState, "RGBA->YUV sws_scale failed");
             }
 
@@ -811,6 +668,13 @@ core::Result<ExportResult> ExportSession::run(const core::SequenceSnapshot& snap
         return core::Err(core::ErrorCode::InvalidState, "Export cancelled");
     }
 
+    std::error_code sizeEc;
+    const std::uint64_t fileBytes = std::filesystem::file_size(tempPath, sizeEc);
+    if (!sizeEc && tooLargeBytes != nullptr && fileBytes > settings.maxFileBytes) {
+        *tooLargeBytes = fileBytes;
+        return core::Err(core::ErrorCode::InvalidState, "The file came out too large");
+    }
+
     tempGuard.disarm();
     if (!atomicMoveReplace(tempPath, settings.outputPath)) {
         std::error_code rmEc;
@@ -839,6 +703,10 @@ core::Result<ExportResult> ExportSession::run(const core::SequenceSnapshot& snap
     finalRes.encodedAudioSamples = static_cast<std::uint64_t>(mixedAudioFramesSoFar);
     finalRes.elapsedMs = elapsedMs;
     finalRes.bypassedProxies = allResolvedNonProxy;
+    finalRes.fileBytes = sizeEc ? 0 : fileBytes;
+    finalRes.width = outW;
+    finalRes.height = outH;
+    finalRes.videoBitrateBps = doVideo ? settings.videoBitrateBps : 0;
     return finalRes;
 }
 

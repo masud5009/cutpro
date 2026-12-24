@@ -1,13 +1,22 @@
 #include <cutpro/render/graph/render_graph_compiler.h>
 
+#include <cutpro/core/math/clip_animation_evaluator.h>
 #include <cutpro/core/math/text_animation_evaluator.h>
+#include <cutpro/core/model/color_grade_ops.h>
 #include <cutpro/core/model/filter_preset_catalog.h>
+#include <cutpro/core/model/mask_ops.h>
 #include <cutpro/core/model/transition_catalog.h>
+#include <cutpro/core/model/vfx_effects.h>
+#include <cutpro/core/model/video_fx_catalog.h>
 #include <cutpro/core/timeline/transition_handle_validator.h>
+#include <cutpro/render/passes/cube_lut_cache.h>
+#include <cutpro/render/passes/luma_matte_cache.h>
+#include <cutpro/render/passes/mask_rasterizer.h>
 #include <cutpro/render/passes/sticker_cache.h>
 #include <cutpro/render/passes/text_rasterizer.h>
 
 #include <algorithm>
+#include <cmath>
 #include <filesystem>
 #include <variant>
 
@@ -15,11 +24,73 @@ namespace cutpro::render {
 
 namespace {
 
+[[nodiscard]] core::BlendMode resolveEffectiveBlendMode(const core::Clip& clip,
+                                                        core::BlendMode trackBlendMode) noexcept {
+    if (clip.blendMode != core::BlendMode::Normal) {
+        return clip.blendMode;
+    }
+    return trackBlendMode;
+}
+
+[[nodiscard]] bool isRigidTransformIdentity(const EvaluatedTransform2D& xf) noexcept {
+    return std::abs(xf.position.x) <= 1e-6f && std::abs(xf.position.y) <= 1e-6f &&
+           std::abs(xf.scale.x - 1.0f) <= 1e-6f && std::abs(xf.scale.y - 1.0f) <= 1e-6f &&
+           std::abs(xf.rotationDegrees) <= 1e-4f && std::abs(xf.rotateXDegrees) <= 1e-4f &&
+           std::abs(xf.rotateYDegrees) <= 1e-4f && std::abs(xf.zDepthOffset) <= 1e-5f &&
+           !xf.flipHorizontal && !xf.flipVertical;
+}
+
+void applyEvaluatedClipAnimation(EvaluatedTransform2D& ioXf,
+                                 const core::EvaluatedClipAnimation& anim) noexcept {
+    if (anim.isIdentity()) {
+        return;
+    }
+    ioXf.position.x += anim.offsetX;
+    ioXf.position.y += anim.offsetY;
+    ioXf.scale.x *= anim.scaleMultiplier;
+    ioXf.scale.y *= anim.scaleMultiplier;
+    ioXf.rotationDegrees += anim.rotationDeltaDeg;
+    ioXf.rotateXDegrees = std::clamp(ioXf.rotateXDegrees + anim.rotateXDeltaDeg, -85.0f, 85.0f);
+    ioXf.rotateYDegrees = std::clamp(ioXf.rotateYDegrees + anim.rotateYDeltaDeg, -85.0f, 85.0f);
+    ioXf.zDepthOffset = std::clamp(ioXf.zDepthOffset + anim.zDepthDelta, -1.5f, 1.5f);
+}
+
+[[nodiscard]] std::pair<std::uint32_t, std::uint32_t> computeNestedTargetSize(
+    std::uint32_t parentSeqW,
+    std::uint32_t parentSeqH,
+    std::uint32_t parentTargetW,
+    std::uint32_t parentTargetH,
+    std::uint32_t childSeqW,
+    std::uint32_t childSeqH) noexcept {
+    if (childSeqW == parentSeqW && childSeqH == parentSeqH) {
+        return {
+            std::max<std::uint32_t>(2U, parentTargetW),
+            std::max<std::uint32_t>(2U, parentTargetH),
+        };
+    }
+
+    const double scaleX =
+        static_cast<double>(parentTargetW) / static_cast<double>(std::max<std::uint32_t>(1U, parentSeqW));
+    const double scaleY =
+        static_cast<double>(parentTargetH) / static_cast<double>(std::max<std::uint32_t>(1U, parentSeqH));
+    const double scale = std::clamp(std::max(scaleX, scaleY), 0.05, 2.0);
+
+    auto toClampedEven = [](double v) noexcept -> std::uint32_t {
+        const auto r = static_cast<std::int64_t>(std::llround(v));
+        const std::int64_t even = (r + 1) & ~std::int64_t{1};
+        return static_cast<std::uint32_t>(std::clamp<std::int64_t>(even, 2, 4096));
+    };
+
+    return {
+        toClampedEven(static_cast<double>(std::max<std::uint32_t>(2U, childSeqW)) * scale),
+        toClampedEven(static_cast<double>(std::max<std::uint32_t>(2U, childSeqH)) * scale),
+    };
+}
+
 void appendSequenceLayers(const core::SequenceSnapshot& seq,
                           const core::RationalTime& seqTime,
                           std::uint32_t targetWidth,
                           std::uint32_t targetHeight,
-                          float inheritedOpacity,
                           const DirectionalFrameLookupCallback& frameLookup,
                           const MatteLookupCallback& matteLookup,
                           std::vector<LayerRenderItem>& outLayers,
@@ -30,13 +101,14 @@ void compileSingleClipLayers(const core::SequenceSnapshot& seq,
                              const core::RationalTime& timelineTime,
                              std::uint32_t targetWidth,
                              std::uint32_t targetHeight,
-                             float effectiveTrackAndInheritedOpacity,
+                             float trackOpacity,
+                             core::BlendMode trackBlendMode,
                              const DirectionalFrameLookupCallback& frameLookup,
                              const MatteLookupCallback& matteLookup,
                              std::vector<LayerRenderItem>& outLayers,
                              int depth,
                              bool allowHandleTime) {
-    if (!clip.enabled || effectiveTrackAndInheritedOpacity <= 0.0f) {
+    if (!clip.enabled || trackOpacity <= 0.0f) {
         return;
     }
 
@@ -47,30 +119,170 @@ void compileSingleClipLayers(const core::SequenceSnapshot& seq,
         (rawLocalTime < zeroLocal) ? zeroLocal
                                    : ((rawLocalTime > clip.duration) ? clip.duration : rawLocalTime);
 
+    const core::EvaluatedClipAnimation evalClipAnim =
+        core::ClipAnimationEvaluator::evaluateForClip(clip, clampedLocalTime);
+
     const float clipOpacity = std::clamp(clip.opacity.evaluate(clampedLocalTime), 0.0f, 1.0f);
-    const float effectiveOpacity = effectiveTrackAndInheritedOpacity * clipOpacity;
+    const float effectiveOpacity =
+        std::clamp(trackOpacity * clipOpacity * evalClipAnim.opacityMultiplier, 0.0f, 1.0f);
     if (effectiveOpacity <= 0.0f) {
         return;
     }
 
-    const EvaluatedTransform2D evalTransform =
+    const core::BlendMode effectiveBlendMode = resolveEffectiveBlendMode(clip, trackBlendMode);
+
+    EvaluatedTransform2D evalTransform =
         EvaluatedTransform2D::evaluateAt(clip.transform, clampedLocalTime);
+    applyEvaluatedClipAnimation(evalTransform, evalClipAnim);
 
     std::optional<FilterRenderParams> evalFilter;
     if (const auto optF =
             core::FilterPresetCatalog::evaluateClipFilter(clip, clampedLocalTime);
         optF.has_value() && optF->enabled && optF->intensity > 0.0001f) {
-        evalFilter = FilterRenderParams{optF->look, optF->intensity};
+        FilterRenderParams fp{optF->look, optF->intensity, nullptr};
+        for (const core::EffectInstance& fx : clip.effects) {
+            if (fx.enabled && fx.definitionId == core::FilterPresetCatalog::kFilterDefinitionId &&
+                core::hasEnabledMasks(fx.masks)) {
+                fp.effectMask = sharedMaskRasterizer().rasterizeCombined(
+                    fx.masks, clampedLocalTime, targetWidth, targetHeight);
+                break;
+            }
+        }
+        evalFilter = std::move(fp);
     }
 
-    if (const auto* solidSrc = std::get_if<core::SolidColorSource>(&clip.source)) {
+    // Chroma Key (`cutpro.chroma_key`) & Motion Blur (`cutpro.motion_blur`) evaluation
+    std::optional<ChromaKeyRenderParams> evalChromaKey;
+    if (const auto optCk = core::VfxEffectCatalog::evaluateChromaKey(clip, clampedLocalTime);
+        optCk.has_value() && optCk->enabled) {
+        ChromaKeyRenderParams ckp{*optCk, nullptr};
+        for (const core::EffectInstance& fx : clip.effects) {
+            if (fx.enabled && fx.definitionId == core::VfxEffectCatalog::kChromaKeyDefinitionId &&
+                core::hasEnabledMasks(fx.masks)) {
+                ckp.effectMask = sharedMaskRasterizer().rasterizeCombined(
+                    fx.masks, clampedLocalTime, targetWidth, targetHeight);
+                break;
+            }
+        }
+        evalChromaKey = std::move(ckp);
+    }
+
+    std::optional<MotionBlurRenderParams> evalMotionBlur;
+    if (const auto optMb = core::VfxEffectCatalog::evaluateMotionBlur(clip, clampedLocalTime);
+        optMb.has_value() && optMb->enabled && optMb->shutterAngleDegrees > 0.1f) {
+        const core::MotionBlurVelocity2D vel = core::VfxEffectCatalog::computeClipMotionVelocity(
+            clip, clampedLocalTime, seq.frameRate(), optMb->shutterAngleDegrees);
+        if (vel.hasNonZeroMotion()) {
+            MotionBlurRenderParams mbp{*optMb, vel, nullptr};
+            for (const core::EffectInstance& fx : clip.effects) {
+                if (fx.enabled &&
+                    fx.definitionId == core::VfxEffectCatalog::kMotionBlurDefinitionId &&
+                    core::hasEnabledMasks(fx.masks)) {
+                    mbp.effectMask = sharedMaskRasterizer().rasterizeCombined(
+                        fx.masks, clampedLocalTime, targetWidth, targetHeight);
+                    break;
+                }
+            }
+            evalMotionBlur = std::move(mbp);
+        }
+    }
+
+    // Stackable Procedural GPU Video FX (`cutpro.video_fx`) — fast-path skips when empty/zero!
+    std::vector<VideoFxPassParams> evalVideoFx;
+    {
+        const auto activeVfx =
+            core::VideoFxCatalog::evaluateClipVideoFxStack(clip, clampedLocalTime);
+        if (!activeVfx.empty()) {
+            evalVideoFx.reserve(activeVfx.size());
+            for (const core::EvaluatedVideoFx& ev : activeVfx) {
+                VideoFxPassParams pp;
+                pp.shaderPass = ev.shaderPass;
+                pp.shaderMode = ev.shaderMode;
+                pp.intensity = ev.intensity;
+                pp.speed = ev.speed;
+                pp.paramA = ev.paramA;
+                pp.paramB = ev.paramB;
+                pp.tintColor = ev.tintColor;
+                pp.timeSeconds = ev.timeSeconds;
+                if (ev.sourceInstance != nullptr &&
+                    core::hasEnabledMasks(ev.sourceInstance->masks)) {
+                    pp.effectMask = sharedMaskRasterizer().rasterizeCombined(
+                        ev.sourceInstance->masks, clampedLocalTime, targetWidth, targetHeight);
+                }
+                evalVideoFx.push_back(std::move(pp));
+            }
+        }
+    }
+
+    // Fast-path: `rasterizeCombined` returns `nullptr` in `< 10 ns` when `clip.masks` has no enabled masks!
+    std::shared_ptr<const R8MattePlane> evalUserMask;
+    if (core::hasEnabledMasks(clip.masks)) {
+        evalUserMask = sharedMaskRasterizer().rasterizeCombined(
+            clip.masks, clampedLocalTime, targetWidth, targetHeight);
+    }
+
+    // Consolidated GPU Color Grading fast-path: zero pass overhead when identity or bypassed!
+    std::optional<ColorGradeRenderParams> evalColorGrade;
+    if (!core::isColorGradeIdentity(clip.colorGrade, clampedLocalTime)) {
+        ColorGradeRenderParams gp;
+        gp.grade = clip.colorGrade;
+        if (!core::isColorCurvesIdentity(clip.colorGrade.curves)) {
+            gp.bakedCurves = core::bakeColorGradeCurveLut(clip.colorGrade);
+        }
+        const bool hasNonLutAdjustments =
+            !core::isBasicColorIdentity(clip.colorGrade.basic) ||
+            !core::isColorWheelsIdentity(clip.colorGrade.wheels) ||
+            !core::isHslSecondaryIdentity(clip.colorGrade.hslSecondary) ||
+            !core::isSharpenIdentity(clip.colorGrade.sharpen) ||
+            gp.bakedCurves.primaryActive || gp.bakedCurves.secondaryActive;
+        bool hasValidLut = false;
+        if (clip.colorGrade.lut.enabled && !clip.colorGrade.lut.lutPath.empty()) {
+            const float lutInt =
+                std::clamp(clip.colorGrade.lut.intensity.evaluate(clampedLocalTime), 0.0f, 1.0f);
+            if (lutInt > 0.0001f) {
+                auto lutRes = sharedCubeLutCache().getOrLoad(clip.colorGrade.lut.lutPath);
+                if (lutRes.hasValue() && lutRes.value() != nullptr) {
+                    gp.packedLut3D = lutRes.value();
+                    gp.evaluatedLutIntensity = lutInt;
+                    hasValidLut = true;
+                }
+            }
+        }
+        if (hasNonLutAdjustments || hasValidLut) {
+            evalColorGrade = std::move(gp);
+        }
+    }
+
+    if (std::holds_alternative<core::AdjustmentLayerSource>(clip.source)) {
+        if (!evalFilter.has_value() && !evalColorGrade.has_value() && evalVideoFx.empty() &&
+            effectiveBlendMode == core::BlendMode::Normal &&
+            isRigidTransformIdentity(evalTransform)) {
+            return;
+        }
         LayerRenderItem item;
-        item.solidColor = solidSrc->color;
+        item.isAdjustmentLayer = true;
+        item.userMask = std::move(evalUserMask);
         item.filter = evalFilter;
+        item.colorGrade = std::move(evalColorGrade);
+        item.videoFxPasses = std::move(evalVideoFx);
         item.transform = evalTransform;
         item.fitMode = SpatialFitMode::Stretch;
         item.opacity = effectiveOpacity;
-        item.blendMode = clip.blendMode;
+        item.blendMode = effectiveBlendMode;
+        outLayers.push_back(std::move(item));
+    } else if (const auto* solidSrc = std::get_if<core::SolidColorSource>(&clip.source)) {
+        LayerRenderItem item;
+        item.solidColor = solidSrc->color;
+        item.userMask = std::move(evalUserMask);
+        item.chromaKey = std::move(evalChromaKey);
+        item.filter = evalFilter;
+        item.colorGrade = std::move(evalColorGrade);
+        item.videoFxPasses = std::move(evalVideoFx);
+        item.motionBlur = std::move(evalMotionBlur);
+        item.transform = evalTransform;
+        item.fitMode = SpatialFitMode::Stretch;
+        item.opacity = effectiveOpacity;
+        item.blendMode = effectiveBlendMode;
         outLayers.push_back(std::move(item));
     } else if (const auto* mediaSrc = std::get_if<core::MediaClipSource>(&clip.source)) {
         const core::PlaceholderSlot* unfilledSlot = seq.findUnfilledSlotForClip(clip.id);
@@ -93,11 +305,14 @@ void compileSingleClipLayers(const core::SequenceSnapshot& seq,
             }
             LayerRenderItem item;
             item.rgbaFrame = std::move(slateFrame);
+            item.userMask = std::move(evalUserMask);
             item.filter = evalFilter;
+            item.colorGrade = std::move(evalColorGrade);
+            item.videoFxPasses = std::move(evalVideoFx);
             item.transform = evalTransform;
             item.fitMode = SpatialFitMode::Stretch;
             item.opacity = effectiveOpacity;
-            item.blendMode = clip.blendMode;
+            item.blendMode = effectiveBlendMode;
             outLayers.push_back(std::move(item));
             return;
         }
@@ -105,11 +320,15 @@ void compileSingleClipLayers(const core::SequenceSnapshot& seq,
         if (!frameLookup || asset == nullptr) {
             return;
         }
+        const bool wantsSubframeBlend =
+            !allowHandleTime && !clip.timeRemap.isFreezeFrame() &&
+            clip.timeRemap.frameBlend != core::FrameBlendMode::Nearest;
         const core::RationalTime sourcePts =
             allowHandleTime
                 ? core::TransitionHandleValidator::mapTimelineToHandleSafeSourceTime(
                       clip, timelineTime, asset->duration)
-                : clip.mapToSourceTime(clampedLocalTime);
+                : (wantsSubframeBlend ? clip.mapToExactSourceTime(clampedLocalTime)
+                                      : clip.mapToSourceTime(clampedLocalTime));
         const bool reverseHint = !clip.timeRemap.isFreezeFrame() && clip.timeRemap.reverse;
         auto decodedFrame = frameLookup(*asset, sourcePts, reverseHint);
         if (!decodedFrame) {
@@ -117,6 +336,56 @@ void compileSingleClipLayers(const core::SequenceSnapshot& seq,
         }
         LayerRenderItem item;
         item.videoFrame = std::move(decodedFrame);
+
+        // Smooth Slow Motion (`FrameBlend` & `OpticalFlow` sub-frame interpolation)
+        if (wantsSubframeBlend && item.videoFrame->duration.value() > 0) {
+            const double frameStartSec = item.videoFrame->pts.toSecondsDouble();
+            const double frameDurSec = item.videoFrame->duration.toSecondsDouble();
+            const double exactSec = sourcePts.toSecondsDouble();
+            if (frameDurSec > 1e-5 && exactSec > frameStartSec) {
+                const float alpha = static_cast<float>(
+                    std::clamp((exactSec - frameStartSec) / frameDurSec, 0.0, 1.0));
+                if (alpha > 0.015f && alpha < 0.985f) {
+                    const core::RationalTime nextPts =
+                        item.videoFrame->pts + item.videoFrame->duration;
+                    if (!asset->duration.isValid() || asset->duration.value() <= 0 ||
+                        nextPts < asset->duration) {
+                        auto nextDecoded = frameLookup(*asset, nextPts, reverseHint);
+                        if (nextDecoded != nullptr &&
+                            nextDecoded->pts != item.videoFrame->pts &&
+                            nextDecoded->width == item.videoFrame->width &&
+                            nextDecoded->height == item.videoFrame->height) {
+                            item.subframeBlend = SubframeBlendParams{
+                                std::move(nextDecoded),
+                                alpha,
+                                clip.timeRemap.frameBlend,
+                            };
+                        }
+                    }
+                }
+            }
+        }
+
+        // Video Stabilization (`PlanarPointMotionTracker` 4-DOF trajectory + auto-zoom padding)
+        EvaluatedTransform2D effectiveXf = evalTransform;
+        if (clip.stabilization.enabled && clip.stabilization.hasTrajectory()) {
+            const float canvasAspect =
+                (targetHeight > 0U)
+                    ? (static_cast<float>(targetWidth) / static_cast<float>(targetHeight))
+                    : (16.0f / 9.0f);
+            const core::EvaluatedStabilizationTransform stabXf =
+                core::VfxEffectCatalog::evaluateClipStabilization(clip, sourcePts, canvasAspect);
+            if (stabXf.active) {
+                effectiveXf.position.x += stabXf.translationOffsetNorm.x;
+                effectiveXf.position.y += stabXf.translationOffsetNorm.y;
+                effectiveXf.rotationDegrees += stabXf.rotationOffsetDegrees;
+                effectiveXf.scale.x *= stabXf.scaleMultiplier;
+                effectiveXf.scale.y *= stabXf.scaleMultiplier;
+                item.edgeMirrorPadding = stabXf.edgeMirrorPadding;
+                item.mirrorZoomRatio = stabXf.mirrorUvOverscan;
+            }
+        }
+
         if (clip.backgroundRemoval.enabled && matteLookup) {
             if (auto matte = matteLookup(clip, *asset, sourcePts);
                 matte != nullptr && matte->byteSize() > 0) {
@@ -126,45 +395,69 @@ void compileSingleClipLayers(const core::SequenceSnapshot& seq,
                     clip.backgroundRemoval.edgeExpand,
                     clip.backgroundRemoval.invert,
                 };
+                // Subtle foreground depth parallax pop when an AI R8 matte is paired with 3D Zoom
+                if (evalClipAnim.isZoom3DPreset) {
+                    effectiveXf.zDepthOffset =
+                        std::clamp(effectiveXf.zDepthOffset - 0.06f, -1.5f, 1.5f);
+                    effectiveXf.scale.x *= 1.04f;
+                    effectiveXf.scale.y *= 1.04f;
+                }
             }
         }
+        if (item.alphaMatte == nullptr && !item.videoFrame->planeA.empty()) {
+            // The transparency of the picture itself, used as it is
+            auto own = std::make_shared<R8MattePlane>();
+            own->width = item.videoFrame->width;
+            own->height = item.videoFrame->height;
+            own->strideBytes = item.videoFrame->width;
+            own->externalData = item.videoFrame->planeA.data();
+            own->externalByteSize = item.videoFrame->planeA.size();
+            own->ownerKeepAlive = item.videoFrame;
+            item.alphaMatte = std::move(own);
+            item.matteParams = MatteRenderParams{};
+        }
+        item.userMask = std::move(evalUserMask);
+        item.chromaKey = std::move(evalChromaKey);
         item.filter = evalFilter;
-        item.transform = evalTransform;
-        item.fitMode = SpatialFitMode::Fit;
+        item.colorGrade = std::move(evalColorGrade);
+        item.videoFxPasses = std::move(evalVideoFx);
+        item.motionBlur = std::move(evalMotionBlur);
+        item.transform = effectiveXf;
+        item.fitMode = (seq.defaultScalingMode() == core::CanvasFitMode::Fill)
+                           ? SpatialFitMode::Fill
+                           : SpatialFitMode::Fit;
         item.opacity = effectiveOpacity;
         item.sourceRotationDegrees =
             asset->video.has_value() ? asset->video->rotationDegrees : 0;
-        item.blendMode = clip.blendMode;
+        item.blendMode = effectiveBlendMode;
         outLayers.push_back(std::move(item));
     } else if (const auto* textSrc = std::get_if<core::TextClipSource>(&clip.source)) {
-        const core::EvaluatedTextAnimation anim =
-            core::TextAnimationEvaluator::evaluate(*textSrc, clampedLocalTime, clip.duration);
-        const float finalOpacity =
-            std::clamp(effectiveOpacity * anim.opacityMultiplier, 0.0f, 1.0f);
-        if (finalOpacity <= 0.0f || anim.visibleCharRatio <= 0.0f) {
+        if (evalClipAnim.visibleCharRatio <= 0.0f) {
             return;
         }
 
-        auto rasterized = sharedTextRasterizer().rasterize(
-            *textSrc, anim.visibleCharRatio, targetWidth, targetHeight, clampedLocalTime);
+        auto rasterized = sharedTextRasterizer().rasterize(*textSrc,
+                                                           evalClipAnim.visibleCharRatio,
+                                                           targetWidth,
+                                                           targetHeight,
+                                                           clampedLocalTime,
+                                                           clip.duration);
         if (!rasterized) {
             return;
         }
 
-        EvaluatedTransform2D animXf = evalTransform;
-        animXf.position.x += anim.offsetX;
-        animXf.position.y += anim.offsetY;
-        animXf.scale.x *= anim.scaleMultiplier;
-        animXf.scale.y *= anim.scaleMultiplier;
-        animXf.rotationDegrees += anim.rotationDeltaDeg;
-
         LayerRenderItem item;
         item.rgbaFrame = std::move(rasterized);
+        item.userMask = std::move(evalUserMask);
+        item.chromaKey = std::move(evalChromaKey);
         item.filter = evalFilter;
-        item.transform = animXf;
+        item.colorGrade = std::move(evalColorGrade);
+        item.videoFxPasses = std::move(evalVideoFx);
+        item.motionBlur = std::move(evalMotionBlur);
+        item.transform = evalTransform;
         item.fitMode = SpatialFitMode::NaturalOverlay;
-        item.opacity = finalOpacity;
-        item.blendMode = clip.blendMode;
+        item.opacity = effectiveOpacity;
+        item.blendMode = effectiveBlendMode;
         outLayers.push_back(std::move(item));
     } else if (const auto* stickerSrc = std::get_if<core::StickerClipSource>(&clip.source)) {
         std::filesystem::path assetPath;
@@ -182,30 +475,74 @@ void compileSingleClipLayers(const core::SequenceSnapshot& seq,
 
         LayerRenderItem item;
         item.rgbaFrame = std::move(stickerFrame);
+        item.userMask = std::move(evalUserMask);
+        item.chromaKey = std::move(evalChromaKey);
         item.filter = evalFilter;
+        item.colorGrade = std::move(evalColorGrade);
+        item.videoFxPasses = std::move(evalVideoFx);
+        item.motionBlur = std::move(evalMotionBlur);
         item.transform = evalTransform;
         item.fitMode = SpatialFitMode::NaturalOverlay;
         item.opacity = effectiveOpacity;
-        item.blendMode = clip.blendMode;
+        item.blendMode = effectiveBlendMode;
         outLayers.push_back(std::move(item));
     } else if (const auto* nestedSrc = std::get_if<core::SequenceClipSource>(&clip.source)) {
-        const auto nestedSnap = seq.findNestedSequence(nestedSrc->sequenceId);
-        if (nestedSnap) {
-            const core::RationalTime nestedTime =
-                allowHandleTime
-                    ? core::TransitionHandleValidator::mapTimelineToHandleSafeSourceTime(
-                          clip, timelineTime, nestedSnap->totalDuration())
-                    : clip.mapToSourceTime(clampedLocalTime);
-            appendSequenceLayers(*nestedSnap,
-                                 nestedTime,
-                                 targetWidth,
-                                 targetHeight,
-                                 effectiveOpacity,
-                                 frameLookup,
-                                 matteLookup,
-                                 outLayers,
-                                 depth + 1);
+        if (depth >= kMaxRenderNestingDepth) {
+            return;
         }
+        const auto nestedSnap = seq.findNestedSequence(nestedSrc->sequenceId);
+        if (!nestedSnap) {
+            return;
+        }
+
+        const core::RationalTime nestedTime =
+            allowHandleTime
+                ? core::TransitionHandleValidator::mapTimelineToHandleSafeSourceTime(
+                      clip, timelineTime, nestedSnap->totalDuration())
+                : clip.mapToSourceTime(clampedLocalTime);
+
+        const auto [childW, childH] = computeNestedTargetSize(seq.width(),
+                                                              seq.height(),
+                                                              targetWidth,
+                                                              targetHeight,
+                                                              nestedSnap->width(),
+                                                              nestedSnap->height());
+
+        auto childDesc = std::make_shared<RenderFrameDescriptor>();
+        childDesc->targetWidth = childW;
+        childDesc->targetHeight = childH;
+        // Transparent offscreen canvas so empty areas & child adjustment layers never leak to parent!
+        childDesc->clearColor = core::ColorRGBA{0.0f, 0.0f, 0.0f, 0.0f};
+        childDesc->outputColorSpace = nestedSnap->colorSpace();
+
+        appendSequenceLayers(*nestedSnap,
+                             nestedTime,
+                             childW,
+                             childH,
+                             frameLookup,
+                             matteLookup,
+                             childDesc->layers,
+                             depth + 1);
+
+        if (childDesc->layers.empty()) {
+            return;
+        }
+
+        LayerRenderItem item;
+        item.nestedSequencePass = std::move(childDesc);
+        item.userMask = std::move(evalUserMask);
+        item.chromaKey = std::move(evalChromaKey);
+        item.filter = evalFilter;
+        item.colorGrade = std::move(evalColorGrade);
+        item.videoFxPasses = std::move(evalVideoFx);
+        item.motionBlur = std::move(evalMotionBlur);
+        item.transform = evalTransform;
+        item.fitMode = (seq.defaultScalingMode() == core::CanvasFitMode::Fill)
+                           ? SpatialFitMode::Fill
+                           : SpatialFitMode::Fit;
+        item.opacity = effectiveOpacity;
+        item.blendMode = effectiveBlendMode;
+        outLayers.push_back(std::move(item));
     }
 }
 
@@ -213,12 +550,11 @@ void appendSequenceLayers(const core::SequenceSnapshot& seq,
                           const core::RationalTime& seqTime,
                           std::uint32_t targetWidth,
                           std::uint32_t targetHeight,
-                          float inheritedOpacity,
                           const DirectionalFrameLookupCallback& frameLookup,
                           const MatteLookupCallback& matteLookup,
                           std::vector<LayerRenderItem>& outLayers,
                           int depth) {
-    if (depth > 8 || inheritedOpacity <= 0.0f) {
+    if (depth > kMaxRenderNestingDepth) {
         return;
     }
 
@@ -227,8 +563,7 @@ void appendSequenceLayers(const core::SequenceSnapshot& seq,
             continue;
         }
 
-        const float trackOpacity =
-            inheritedOpacity * std::clamp(track.opacity().evaluate(seqTime), 0.0f, 1.0f);
+        const float trackOpacity = std::clamp(track.opacity().evaluate(seqTime), 0.0f, 1.0f);
         if (trackOpacity <= 0.0f) {
             continue;
         }
@@ -242,13 +577,33 @@ void appendSequenceLayers(const core::SequenceSnapshot& seq,
                 const core::TransitionSpec* spec =
                     core::TransitionCatalog::findTransition(optTr->transition->shaderId);
                 sub->shaderMode = (spec != nullptr) ? spec->shaderMode : 0;
-                sub->progress01 = optTr->progress01;
+                sub->progress01 = core::TransitionCatalog::applyEasing(
+                    core::TransitionCatalog::readEasing(*optTr->transition), optTr->progress01);
                 sub->softness = core::TransitionCatalog::readSoftness(
                     *optTr->transition, (spec != nullptr) ? spec->defaultSoftness : 0.06f);
                 sub->blurRadius = core::TransitionCatalog::readBlurRadius(
                     *optTr->transition, (spec != nullptr) ? spec->defaultBlurRadius : 0.035f);
                 sub->zoomFactor = core::TransitionCatalog::readZoomFactor(
                     *optTr->transition, (spec != nullptr) ? spec->defaultZoomFactor : 1.6f);
+                sub->directionAngleDegrees = core::TransitionCatalog::readDirectionAngle(
+                    *optTr->transition, (spec != nullptr) ? spec->defaultDirectionAngle : 0.0f);
+                sub->colorTint = core::TransitionCatalog::readColorTint(*optTr->transition);
+                if (spec != nullptr) {
+                    sub->invert = !spec->invertLabel.empty() &&
+                                  core::TransitionCatalog::readInvert(*optTr->transition);
+                    const std::string mattePath =
+                        spec->usesLumaMatte
+                            ? core::TransitionCatalog::readLumaMattePath(*optTr->transition)
+                            : std::string();
+                    if (!mattePath.empty()) {
+                        // A missing or broken matte falls back to the linear gradient
+                        const auto matte = sharedLumaMatteCache().getOrLoad(std::filesystem::path(
+                            std::u8string(mattePath.begin(), mattePath.end())));
+                        if (matte) {
+                            sub->lumaMatte = matte.value();
+                        }
+                    }
+                }
 
                 if (optTr->outgoingClip != nullptr) {
                     compileSingleClipLayers(seq,
@@ -257,6 +612,7 @@ void appendSequenceLayers(const core::SequenceSnapshot& seq,
                                             targetWidth,
                                             targetHeight,
                                             1.0f,
+                                            core::BlendMode::Normal,
                                             frameLookup,
                                             matteLookup,
                                             sub->outgoingLayers,
@@ -270,6 +626,7 @@ void appendSequenceLayers(const core::SequenceSnapshot& seq,
                                             targetWidth,
                                             targetHeight,
                                             1.0f,
+                                            core::BlendMode::Normal,
                                             frameLookup,
                                             matteLookup,
                                             sub->incomingLayers,
@@ -282,6 +639,7 @@ void appendSequenceLayers(const core::SequenceSnapshot& seq,
                     trItem.transitionPass = std::move(sub);
                     trItem.fitMode = SpatialFitMode::Stretch;
                     trItem.opacity = trackOpacity;
+                    trItem.blendMode = track.blendMode();
                     outLayers.push_back(std::move(trItem));
                 }
                 continue;
@@ -297,6 +655,7 @@ void appendSequenceLayers(const core::SequenceSnapshot& seq,
                                     targetWidth,
                                     targetHeight,
                                     trackOpacity,
+                                    track.blendMode(),
                                     frameLookup,
                                     matteLookup,
                                     outLayers,
@@ -363,18 +722,98 @@ RenderFrameDescriptor RenderGraphCompiler::compileForTargetSizeWithHints(
     RenderFrameDescriptor desc;
     desc.targetWidth = std::max<std::uint32_t>(2U, targetWidth);
     desc.targetHeight = std::max<std::uint32_t>(2U, targetHeight);
-    desc.clearColor = clearColor;
+
+    const core::CanvasBackgroundSettings& bg = snapshot.background();
+    if (clearColor == core::ColorRGBA{0.0f, 0.0f, 0.0f, 1.0f}) {
+        desc.clearColor = core::ColorRGBA{
+            std::clamp(bg.solidColor.r, 0.0f, 1.0f),
+            std::clamp(bg.solidColor.g, 0.0f, 1.0f),
+            std::clamp(bg.solidColor.b, 0.0f, 1.0f),
+            1.0f,
+        };
+    } else {
+        desc.clearColor = clearColor;
+    }
     desc.outputColorSpace = snapshot.colorSpace();
 
     appendSequenceLayers(snapshot,
                          timelineTime,
                          desc.targetWidth,
                          desc.targetHeight,
-                         1.0f,
                          frameLookup,
                          matteLookup,
                          desc.layers,
                          0);
+
+    if (bg.mode == core::CanvasBackgroundMode::BlurBackdrop && !desc.layers.empty()) {
+        const LayerRenderItem* primaryCandidate = nullptr;
+        for (const LayerRenderItem& candidate : desc.layers) {
+            if (candidate.isAdjustmentLayer) {
+                continue;
+            }
+            if (candidate.videoFrame != nullptr || candidate.nestedSequencePass != nullptr ||
+                candidate.transitionPass != nullptr) {
+                primaryCandidate = &candidate;
+                break;
+            }
+        }
+        if (primaryCandidate == nullptr) {
+            for (const LayerRenderItem& candidate : desc.layers) {
+                if (!candidate.isAdjustmentLayer && candidate.rgbaFrame != nullptr) {
+                    primaryCandidate = &candidate;
+                    break;
+                }
+            }
+        }
+
+        if (primaryCandidate != nullptr) {
+            auto configureFillBackdropLeaf = [](LayerRenderItem& leaf) {
+                leaf.fitMode = SpatialFitMode::Fill;
+                leaf.transform.position = core::Vec2{0.0f, 0.0f};
+                leaf.transform.scale = core::Vec2{1.08f, 1.08f};
+                leaf.transform.rotationDegrees = 0.0f;
+                leaf.transform.rotateXDegrees = 0.0f;
+                leaf.transform.rotateYDegrees = 0.0f;
+                leaf.transform.zDepthOffset = 0.0f;
+                leaf.transform.anchor = core::Vec2{0.5f, 0.5f};
+                leaf.transform.cropLeft = 0.0f;
+                leaf.transform.cropTop = 0.0f;
+                leaf.transform.cropRight = 0.0f;
+                leaf.transform.cropBottom = 0.0f;
+                leaf.alphaMatte.reset();
+                leaf.matteParams.reset();
+                leaf.userMask.reset();
+                leaf.chromaKey.reset();
+                leaf.videoFxPasses.clear();
+                leaf.motionBlur.reset();
+                leaf.opacity = 1.0f;
+                leaf.blendMode = core::BlendMode::Normal;
+            };
+
+            LayerRenderItem backdrop = *primaryCandidate;
+            backdrop.isBlurBackdrop = true;
+            backdrop.blurBackdropStrength = std::clamp(bg.blurStrength, 0.0f, 1.0f);
+            backdrop.blurBackdropDarken = std::clamp(bg.backdropDarken, 0.0f, 0.85f);
+            if (backdrop.transitionPass != nullptr) {
+                auto clonedTr = std::make_shared<TransitionSubPass>(*backdrop.transitionPass);
+                for (LayerRenderItem& ol : clonedTr->outgoingLayers) {
+                    configureFillBackdropLeaf(ol);
+                }
+                for (LayerRenderItem& il : clonedTr->incomingLayers) {
+                    configureFillBackdropLeaf(il);
+                }
+                backdrop.transitionPass = std::move(clonedTr);
+                backdrop.fitMode = SpatialFitMode::Stretch;
+                backdrop.opacity = 1.0f;
+                backdrop.blendMode = core::BlendMode::Normal;
+            } else {
+                configureFillBackdropLeaf(backdrop);
+            }
+
+            desc.layers.insert(desc.layers.begin(), std::move(backdrop));
+        }
+    }
+
     return desc;
 }
 

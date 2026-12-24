@@ -17,6 +17,7 @@
 #include <condition_variable>
 #include <deque>
 #include <filesystem>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <stop_token>
@@ -59,6 +60,16 @@ public:
     };
     Q_ENUM(Roles)
 
+    // One file to add to the project, with everything that must happen in the same undo step
+    struct ImportRequest {
+        std::filesystem::path path;
+        std::string name;        // Empty: the file name
+        std::string licenseNote; // Where it came from and the credit it needs
+        std::function<void(core::MediaAsset&)> prepare; // Last changes before it is added
+        std::function<std::unique_ptr<core::ICommand>(const core::MediaAsset&)> place;
+        std::function<void(const QString& error)> done; // UI thread; an empty text means success
+    };
+
     explicit MediaBinModel(ProjectController& projectController, QObject* parent = nullptr);
     ~MediaBinModel() override;
 
@@ -73,6 +84,7 @@ public:
     [[nodiscard]] QString selectedAssetId() const { return selectedAssetId_; }
     void setSelectedAssetId(const QString& assetId);
     Q_INVOKABLE [[nodiscard]] QString firstAssetId() const;
+    [[nodiscard]] const std::vector<core::AssetId>& assetIds() const noexcept { return orderedAssetIds_; }
 
     [[nodiscard]] std::shared_ptr<media::ProxyDiskCache> proxyDiskCache() const noexcept {
         return proxyDiskCache_;
@@ -83,6 +95,8 @@ public:
 
     Q_INVOKABLE void importUrls(const QList<QUrl>& fileUrls);
     Q_INVOKABLE void importFilePaths(const QStringList& filePaths);
+    void importFile(ImportRequest request);
+    void setThumbnail(const core::AssetId& id, const QString& url);
     Q_INVOKABLE void generateProxy(const QString& assetId);
     Q_INVOKABLE void cancelProxy(const QString& assetId);
 
@@ -110,8 +124,10 @@ private:
         core::MediaAsset asset;
         QString thumbnailUrl;
         QVariantList normalizedPeaks;
+        ImportRequest request;
     };
 
+    void enqueueImports(std::vector<ImportRequest> requests);
     void importWorkerLoop(std::stop_token stopToken);
     void onBackgroundImportFinished(CompletedImportJob completed);
     static QString formatDurationShort(const core::RationalTime& dur);
@@ -132,7 +148,7 @@ private:
 
     std::mutex importMutex_;
     std::condition_variable importCv_;
-    std::deque<std::filesystem::path> importQueue_;
+    std::deque<ImportRequest> importQueue_;
     std::atomic<std::uint64_t> nextAssetSeq_{1};
     std::jthread importWorker_;
 };

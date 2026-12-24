@@ -1,249 +1,497 @@
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
+import CutPro.App
 
+// Slim 42px Studio Header Bar (CapCut Desktop Pro / DaVinci Resolve style)
 Rectangle {
     id: bar
     required property var workspace
     signal requestOpenProject()
     signal requestSaveProjectAs()
     signal requestSaveAsTemplate()
+    signal requestOpenSequenceSettings()
+    signal requestOpenConvertDialog()
     signal requestOpenExportDialog()
+    // For what the main window does by the id of its shortcut
+    signal actionRequested(string actionId)
 
-    height: 46
-    color: "#12151C"
-    border.color: "#232836"
+    function withKeys(text, actionId) {
+        var keys = bar.workspace.shortcuts.labels[actionId]
+        return keys ? text + " (" + keys + ")" : text
+    }
+
+    height: 42
+    color: Theme.bgPanel
+    border.color: Theme.borderSubtle
     border.width: 1
 
-    RowLayout {
-        anchors.fill: parent
-        anchors.leftMargin: 12
-        anchors.rightMargin: 12
-        spacing: 8
-
-        Rectangle {
-            Layout.preferredWidth: 28
-            Layout.preferredHeight: 28
-            radius: 6
-            color: "#2563EB"
-
-            Text {
-                anchors.centerIn: parent
-                text: "CP"
-                color: "#FFFFFF"
-                font.pixelSize: 12
-                font.weight: Font.Bold
-            }
+    component HeaderMenuBtn: Button {
+        id: mbtn
+        implicitHeight: 26
+        implicitWidth: mbtnTxt.implicitWidth + 16
+        hoverEnabled: true
+        background: Rectangle {
+            radius: Theme.radiusControl
+            color: mbtn.down || mbtn.checked ? Theme.bgActive : (mbtn.hovered ? Theme.bgHover : "transparent")
         }
-
-        Text {
-            text: bar.workspace.project.projectName + (bar.workspace.project.isDirty ? " *" : "")
-            color: "#F3F4F6"
-            font.pixelSize: 14
-            font.weight: Font.DemiBold
-            elide: Text.ElideRight
-            Layout.maximumWidth: 220
+        contentItem: Text {
+            id: mbtnTxt
+            text: mbtn.text
+            color: mbtn.hovered || mbtn.checked ? Theme.textPrimary : Theme.textSecondary
+            font.family: Theme.fontUi
+            font.pixelSize: Theme.sizeBody
+            font.weight: Font.Medium
+            horizontalAlignment: Text.AlignHCenter
+            verticalAlignment: Text.AlignVCenter
         }
+    }
 
-        Rectangle {
-            width: 1
-            Layout.preferredHeight: 20
-            color: "#2A3040"
-        }
+    component StudioMenu: Menu {
+        id: menuRoot
+        topPadding: 5
+        bottomPadding: 5
+        leftPadding: 4
+        rightPadding: 4
+        width: 230
 
-        Button {
-            text: "New"
+        delegate: MenuItem {
+            id: menuItem
+            implicitWidth: 222
             implicitHeight: 28
-            onClicked: bar.workspace.project.newProject("Untitled Project")
+
+            contentItem: RowLayout {
+                spacing: 8
+                Text {
+                    text: menuItem.text
+                    font.family: Theme.fontUi
+                    font.pixelSize: Theme.sizeBody
+                    color: !menuItem.enabled
+                           ? Theme.textMuted
+                           : (menuItem.highlighted ? Theme.textPrimary : Theme.textSecondary)
+                    Layout.fillWidth: true
+                    elide: Text.ElideRight
+                }
+            }
+
             background: Rectangle {
-                radius: 5
-                color: parent.down ? "#2B3245" : (parent.hovered ? "#232938" : "#1A1E29")
-                border.color: "#2E3548"
-            }
-            contentItem: Text {
-                text: parent.text
-                color: "#E5E7EB"
-                font.pixelSize: 12
-                horizontalAlignment: Text.AlignHCenter
-                verticalAlignment: Text.AlignVCenter
+                radius: 4
+                color: menuItem.highlighted && menuItem.enabled ? Theme.bgHover : "transparent"
             }
         }
 
-        Button {
-            text: "Open..."
-            implicitHeight: 28
-            onClicked: bar.requestOpenProject()
-            background: Rectangle {
-                radius: 5
-                color: parent.down ? "#2B3245" : (parent.hovered ? "#232938" : "#1A1E29")
-                border.color: "#2E3548"
-            }
-            contentItem: Text {
-                text: parent.text
-                color: "#E5E7EB"
-                font.pixelSize: 12
-                horizontalAlignment: Text.AlignHCenter
-                verticalAlignment: Text.AlignVCenter
-            }
+        background: Rectangle {
+            radius: Theme.radiusCard
+            color: Theme.bgPopup
+            border.color: Theme.borderStrong
+            border.width: 1
         }
+    }
 
-        Button {
-            text: "Save"
-            implicitHeight: 28
-            onClicked: {
+    StudioMenu {
+        id: fileMenu
+        y: bar.height - 2
+
+        StudioMenuItem {
+            text: "New Project"
+            onTriggered: bar.workspace.project.newProject("Untitled Project")
+        }
+        StudioMenuItem {
+            text: "Open Project..."
+            keys: bar.workspace.shortcuts.labels["project.open"]
+            onTriggered: bar.requestOpenProject()
+        }
+        StudioMenuItem {
+            text: "Save Project"
+            keys: bar.workspace.shortcuts.labels["project.save"]
+            onTriggered: {
                 if (bar.workspace.project.currentFilePath.length === 0) {
                     bar.requestSaveProjectAs()
                 } else {
                     bar.workspace.project.saveProject()
                 }
             }
-            background: Rectangle {
-                radius: 5
-                color: parent.down ? "#2B3245" : (parent.hovered ? "#232938" : "#1A1E29")
-                border.color: "#2E3548"
-            }
-            contentItem: Text {
-                text: parent.text
-                color: "#E5E7EB"
-                font.pixelSize: 12
-                horizontalAlignment: Text.AlignHCenter
-                verticalAlignment: Text.AlignVCenter
-            }
         }
-
-        Button {
-            text: "Save As..."
-            implicitHeight: 28
-            onClicked: bar.requestSaveProjectAs()
-            background: Rectangle {
-                radius: 5
-                color: parent.down ? "#2B3245" : (parent.hovered ? "#232938" : "#1A1E29")
-                border.color: "#2E3548"
-            }
-            contentItem: Text {
-                text: parent.text
-                color: "#E5E7EB"
-                font.pixelSize: 12
-                horizontalAlignment: Text.AlignHCenter
-                verticalAlignment: Text.AlignVCenter
-            }
+        StudioMenuItem {
+            text: "Save Project As..."
+            keys: bar.workspace.shortcuts.labels["project.saveAs"]
+            onTriggered: bar.requestSaveProjectAs()
         }
-
-        Button {
-            text: "Save Template..."
-            implicitHeight: 28
-            onClicked: bar.requestSaveAsTemplate()
-            background: Rectangle {
-                radius: 5
-                color: parent.down ? "#2A244D" : (parent.hovered ? "#231F3D" : "#19182C")
-                border.color: "#4338CA"
-            }
-            contentItem: Text {
-                leftPadding: 8
-                rightPadding: 8
-                text: parent.text
-                color: "#C7D2FE"
-                font.pixelSize: 12
-                horizontalAlignment: Text.AlignHCenter
-                verticalAlignment: Text.AlignVCenter
-            }
+        MenuSeparator {
+            contentItem: Rectangle { implicitHeight: 1; color: Theme.divider }
         }
-
-        Rectangle {
-            width: 1
-            Layout.preferredHeight: 20
-            color: "#2A3040"
+        StudioMenuItem {
+            text: "Save as Template (.cptpl)..."
+            onTriggered: bar.requestSaveAsTemplate()
         }
+        StudioMenuItem {
+            text: "Export Video / Audio..."
+            keys: bar.workspace.shortcuts.labels["project.export"]
+            onTriggered: bar.requestOpenExportDialog()
+        }
+        StudioMenuItem {
+            text: "Convert or Compress Files..."
+            onTriggered: bar.requestOpenConvertDialog()
+        }
+    }
 
-        Button {
+    StudioMenu {
+        id: editMenu
+        y: bar.height - 2
+
+        StudioMenuItem {
             text: "Undo"
+            keys: bar.workspace.shortcuts.labels["project.undo"]
             enabled: bar.workspace.project.canUndo
-            implicitHeight: 28
-            ToolTip.visible: hovered && bar.workspace.project.undoDescription.length > 0
-            ToolTip.text: "Undo " + bar.workspace.project.undoDescription + " (Ctrl+Z)"
-            onClicked: bar.workspace.project.undo()
-            background: Rectangle {
-                radius: 5
-                color: !parent.enabled ? "#151821" : (parent.down ? "#2B3245" : (parent.hovered ? "#232938" : "#1A1E29"))
-                border.color: "#2E3548"
-            }
-            contentItem: Text {
-                text: parent.text
-                color: parent.enabled ? "#E5E7EB" : "#5B6275"
-                font.pixelSize: 12
-                horizontalAlignment: Text.AlignHCenter
-                verticalAlignment: Text.AlignVCenter
-            }
+            onTriggered: bar.workspace.project.undo()
         }
-
-        Button {
+        StudioMenuItem {
             text: "Redo"
+            keys: bar.workspace.shortcuts.labels["project.redo"]
             enabled: bar.workspace.project.canRedo
-            implicitHeight: 28
-            ToolTip.visible: hovered && bar.workspace.project.redoDescription.length > 0
-            ToolTip.text: "Redo " + bar.workspace.project.redoDescription + " (Ctrl+Y)"
-            onClicked: bar.workspace.project.redo()
-            background: Rectangle {
-                radius: 5
-                color: !parent.enabled ? "#151821" : (parent.down ? "#2B3245" : (parent.hovered ? "#232938" : "#1A1E29"))
-                border.color: "#2E3548"
-            }
-            contentItem: Text {
-                text: parent.text
-                color: parent.enabled ? "#E5E7EB" : "#5B6275"
-                font.pixelSize: 12
-                horizontalAlignment: Text.AlignHCenter
-                verticalAlignment: Text.AlignVCenter
-            }
+            onTriggered: bar.workspace.project.redo()
         }
-
-        Item { Layout.fillWidth: true }
-
-        Text {
-            text: bar.workspace.project.memoryProfileText
-            color: "#7C8599"
-            font.pixelSize: 11
-            visible: bar.width > 1080
+        MenuSeparator {
+            contentItem: Rectangle { implicitHeight: 1; color: Theme.divider }
         }
-
-        Button {
-            id: proxyToggleBtn
-            checkable: true
-            checked: bar.workspace.playback.proxiesEnabled
-            text: checked ? "Proxies: ON" : "Proxies: OFF"
-            implicitHeight: 28
-            onToggled: bar.workspace.playback.proxiesEnabled = checked
-            background: Rectangle {
-                radius: 5
-                color: proxyToggleBtn.checked ? "#123829" : "#1A1E29"
-                border.color: proxyToggleBtn.checked ? "#10B981" : "#2E3548"
-            }
-            contentItem: Text {
-                text: proxyToggleBtn.text
-                color: proxyToggleBtn.checked ? "#6EE7B7" : "#9CA3AF"
-                font.pixelSize: 12
-                font.weight: Font.Medium
-                horizontalAlignment: Text.AlignHCenter
-                verticalAlignment: Text.AlignVCenter
-            }
+        StudioMenuItem {
+            text: "Copy Clip"
+            keys: bar.workspace.shortcuts.labels["edit.copy"]
+            enabled: bar.workspace.timeline.selectedClipCount > 0
+            onTriggered: bar.workspace.timeline.copySelectedClips()
         }
+        StudioMenuItem {
+            text: "Paste at Playhead"
+            keys: bar.workspace.shortcuts.labels["edit.paste"]
+            enabled: bar.workspace.timeline.hasClipboard
+            onTriggered: bar.workspace.timeline.pasteClipsAtPlayhead()
+        }
+        StudioMenuItem {
+            text: "Duplicate Clip"
+            keys: bar.workspace.shortcuts.labels["edit.duplicate"]
+            enabled: bar.workspace.timeline.selectedClipCount > 0
+            onTriggered: bar.workspace.timeline.duplicateSelectedClips()
+        }
+        MenuSeparator {
+            contentItem: Rectangle { implicitHeight: 1; color: Theme.divider }
+        }
+        StudioMenuItem {
+            text: "Copy Attributes"
+            keys: bar.workspace.shortcuts.labels["edit.copyAttributes"]
+            enabled: bar.workspace.clipTools.canCopyAttributes
+            onTriggered: bar.actionRequested("edit.copyAttributes")
+        }
+        StudioMenuItem {
+            text: "Paste Attributes..."
+            keys: bar.workspace.shortcuts.labels["edit.pasteAttributes"]
+            enabled: bar.workspace.clipTools.canPasteAttributes
+            onTriggered: bar.actionRequested("edit.pasteAttributes")
+        }
+        StudioMenuItem {
+            text: "Replace Clip..."
+            keys: bar.workspace.shortcuts.labels["edit.replace"]
+            enabled: bar.workspace.clipTools.canReplace
+            onTriggered: bar.actionRequested("edit.replace")
+        }
+        MenuSeparator {
+            contentItem: Rectangle { implicitHeight: 1; color: Theme.divider }
+        }
+        StudioMenuItem {
+            text: "Split at Playhead"
+            keys: bar.workspace.shortcuts.labels["edit.split"]
+            onTriggered: bar.workspace.timeline.splitAtPlayhead()
+        }
+        StudioMenuItem {
+            text: "Delete"
+            keys: bar.workspace.shortcuts.labels["edit.delete"]
+            enabled: bar.workspace.timeline.selectedClipId.length > 0 ||
+                     bar.workspace.timeline.selectedTransitionId.length > 0
+            onTriggered: bar.workspace.timeline.deleteSelectedClip(false)
+        }
+        StudioMenuItem {
+            text: "Ripple Delete"
+            keys: bar.workspace.shortcuts.labels["edit.rippleDelete"]
+            enabled: bar.workspace.timeline.selectedClipId.length > 0
+            onTriggered: bar.workspace.timeline.deleteSelectedClip(true)
+        }
+        MenuSeparator {
+            contentItem: Rectangle { implicitHeight: 1; color: Theme.divider }
+        }
+        StudioMenuItem {
+            text: "Keyboard Shortcuts..."
+            onTriggered: bar.actionRequested("app.shortcuts")
+        }
+    }
 
-        Button {
-            text: "Export"
-            implicitHeight: 30
-            implicitWidth: 84
-            onClicked: bar.requestOpenExportDialog()
-            background: Rectangle {
+    StudioMenu {
+        id: sequenceMenu
+        y: bar.height - 2
+
+        StudioMenuItem {
+            text: "Canvas & Aspect Ratio..."
+            onTriggered: bar.requestOpenSequenceSettings()
+        }
+        StudioMenuItem {
+            text: "New Empty Sequence"
+            onTriggered: bar.workspace.project.createNewSequence("")
+        }
+        MenuSeparator {
+            contentItem: Rectangle { implicitHeight: 1; color: Theme.divider }
+        }
+        StudioMenuItem {
+            text: "Insert Adjustment Layer"
+            keys: bar.workspace.shortcuts.labels["edit.adjustment"]
+            onTriggered: bar.workspace.timeline.insertAdjustmentLayer(-1.0, 5.0)
+        }
+        StudioMenuItem {
+            text: "Nest Selected Clips"
+            keys: bar.workspace.shortcuts.labels["edit.nest"]
+            enabled: bar.workspace.timeline.selectedClipCount > 0
+            onTriggered: bar.workspace.timeline.nestSelectedClips("")
+        }
+        StudioMenuItem {
+            text: "Set Cover at Playhead"
+            onTriggered: bar.workspace.exporter.setCoverFrameAtPlayhead()
+        }
+        MenuSeparator {
+            contentItem: Rectangle { implicitHeight: 1; color: Theme.divider }
+        }
+        StudioMenuItem {
+            text: "Add Marker"
+            keys: bar.workspace.shortcuts.labels["marker.add"]
+            onTriggered: bar.actionRequested("marker.add")
+        }
+        StudioMenuItem {
+            text: "Next Marker"
+            keys: bar.workspace.shortcuts.labels["marker.next"]
+            enabled: bar.workspace.markers.count > 0
+            onTriggered: bar.actionRequested("marker.next")
+        }
+        StudioMenuItem {
+            text: "Previous Marker"
+            keys: bar.workspace.shortcuts.labels["marker.previous"]
+            enabled: bar.workspace.markers.count > 0
+            onTriggered: bar.actionRequested("marker.previous")
+        }
+        StudioMenuItem {
+            text: "Delete All Markers"
+            enabled: bar.workspace.markers.count > 0
+            onTriggered: bar.workspace.markers.removeAll()
+        }
+        MenuSeparator {
+            contentItem: Rectangle { implicitHeight: 1; color: Theme.divider }
+        }
+        StudioMenuItem {
+            text: "Multi-Camera Clip..."
+            onTriggered: bar.actionRequested("app.multicam")
+        }
+        StudioMenuItem {
+            text: bar.workspace.multicam.viewOpen ? "Close Camera View" : "Camera View"
+            keys: bar.workspace.shortcuts.labels["view.cameras"]
+            enabled: bar.workspace.multicam.hasMulticam
+            onTriggered: bar.actionRequested("view.cameras")
+        }
+    }
+
+    Item {
+        anchors.fill: parent
+        anchors.leftMargin: Theme.sp12
+        anchors.rightMargin: Theme.sp12
+
+        // =========================================================
+        // LEFT: Brand Mark + Compact Menus + Subtle Undo/Redo Icons
+        // =========================================================
+        RowLayout {
+            id: leftCluster
+            anchors.left: parent.left
+            anchors.verticalCenter: parent.verticalCenter
+            spacing: 4
+
+            Rectangle {
+                width: 26
+                height: 26
                 radius: 6
-                color: parent.down ? "#1D4ED8" : (parent.hovered ? "#3B82F6" : "#2563EB")
+                gradient: Gradient {
+                    GradientStop { position: 0.0; color: "#3B82F6" }
+                    GradientStop { position: 1.0; color: "#1D4ED8" }
+                }
+
+                StudioIcon {
+                    anchors.centerIn: parent
+                    name: "cutpro-logo"
+                    size: 15
+                    iconColor: "#FFFFFF"
+                    strokeWidth: 1.8
+                }
             }
-            contentItem: Text {
-                text: parent.text
-                color: "#FFFFFF"
-                font.pixelSize: 12
-                font.weight: Font.DemiBold
-                horizontalAlignment: Text.AlignHCenter
-                verticalAlignment: Text.AlignVCenter
+
+            Text {
+                text: "CutPro"
+                color: Theme.textPrimary
+                font.family: Theme.fontUi
+                font.pixelSize: Theme.sizeTitle
+                font.weight: Font.Bold
+                leftPadding: 3
+                rightPadding: 6
+            }
+
+            HeaderMenuBtn {
+                text: "File"
+                checked: fileMenu.visible
+                onClicked: {
+                    fileMenu.x = x
+                    fileMenu.open()
+                }
+            }
+
+            HeaderMenuBtn {
+                text: "Edit"
+                checked: editMenu.visible
+                onClicked: {
+                    editMenu.x = x
+                    editMenu.open()
+                }
+            }
+
+            HeaderMenuBtn {
+                text: "Sequence"
+                checked: sequenceMenu.visible
+                onClicked: {
+                    sequenceMenu.x = x
+                    sequenceMenu.open()
+                }
+            }
+
+            Rectangle {
+                width: 1
+                Layout.preferredHeight: 16
+                color: Theme.divider
+                Layout.leftMargin: 4
+                Layout.rightMargin: 4
+            }
+
+            StudioIconButton {
+                iconName: "undo"
+                buttonSize: 26
+                iconSize: 14
+                enabled: bar.workspace.project.canUndo
+                tooltipText: bar.workspace.project.undoDescription.length > 0
+                             ? bar.withKeys("Undo " + bar.workspace.project.undoDescription, "project.undo")
+                             : bar.withKeys("Undo", "project.undo")
+                onClicked: bar.workspace.project.undo()
+            }
+
+            StudioIconButton {
+                iconName: "redo"
+                buttonSize: 26
+                iconSize: 14
+                enabled: bar.workspace.project.canRedo
+                tooltipText: bar.workspace.project.redoDescription.length > 0
+                             ? bar.withKeys("Redo " + bar.workspace.project.redoDescription, "project.redo")
+                             : bar.withKeys("Redo", "project.redo")
+                onClicked: bar.workspace.project.redo()
+            }
+        }
+
+        // =========================================================
+        // CENTER: Calm Project Title + Autosave Status Dot
+        // =========================================================
+        RowLayout {
+            anchors.centerIn: parent
+            spacing: 7
+            visible: bar.width > 760
+
+            Rectangle {
+                width: 6
+                height: 6
+                radius: 3
+                color: bar.workspace.project.isDirty ? Theme.warning : Theme.success
+                opacity: bar.workspace.project.isDirty ? 0.95 : 0.70
+
+                ToolTip.visible: statusDotHover.hovered
+                ToolTip.text: bar.workspace.project.isDirty
+                              ? "Unsaved edits (periodic background autosave active)"
+                              : ("Saved  •  " + bar.workspace.project.memoryProfileText)
+                HoverHandler { id: statusDotHover }
+            }
+
+            Text {
+                text: bar.workspace.project.projectName
+                color: Theme.textPrimary
+                font.family: Theme.fontUi
+                font.pixelSize: Theme.sizeBody
+                font.weight: Font.Medium
+                elide: Text.ElideMiddle
+                Layout.maximumWidth: 260
+            }
+        }
+
+        // =========================================================
+        // RIGHT: Canvas Pill + Proxy/Scopes/Mixer Dock Icons + Export
+        // =========================================================
+        RowLayout {
+            anchors.right: parent.right
+            anchors.verticalCenter: parent.verticalCenter
+            spacing: 6
+
+            // Compact `16:9 · 1080p` Canvas Pill
+            StudioButton {
+                controlHeight: 26
+                fontPixelSize: Theme.sizeSection
+                iconName: "aspect-ratio"
+                iconSize: 13
+                text: bar.workspace.project.sequenceAspectLabel + " · " +
+                      bar.workspace.project.sequenceHeight + "p"
+                tooltipText: "Canvas & Sequence Settings (" + bar.workspace.project.canvasSummaryText + ")"
+                onClicked: bar.requestOpenSequenceSettings()
+            }
+
+            Rectangle {
+                width: 1
+                Layout.preferredHeight: 16
+                color: Theme.divider
+            }
+
+            StudioIconButton {
+                iconName: "proxy"
+                buttonSize: 28
+                iconSize: 14
+                checkable: true
+                checked: bar.workspace.playback.proxiesEnabled
+                activeAccent: Theme.teal
+                activeBg: Theme.tealSubtle
+                tooltipText: checked
+                             ? "Proxy Playback Enabled (exports always use original media)"
+                             : "Enable Proxy Playback"
+                onToggled: bar.workspace.playback.proxiesEnabled = checked
+            }
+
+            StudioIconButton {
+                iconName: "scopes"
+                buttonSize: 28
+                iconSize: 15
+                activeState: bar.workspace.scopes.panelVisible
+                tooltipText: bar.withKeys("Toggle Video Scopes — Waveform, Parade, Vectorscope, Histogram", "view.scopes")
+                onClicked: bar.workspace.scopes.togglePanel()
+            }
+
+            StudioIconButton {
+                iconName: "mixer"
+                buttonSize: 28
+                iconSize: 15
+                activeState: bar.workspace.audioMixer.panelVisible
+                tooltipText: bar.withKeys("Toggle Audio Mixer & DSP Rack", "view.mixer")
+                onClicked: bar.workspace.audioMixer.togglePanel()
+            }
+
+            StudioButton {
+                primary: true
+                controlHeight: 28
+                iconName: "export"
+                iconSize: 14
+                text: "Export"
+                tooltipText: "Export full-resolution Video or Audio"
+                onClicked: bar.requestOpenExportDialog()
             }
         }
     }

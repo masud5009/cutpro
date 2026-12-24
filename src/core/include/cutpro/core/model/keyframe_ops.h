@@ -27,9 +27,12 @@ enum class KeyframeChannelId : std::uint8_t {
     CropBottom = 9,
     AudioGainDb = 10,
     AudioPan = 11,
+    RotateXDegrees = 12,
+    RotateYDegrees = 13,
+    ZDepthOffset = 14,
 };
 
-inline constexpr std::size_t kKeyframeChannelCount = 12U;
+inline constexpr std::size_t kKeyframeChannelCount = 15U;
 
 struct KeyframeChannelSpec {
     KeyframeChannelId id = KeyframeChannelId::Opacity;
@@ -174,5 +177,32 @@ bool toggleChannelKeyframeAtTime(
     KeyframeChannelId channel,
     const std::vector<std::size_t>& selectedIndices,
     EasingPreset preset);
+
+// ---- Custom Spatial Motion Path Waypoint & Curve Helpers (Step B) ----
+
+struct MotionPathWaypoint {
+    RationalTime localTime{0, kRate30};
+    Vec2 position{0.0f, 0.0f}; // Normalized sequence canvas offset `(posX, posY)`
+    bool hasExplicitX = false;
+    bool hasExplicitY = false;
+
+    [[nodiscard]] friend bool operator==(const MotionPathWaypoint&,
+                                         const MotionPathWaypoint&) noexcept = default;
+};
+
+// Collects sorted, deduplicated `(localTime, posX, posY)` waypoints across `PositionX`,
+// `PositionY`, and legacy `Transform2D::position` keyframes within `[0, clip.duration]`.
+[[nodiscard]] std::vector<MotionPathWaypoint> collectMotionPathWaypoints(const Clip& clip);
+
+// Samples smooth spatial Bezier curve points `(posX, posY)` between the first and last
+// `MotionPathWaypoint` on `clip` (`empty` when fewer than 2 waypoints exist).
+[[nodiscard]] std::vector<Vec2> sampleMotionPathCurve(const Clip& clip,
+                                                      std::size_t samplesPerSpan = 16);
+
+// Atomically moves waypoint `waypointIndex` to `newPosition` on BOTH `PositionX` and `PositionY`
+// (preserving Bezier interpolation & tangent modes on existing keyframes).
+[[nodiscard]] Result<void> moveMotionPathWaypoint(Clip& clip,
+                                                  std::size_t waypointIndex,
+                                                  Vec2 newPosition);
 
 } // namespace cutpro::core

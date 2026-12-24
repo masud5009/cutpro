@@ -16,6 +16,9 @@ enum class FilterCategory : std::uint8_t {
     Vibrant = 1,
     CoolAndRetro = 2,
     Utility = 3,
+    Portrait = 4,
+    Mono = 5,
+    FoodAndTravel = 6,
 };
 
 struct FilterLookParams {

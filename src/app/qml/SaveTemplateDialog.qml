@@ -2,6 +2,7 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Dialogs
 import QtQuick.Layouts
+import CutPro.App
 
 Popup {
     id: dlg
@@ -37,13 +38,17 @@ Popup {
     modal: true
     focus: true
     closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
-    width: 520
-    padding: 18
+    width: 528
+    padding: 20
+
+    Overlay.modal: Rectangle {
+        color: "#A806080C"
+    }
 
     background: Rectangle {
-        radius: 10
-        color: "#151923"
-        border.color: "#2E364B"
+        radius: Theme.radiusModal
+        color: Theme.bgPopup
+        border.color: Theme.borderStrong
         border.width: 1
     }
 
@@ -65,122 +70,160 @@ Popup {
     }
 
     contentItem: ColumnLayout {
-        spacing: 12
+        spacing: 14
 
-        Text {
-            text: "Save Project as Reusable Template (.cptpl)"
-            color: "#F9FAFB"
-            font.pixelSize: 15
-            font.weight: Font.Bold
-        }
-
-        Text {
-            Layout.fillWidth: true
-            text: "Local file paths are stripped from placeholder slots automatically while preserving transitions, filters, keyframes, titles, and speed settings."
-            color: "#9CA3AF"
-            font.pixelSize: 11
-            wrapMode: Text.WordWrap
-        }
-
+        // Modal Header
         RowLayout {
             Layout.fillWidth: true
-            spacing: 8
+            spacing: 10
+
+            Rectangle {
+                width: 32
+                height: 32
+                radius: Theme.radiusControl
+                color: Theme.accentSubtle
+                border.color: Theme.accentBorder
+                border.width: 1
+
+                StudioIcon {
+                    anchors.centerIn: parent
+                    name: "templates"
+                    size: 16
+                    iconColor: Theme.accent
+                }
+            }
+
+            ColumnLayout {
+                Layout.fillWidth: true
+                spacing: 1
+
+                Text {
+                    text: "Save as Project Template"
+                    color: Theme.textPrimary
+                    font.family: Theme.fontUi
+                    font.pixelSize: Theme.sizeHeading
+                    font.weight: Font.DemiBold
+                }
+
+                Text {
+                    text: "Local paths are stripped automatically while preserving transitions, grades, keyframes, and speed"
+                    color: Theme.textSecondary
+                    font.family: Theme.fontUi
+                    font.pixelSize: Theme.sizeSection
+                    elide: Text.ElideRight
+                    Layout.fillWidth: true
+                }
+            }
+
+            StudioIconButton {
+                iconName: "close"
+                buttonSize: 26
+                iconSize: 14
+                tooltipText: "Close"
+                onClicked: dlg.close()
+            }
+        }
+
+        Rectangle { Layout.fillWidth: true; height: 1; color: Theme.divider }
+
+        // Name & Category Row
+        RowLayout {
+            Layout.fillWidth: true
+            spacing: 10
 
             ColumnLayout {
                 Layout.fillWidth: true
                 spacing: 4
 
                 Text {
-                    text: "Template Name"
-                    color: "#D1D5DB"
-                    font.pixelSize: 11
-                    font.weight: Font.Medium
+                    text: "TEMPLATE NAME"
+                    color: Theme.textSecondary
+                    font.family: Theme.fontUi
+                    font.pixelSize: Theme.sizeMicro
+                    font.weight: Font.Bold
+                    font.letterSpacing: 0.7
                 }
 
-                TextField {
+                StudioTextField {
                     id: nameField
                     Layout.fillWidth: true
                     placeholderText: "e.g. Fast Promo Opener"
-                    color: "#F3F4F6"
-                    font.pixelSize: 12
-                    background: Rectangle {
-                        radius: 5
-                        color: "#0E1118"
-                        border.color: "#2D354A"
-                    }
                 }
             }
 
             ColumnLayout {
-                Layout.preferredWidth: 165
+                Layout.preferredWidth: 168
                 spacing: 4
 
                 Text {
-                    text: "Category"
-                    color: "#D1D5DB"
-                    font.pixelSize: 11
-                    font.weight: Font.Medium
+                    text: "CATEGORY"
+                    color: Theme.textSecondary
+                    font.family: Theme.fontUi
+                    font.pixelSize: Theme.sizeMicro
+                    font.weight: Font.Bold
+                    font.letterSpacing: 0.7
                 }
 
-                ComboBox {
+                StudioComboBox {
                     id: categoryBox
                     Layout.fillWidth: true
-                    model: ["Social / Reels", "YouTube", "Promo", "Custom"]
+                    model: dlg.workspace.templates.saveCategories
                 }
             }
         }
 
+        // Description
         ColumnLayout {
             Layout.fillWidth: true
             spacing: 4
 
             Text {
-                text: "Description"
-                color: "#D1D5DB"
-                font.pixelSize: 11
-                font.weight: Font.Medium
+                text: "DESCRIPTION"
+                color: Theme.textSecondary
+                font.family: Theme.fontUi
+                font.pixelSize: Theme.sizeMicro
+                font.weight: Font.Bold
+                font.letterSpacing: 0.7
             }
 
-            TextField {
+            StudioTextField {
                 id: descField
                 Layout.fillWidth: true
                 placeholderText: "Optional usage notes or style summary..."
-                color: "#F3F4F6"
-                font.pixelSize: 12
-                background: Rectangle {
-                    radius: 5
-                    color: "#0E1118"
-                    border.color: "#2D354A"
-                }
             }
         }
 
+        // Placeholder Slot Candidate List
         ColumnLayout {
             Layout.fillWidth: true
-            spacing: 4
+            spacing: 5
 
             Text {
-                text: "Select Clips to Convert into Replaceable Placeholder Slots"
-                color: "#D1D5DB"
-                font.pixelSize: 11
-                font.weight: Font.Medium
+                text: "REPLACEABLE PLACEHOLDER SLOTS"
+                color: Theme.textSecondary
+                font.family: Theme.fontUi
+                font.pixelSize: Theme.sizeMicro
+                font.weight: Font.Bold
+                font.letterSpacing: 0.7
             }
 
             Rectangle {
                 Layout.fillWidth: true
                 Layout.preferredHeight: 156
-                radius: 6
-                color: "#0E1118"
-                border.color: "#262D40"
+                radius: Theme.radiusCard
+                color: Theme.bgRecessed
+                border.color: Theme.borderSubtle
+                border.width: 1
                 clip: true
 
                 Text {
                     anchors.centerIn: parent
-                    width: parent.width - 24
+                    width: parent.width - 28
                     visible: dlg.candidateList.length === 0
                     text: "No media clips on the timeline yet (titles and stickers are preserved automatically)."
-                    color: "#6B7280"
-                    font.pixelSize: 11
+                    color: Theme.textMuted
+                    font.family: Theme.fontUi
+                    font.pixelSize: Theme.sizeSection
                     horizontalAlignment: Text.AlignHCenter
                     wrapMode: Text.WordWrap
                 }
@@ -192,44 +235,45 @@ Popup {
                     spacing: 4
                     clip: true
                     model: dlg.candidateList
+                    ScrollBar.vertical: StudioScrollBar {}
 
                     delegate: Rectangle {
                         id: rowItem
                         required property var modelData
                         width: clipSlotList.width
                         height: 32
-                        radius: 4
-                        color: "#161B26"
-                        border.color: "#262F45"
+                        radius: Theme.radiusControl
+                        color: Theme.bgElevated
+                        border.color: Theme.borderSubtle
+                        border.width: 1
 
                         RowLayout {
                             anchors.fill: parent
-                            anchors.leftMargin: 8
-                            anchors.rightMargin: 8
+                            anchors.leftMargin: 10
+                            anchors.rightMargin: 10
                             spacing: 8
 
-                            CheckBox {
-                                id: slotChk
+                            StudioToggle {
                                 checked: Boolean(dlg.checkedMap[rowItem.modelData.clipId])
-                                onToggled: {
+                                onToggled: function(on) {
                                     var updated = Object.assign({}, dlg.checkedMap)
-                                    updated[rowItem.modelData.clipId] = checked
+                                    updated[rowItem.modelData.clipId] = on
                                     dlg.checkedMap = updated
                                 }
                             }
 
                             Text {
                                 Layout.fillWidth: true
-                                text: rowItem.modelData.name
-                                color: "#F3F4F6"
-                                font.pixelSize: 12
+                                text: String(rowItem.modelData.name)
+                                color: Theme.textPrimary
+                                font.family: Theme.fontUi
+                                font.pixelSize: Theme.sizeBody
                                 elide: Text.ElideRight
                             }
 
-                            Text {
-                                text: rowItem.modelData.trackName + "  •  " + rowItem.modelData.durationText
-                                color: "#9CA3AF"
-                                font.pixelSize: 10
+                            StudioBadge {
+                                text: String(rowItem.modelData.trackName) + "  ·  " + String(rowItem.modelData.durationText)
+                                mono: true
                             }
                         }
                     }
@@ -237,24 +281,33 @@ Popup {
             }
         }
 
+        Rectangle { Layout.fillWidth: true; height: 1; color: Theme.divider }
+
+        // Action Buttons
         RowLayout {
             Layout.fillWidth: true
             spacing: 8
 
-            Button {
-                text: "Export .cptpl File..."
+            StudioButton {
+                text: "Export .cptpl..."
+                iconName: "folder"
+                controlHeight: 30
                 onClicked: exportTemplateFileDialog.open()
             }
 
             Item { Layout.fillWidth: true }
 
-            Button {
+            StudioButton {
                 text: "Cancel"
+                controlHeight: 30
                 onClicked: dlg.close()
             }
 
-            Button {
-                text: "Save to Templates"
+            StudioButton {
+                text: "Save Template"
+                iconName: "check"
+                primary: true
+                controlHeight: 30
                 onClicked: {
                     if (dlg.workspace.templates.saveCurrentAsTemplate(
                             nameField.text,
@@ -264,20 +317,6 @@ Popup {
                             "")) {
                         dlg.close()
                     }
-                }
-                background: Rectangle {
-                    radius: 6
-                    color: parent.hovered ? "#3B82F6" : "#2563EB"
-                }
-                contentItem: Text {
-                    leftPadding: 14
-                    rightPadding: 14
-                    text: parent.text
-                    color: "#FFFFFF"
-                    font.pixelSize: 12
-                    font.weight: Font.Bold
-                    horizontalAlignment: Text.AlignHCenter
-                    verticalAlignment: Text.AlignVCenter
                 }
             }
         }

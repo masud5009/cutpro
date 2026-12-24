@@ -1,18 +1,35 @@
 #include "viewmodels/inspector_model.h"
 
+#include <cutpro/core/commands/clip_animation_commands.h>
+#include <cutpro/core/commands/color_grade_commands.h>
 #include <cutpro/core/commands/keyframe_commands.h>
 #include <cutpro/core/commands/project_commands.h>
 #include <cutpro/core/commands/timeline_commands.h>
+#include <cutpro/core/math/blend_math.h>
+#include <cutpro/core/math/clip_animation_evaluator.h>
 #include <cutpro/core/math/viewport_gizmo_mapper.h>
+#include <cutpro/core/model/color_grade_ops.h>
 #include <cutpro/core/model/filter_preset_catalog.h>
 #include <cutpro/core/model/keyframe_ops.h>
 #include <cutpro/core/model/speed_ramp_preset_catalog.h>
 #include <cutpro/core/model/transition_catalog.h>
+#include <cutpro/core/model/vfx_effects.h>
+#include <cutpro/core/model/caption_text.h>
 #include <cutpro/core/timeline/transition_handle_validator.h>
+#include <cutpro/media/analysis/auto_color_analyzer.h>
+#include <cutpro/media/decode/video_decoder.h>
+#include <cutpro/render/passes/cube_lut_cache.h>
+#include <cutpro/render/passes/font_registry.h>
+#include <cutpro/render/passes/luma_matte_cache.h>
 #include <cutpro/render/passes/sticker_cache.h>
 #include <cutpro/render/passes/text_rasterizer.h>
 
 #include <QColor>
+#include <QCoreApplication>
+#include <QMetaObject>
+#include <QPointer>
+#include <QThreadPool>
+#include <QUrl>
 
 #include <algorithm>
 #include <cmath>
@@ -42,6 +59,162 @@ namespace {
     };
 }
 
+// True when an edit can change how wide the text block is.
+[[nodiscard]] bool textLayoutDiffers(const core::TextClipSource& a, const core::TextClipSource& b) {
+    const core::CaptionStyle& x = a.style;
+    const core::CaptionStyle& y = b.style;
+    return a.text != b.text || x.fontFamily != y.fontFamily || x.fontSize != y.fontSize ||
+           x.bold != y.bold || x.italic != y.italic || x.letterSpacing != y.letterSpacing ||
+           x.secondaryLine != y.secondaryLine;
+}
+
+// Follow-up for every edit of a text clip: the word data of a caption cue follows its text and style,
+// and left- or right-aligned text keeps its aligned edge in place while its width changes.
+void finishTextEdit(const core::Clip& before, core::Clip& after, const core::Sequence* seq) {
+    const auto* was = std::get_if<core::TextClipSource>(&before.source);
+    auto* now = std::get_if<core::TextClipSource>(&after.source);
+    if (was == nullptr || now == nullptr || *was == *now) {
+        return;
+    }
+    if (now->captionData.has_value()) {
+        if (was->text != now->text) {
+            now->captionData->fullText = now->text;
+            now->captionData->words =
+                core::wordsForEditedText(now->captionData->words, now->text, after.duration);
+        }
+        if (was->style != now->style) {
+            now->captionData->style = now->style;
+        }
+    }
+
+    const core::TextAlignment align = now->style.alignment;
+    const core::Transform2D& t = after.transform;
+    if (seq == nullptr || align == core::TextAlignment::Center || was->style.alignment != align ||
+        !textLayoutDiffers(*was, *now) || t.position.isAnimated() || t.positionX.isAnimated() ||
+        t.scale.isAnimated() || t.scaleX.isAnimated() || t.rotationDegrees.isAnimated() ||
+        t.rotationDegrees.staticValue() != 0.0f || t.flipHorizontal) {
+        return;
+    }
+    auto& raster = render::sharedTextRasterizer();
+    const float scale = t.scale.staticValue().x;
+    const float oldWidth = raster.measureNormalizedSize(*was, seq->width, seq->height).x * scale;
+    const float newWidth = raster.measureNormalizedSize(*now, seq->width, seq->height).x * scale;
+    core::Vec2 pos = t.position.staticValue();
+    pos.x = core::textCenterFromAlignedEdge(
+        align, core::textAlignedEdgeFromCenter(align, pos.x, oldWidth), newWidth);
+    after.transform.position.setStaticValue(pos);
+}
+
+// One field of `textDesign`. `slider` edits of the same field merge into one undo step.
+struct TextDesignField {
+    const char* key;
+    bool slider;
+    QVariant (*get)(const core::CaptionStyle&);
+    // False when the value is not acceptable.
+    bool (*set)(core::CaptionStyle&, const QVariant&, const core::Rational& frameRate);
+};
+
+[[nodiscard]] bool setNumber(float& target, const QVariant& v, double lo, double hi) {
+    bool ok = false;
+    const double value = v.toDouble(&ok);
+    if (!ok || !std::isfinite(value)) {
+        return false;
+    }
+    target = static_cast<float>(std::clamp(value, lo, hi));
+    return true;
+}
+
+[[nodiscard]] bool setColor(core::ColorRGBA& target, const QVariant& v) {
+    const QString hex = v.toString().trimmed();
+    if (!QColor::isValidColorName(hex)) {
+        return false;
+    }
+    target = parseHexColorKeepAlpha(hex, target.a);
+    return true;
+}
+
+[[nodiscard]] bool setFlag(bool& target, const QVariant& v) {
+    target = v.toBool();
+    return true;
+}
+
+template <typename E>
+[[nodiscard]] bool setChoice(E& target, const QVariant& v, E last) {
+    bool ok = false;
+    const int value = v.toInt(&ok);
+    if (!ok || value < 0 || value > static_cast<int>(last)) {
+        return false;
+    }
+    target = static_cast<E>(value);
+    return true;
+}
+
+#define CP_FIELD(key, slider, getExpr, setExpr)                                                    \
+    TextDesignField{key,                                                                           \
+                    slider,                                                                        \
+                    [](const core::CaptionStyle& s) { return QVariant(getExpr); },                 \
+                    [](core::CaptionStyle& s, const QVariant& v, const core::Rational& fps) {      \
+                        static_cast<void>(fps);                                                    \
+                        return setExpr;                                                            \
+                    }}
+#define CP_FLAG(key, member) CP_FIELD(key, false, s.member, setFlag(s.member, v))
+#define CP_COLOR(key, member) CP_FIELD(key, false, colorToHexRgb(s.member), setColor(s.member, v))
+#define CP_NUMBER(key, member, lo, hi)                                                             \
+    CP_FIELD(key, true, static_cast<double>(s.member), setNumber(s.member, v, lo, hi))
+#define CP_CHOICE(key, member, last)                                                               \
+    CP_FIELD(key, false, static_cast<int>(s.member), setChoice(s.member, v, last))
+
+[[nodiscard]] bool setUnitSeconds(core::CaptionStyle& s, const QVariant& v, const core::Rational& fps) {
+    float seconds = 0.0f;
+    if (!setNumber(seconds, v, 0.1, 20.0)) {
+        return false;
+    }
+    s.unitAnimation.duration = core::RationalTime{
+        std::max<std::int64_t>(1, std::llround(static_cast<double>(seconds) * fps.toDouble())), fps};
+    return true;
+}
+
+const TextDesignField kTextDesignFields[] = {
+    CP_FLAG("outlineOn", outline.enabled),
+    CP_COLOR("outlineColor", outline.color),
+    CP_NUMBER("outlineWidth", outline.width, 0.5, core::TextOutlineStyle::kMaxWidth),
+    CP_FLAG("gradientOn", gradient.enabled),
+    CP_COLOR("gradientColor", gradient.endColor),
+    CP_NUMBER("gradientAngle", gradient.angleDegrees, 0.0, 360.0),
+    CP_FLAG("extrudeOn", extrusion.enabled),
+    CP_COLOR("extrudeColor", extrusion.color),
+    CP_NUMBER("extrudeDepth", extrusion.depth, 0.0, core::TextExtrusionStyle::kMaxDepth),
+    CP_NUMBER("extrudeAngle", extrusion.angleDegrees, 0.0, 360.0),
+    CP_NUMBER("extrudeBevel", extrusion.bevel, 0.0, 1.0),
+    CP_FLAG("secondOn", secondaryLine.enabled),
+    CP_COLOR("secondColor", secondaryLine.color),
+    CP_NUMBER("secondSize",
+              secondaryLine.sizeScale,
+              core::TextSecondaryLineStyle::kMinSizeScale,
+              core::TextSecondaryLineStyle::kMaxSizeScale),
+    CP_FLAG("secondBold", secondaryLine.bold),
+    CP_NUMBER("secondSpacing", secondaryLine.letterSpacing, -10.0, 40.0),
+    CP_CHOICE("accentType", accent.type, core::TextAccentType::Frame),
+    CP_COLOR("accentColor", accent.color),
+    CP_NUMBER("accentThickness", accent.thickness, 1.0, core::TextAccentStyle::kMaxThickness),
+    CP_NUMBER("accentGap", accent.gap, 0.0, core::TextAccentStyle::kMaxGap),
+    CP_CHOICE("unitType", unitAnimation.type, core::TextUnitAnimationType::Highlight),
+    CP_CHOICE("unitUnit", unitAnimation.unit, core::TextAnimationUnit::Line),
+    CP_FIELD("unitSeconds", true, s.unitAnimation.duration.toSecondsDouble(), setUnitSeconds(s, v, fps)),
+    CP_NUMBER("unitIntensity", unitAnimation.intensity, 0.0, 1.0),
+    CP_FLAG("unitOut", unitAnimation.animateOut),
+    CP_FLAG("unitCursor", unitAnimation.showCursor),
+    CP_COLOR("highlightColor", highlightColor),
+    CP_FLAG("highlightPill", wordHighlightPillEnabled),
+    CP_COLOR("pillColor", wordHighlightPillColor),
+};
+
+#undef CP_CHOICE
+#undef CP_NUMBER
+#undef CP_COLOR
+#undef CP_FLAG
+#undef CP_FIELD
+
 } // namespace
 
 InspectorModel::InspectorModel(ProjectController& projectController,
@@ -55,6 +228,8 @@ InspectorModel::InspectorModel(ProjectController& projectController,
       playheadProvider_(std::move(playheadTimeProvider)),
       seekCallback_(std::move(seekCallback)) {
     connect(&timelineController_, &TimelineController::selectionChanged, this, [this]() {
+        cgLutErrorText_.clear();
+        transitionMatteError_.clear();
         ++stateRevision_;
         Q_EMIT clipChanged();
     });
@@ -92,14 +267,17 @@ void InspectorModel::notifyPlayheadMoved() {
 
 InspectorModel::SelectedClipContext InspectorModel::findSelected() const {
     const QString selId = timelineController_.selectedClipId();
+    return selId.isEmpty() ? SelectedClipContext{} : findClip(core::ClipId{selId.toStdString()});
+}
+
+InspectorModel::SelectedClipContext InspectorModel::findClip(const core::ClipId& clipId) const {
     const core::Sequence* seq = projectController_.activeSequence();
-    if (selId.isEmpty() || seq == nullptr) {
+    if (seq == nullptr) {
         return {};
     }
-    const core::ClipId cid{selId.toStdString()};
     for (const core::Track& t : seq->tracks) {
         for (const core::Clip& c : t.clips) {
-            if (c.id == cid) {
+            if (c.id == clipId) {
                 return SelectedClipContext{&t, &c};
             }
         }
@@ -120,6 +298,7 @@ bool InspectorModel::commitClipMutation(const std::string& mergeKey,
     if (copy == *ctx.clip) {
         return false;
     }
+    finishTextEdit(*ctx.clip, copy, projectController_.activeSequence());
 
     const core::ClipId targetClipId = copy.id;
     return projectController_.executeCommand(
@@ -161,12 +340,16 @@ bool InspectorModel::commitTransitionMutation(
     if (copy == *ctx.transition) {
         return false;
     }
+    const std::string scopedKey =
+        mergeKey.empty() ? std::string()
+                         : mergeKey + ":" + copy.id.value() + "#" +
+                               std::to_string(transitionDragEpoch_);
 
     return projectController_.executeCommand(std::make_unique<core::SetTransitionCommand>(
         projectController_.activeSequenceId(),
         ctx.track->id,
         std::move(copy),
-        mergeKey));
+        scopedKey));
 }
 
 bool InspectorModel::hasSelection() const {
@@ -195,6 +378,84 @@ bool InspectorModel::hasVideoControls() const {
 
 bool InspectorModel::isVisualClip() const {
     return hasVideoControls() && hasSelection();
+}
+
+bool InspectorModel::isAdjustmentClip() const {
+    const auto ctx = findSelected();
+    return ctx.clip != nullptr &&
+           std::holds_alternative<core::AdjustmentLayerSource>(ctx.clip->source);
+}
+
+bool InspectorModel::isNestedClip() const {
+    const auto ctx = findSelected();
+    return ctx.clip != nullptr &&
+           std::holds_alternative<core::SequenceClipSource>(ctx.clip->source);
+}
+
+QString InspectorModel::nestedSequenceId() const {
+    const auto ctx = findSelected();
+    if (ctx.clip != nullptr) {
+        if (const auto* ns = std::get_if<core::SequenceClipSource>(&ctx.clip->source)) {
+            return QString::fromStdString(ns->sequenceId.value());
+        }
+    }
+    return {};
+}
+
+QVariantList InspectorModel::blendModes() const {
+    QVariantList out;
+    for (const core::BlendModeSpec& spec : core::allBlendModes()) {
+        QVariantMap m;
+        m.insert(QStringLiteral("mode"), static_cast<int>(spec.mode));
+        m.insert(QStringLiteral("id"),
+                 QString::fromUtf8(spec.id.data(), static_cast<qsizetype>(spec.id.size())));
+        const QString name = QString::fromUtf8(
+            spec.displayName.data(), static_cast<qsizetype>(spec.displayName.size()));
+        const QString cat = QString::fromUtf8(
+            spec.category.data(), static_cast<qsizetype>(spec.category.size()));
+        m.insert(QStringLiteral("name"), name);
+        m.insert(QStringLiteral("category"), cat);
+        m.insert(QStringLiteral("label"),
+                 (spec.mode == core::BlendMode::Normal)
+                     ? name
+                     : (cat + QStringLiteral("  •  ") + name));
+        out.push_back(std::move(m));
+    }
+    return out;
+}
+
+int InspectorModel::blendMode() const {
+    const auto ctx = findSelected();
+    return (ctx.clip != nullptr) ? static_cast<int>(ctx.clip->blendMode)
+                                 : static_cast<int>(core::BlendMode::Normal);
+}
+
+void InspectorModel::setBlendMode(int modeCode) {
+    const int clamped = std::clamp(modeCode, 0, 25);
+    const auto mode = static_cast<core::BlendMode>(clamped);
+    const auto* spec = core::findBlendModeSpec(mode);
+    const std::string desc =
+        (spec != nullptr) ? ("Set Blend Mode: " + std::string(spec->displayName))
+                          : std::string("Set Blend Mode");
+    (void)commitClipMutation("", desc, [mode](core::Clip& c) { c.blendMode = mode; });
+}
+
+QString InspectorModel::blendModeName() const {
+    const auto* spec =
+        core::findBlendModeSpec(static_cast<core::BlendMode>(std::clamp(blendMode(), 0, 25)));
+    if (spec == nullptr) {
+        return QStringLiteral("Normal");
+    }
+    return QString::fromUtf8(
+        spec->displayName.data(), static_cast<qsizetype>(spec->displayName.size()));
+}
+
+bool InspectorModel::openSelectedNestedSequence() {
+    const QString selId = timelineController_.selectedClipId();
+    if (selId.isEmpty()) {
+        return false;
+    }
+    return timelineController_.openNestedClipSequence(selId);
 }
 
 bool InspectorModel::isTextClip() const {
@@ -281,6 +542,185 @@ void InspectorModel::setRotationDegrees(double v) {
         core::setChannelValueAtTime(
             c, core::KeyframeChannelId::RotationDegrees, currentClipLocalTime(c), clamped);
     });
+}
+
+double InspectorModel::rotateXDegrees() const {
+    const auto ctx = findSelected();
+    return (ctx.clip != nullptr)
+               ? static_cast<double>(core::evaluateChannelValue(
+                     *ctx.clip,
+                     core::KeyframeChannelId::RotateXDegrees,
+                     currentClipLocalTime(*ctx.clip)))
+               : 0.0;
+}
+
+void InspectorModel::setRotateXDegrees(double v) {
+    const auto clamped = static_cast<float>(std::clamp(v, -85.0, 85.0));
+    commitClipMutation("clip.rotateX." + std::to_string(animDragEpoch_),
+                       "Adjust 3D Tilt X",
+                       [this, clamped](core::Clip& c) {
+                           core::setChannelValueAtTime(
+                               c,
+                               core::KeyframeChannelId::RotateXDegrees,
+                               currentClipLocalTime(c),
+                               clamped);
+                       });
+}
+
+double InspectorModel::rotateYDegrees() const {
+    const auto ctx = findSelected();
+    return (ctx.clip != nullptr)
+               ? static_cast<double>(core::evaluateChannelValue(
+                     *ctx.clip,
+                     core::KeyframeChannelId::RotateYDegrees,
+                     currentClipLocalTime(*ctx.clip)))
+               : 0.0;
+}
+
+void InspectorModel::setRotateYDegrees(double v) {
+    const auto clamped = static_cast<float>(std::clamp(v, -85.0, 85.0));
+    commitClipMutation("clip.rotateY." + std::to_string(animDragEpoch_),
+                       "Adjust 3D Tilt Y",
+                       [this, clamped](core::Clip& c) {
+                           core::setChannelValueAtTime(
+                               c,
+                               core::KeyframeChannelId::RotateYDegrees,
+                               currentClipLocalTime(c),
+                               clamped);
+                       });
+}
+
+double InspectorModel::perspectiveStrength() const {
+    const auto ctx = findSelected();
+    return (ctx.clip != nullptr) ? static_cast<double>(ctx.clip->transform.perspectiveStrength)
+                                 : 1.0;
+}
+
+void InspectorModel::setPerspectiveStrength(double v) {
+    const auto clamped = static_cast<float>(std::clamp(v, 0.0, 2.5));
+    commitClipMutation("clip.perspective." + std::to_string(animDragEpoch_),
+                       "Adjust 3D Perspective",
+                       [clamped](core::Clip& c) { c.transform.perspectiveStrength = clamped; });
+}
+
+double InspectorModel::zDepthOffset() const {
+    const auto ctx = findSelected();
+    return (ctx.clip != nullptr)
+               ? static_cast<double>(core::evaluateChannelValue(
+                     *ctx.clip,
+                     core::KeyframeChannelId::ZDepthOffset,
+                     currentClipLocalTime(*ctx.clip)))
+               : 0.0;
+}
+
+void InspectorModel::setZDepthOffset(double v) {
+    const auto clamped = static_cast<float>(std::clamp(v, -1.5, 0.85));
+    commitClipMutation("clip.zDepth." + std::to_string(animDragEpoch_),
+                       "Adjust 3D Z Depth",
+                       [this, clamped](core::Clip& c) {
+                           core::setChannelValueAtTime(
+                               c,
+                               core::KeyframeChannelId::ZDepthOffset,
+                               currentClipLocalTime(c),
+                               clamped);
+                       });
+}
+
+bool InspectorModel::has3DPerspective() const {
+    const auto ctx = findSelected();
+    if (ctx.clip == nullptr) {
+        return false;
+    }
+    return ctx.clip->transform.has3DPerspective(currentClipLocalTime(*ctx.clip)) ||
+           ctx.clip->transform.rotateXDegrees.isAnimated() ||
+           ctx.clip->transform.rotateYDegrees.isAnimated() ||
+           ctx.clip->transform.zDepthOffset.isAnimated() ||
+           std::abs(ctx.clip->transform.perspectiveStrength - 1.0f) > 1e-4f;
+}
+
+bool InspectorModel::reset3DTransform() {
+    return commitClipMutation({}, "Reset 3D Transform", [](core::Clip& c) {
+        c.transform.rotateXDegrees = core::AnimatableProperty<float>{0.0f};
+        c.transform.rotateYDegrees = core::AnimatableProperty<float>{0.0f};
+        c.transform.perspectiveStrength = 1.0f;
+        c.transform.zDepthOffset = core::AnimatableProperty<float>{0.0f};
+    });
+}
+
+bool InspectorModel::applyQuick3DPreset(const QString& presetId) {
+    const QString norm = presetId.trimmed().toLower();
+    if (norm == QStringLiteral("zoom_3d_in")) {
+        return commitClipAnimationMutation(
+            {}, "Apply 3D Zoom In", [](core::ClipAnimationSettings& a) {
+                a.comboAnimation.type = core::ClipComboAnimationType::Zoom3DIn;
+                if (a.comboAnimation.intensity <= 0.01f) {
+                    a.comboAnimation.intensity = 1.0f;
+                }
+            });
+    }
+    if (norm == QStringLiteral("zoom_3d_out")) {
+        return commitClipAnimationMutation(
+            {}, "Apply 3D Zoom Out", [](core::ClipAnimationSettings& a) {
+                a.comboAnimation.type = core::ClipComboAnimationType::Zoom3DOut;
+                if (a.comboAnimation.intensity <= 0.01f) {
+                    a.comboAnimation.intensity = 1.0f;
+                }
+            });
+    }
+    if (norm == QStringLiteral("flip_3d")) {
+        return commitClipAnimationMutation(
+            {}, "Apply 3D Flip Entrance", [](core::ClipAnimationSettings& a) {
+                a.inAnimation.type = core::ClipInOutAnimationType::Flip3D;
+                if (a.inAnimation.duration.toSecondsDouble() <= 0.05) {
+                    a.inAnimation.duration = core::RationalTime{600, core::Rational{1000, 1}};
+                }
+                if (a.inAnimation.intensity <= 0.01f) {
+                    a.inAnimation.intensity = 1.0f;
+                }
+            });
+    }
+    if (norm == QStringLiteral("spin_3d")) {
+        return commitClipAnimationMutation(
+            {}, "Apply 3D Spin Loop", [](core::ClipAnimationSettings& a) {
+                a.comboAnimation.type = core::ClipComboAnimationType::Spin3D;
+                if (a.comboAnimation.intensity <= 0.01f) {
+                    a.comboAnimation.intensity = 1.0f;
+                }
+            });
+    }
+    return false;
+}
+
+bool InspectorModel::flipHorizontal() const {
+    const auto ctx = findSelected();
+    return (ctx.clip != nullptr) && ctx.clip->transform.flipHorizontal;
+}
+
+void InspectorModel::setFlipHorizontal(bool enabled) {
+    commitClipMutation(
+        "",
+        enabled ? "Enable Horizontal Flip" : "Disable Horizontal Flip",
+        [enabled](core::Clip& c) { c.transform.flipHorizontal = enabled; });
+}
+
+void InspectorModel::toggleFlipHorizontal() {
+    setFlipHorizontal(!flipHorizontal());
+}
+
+bool InspectorModel::flipVertical() const {
+    const auto ctx = findSelected();
+    return (ctx.clip != nullptr) && ctx.clip->transform.flipVertical;
+}
+
+void InspectorModel::setFlipVertical(bool enabled) {
+    commitClipMutation(
+        "",
+        enabled ? "Enable Vertical Flip" : "Disable Vertical Flip",
+        [enabled](core::Clip& c) { c.transform.flipVertical = enabled; });
+}
+
+void InspectorModel::toggleFlipVertical() {
+    setFlipVertical(!flipVertical());
 }
 
 double InspectorModel::opacity() const {
@@ -391,6 +831,66 @@ void InspectorModel::setTextContent(const QString& text) {
             }
         }
     });
+}
+
+QVariantMap InspectorModel::textDesign() const {
+    const auto ctx = findSelected();
+    const auto* ts =
+        ctx.clip != nullptr ? std::get_if<core::TextClipSource>(&ctx.clip->source) : nullptr;
+    const core::CaptionStyle style = ts != nullptr ? ts->style : core::CaptionStyle{};
+    QVariantMap map;
+    for (const TextDesignField& field : kTextDesignFields) {
+        map.insert(QString::fromLatin1(field.key), field.get(style));
+    }
+    return map;
+}
+
+bool InspectorModel::setTextDesign(const QString& key, const QVariant& value) {
+    const auto* field = std::find_if(std::begin(kTextDesignFields),
+                                     std::end(kTextDesignFields),
+                                     [&key](const auto& f) { return key == QLatin1String(f.key); });
+    if (field == std::end(kTextDesignFields)) {
+        return false;
+    }
+    return commitClipMutation(field->slider ? "text.design." + std::string(field->key) : std::string(),
+                              "Edit Text Design",
+                              [field, &value](core::Clip& c) {
+                                  auto* ts = std::get_if<core::TextClipSource>(&c.source);
+                                  if (ts == nullptr) return;
+                                  core::CaptionStyle style = ts->style;
+                                  if (field->set(style, value, c.duration.rate())) {
+                                      ts->style = std::move(style);
+                                  }
+                              });
+}
+
+bool InspectorModel::isCaptionCue() const {
+    const auto ctx = findSelected();
+    return ctx.track != nullptr && ctx.track->type == core::TrackType::Caption;
+}
+
+bool InspectorModel::textFontMissing() const {
+    const auto ctx = findSelected();
+    const auto* ts =
+        ctx.clip != nullptr ? std::get_if<core::TextClipSource>(&ctx.clip->source) : nullptr;
+    return ts != nullptr && !render::FontRegistry::isFamilyAvailable(ts->style.fontFamily);
+}
+
+bool InspectorModel::applyTextPreset(const core::TextPreset& preset) {
+    return commitClipMutation("", "Apply " + preset.name, [&preset](core::Clip& c) {
+        static_cast<void>(core::applyTextPresetToClip(preset, c)); // Other clip types stay unchanged
+    });
+}
+
+core::Result<core::TextPreset> InspectorModel::textPresetFromSelection(const QString& name) const {
+    const auto ctx = findSelected();
+    if (ctx.clip == nullptr || !std::holds_alternative<core::TextClipSource>(ctx.clip->source)) {
+        return core::Err(core::ErrorCode::InvalidArgument, "Select a text clip to save it as a preset");
+    }
+    const core::RationalTime zero{0, ctx.clip->duration.rate()};
+    const float width =
+        computeSelectedBaseNormSize(*ctx.clip).x * ctx.clip->transform.evaluateScale(zero).x;
+    return core::makeTextPresetFromClip(*ctx.clip, name.toStdString(), width);
 }
 
 QString InspectorModel::fontFamily() const {
@@ -799,118 +1299,482 @@ void InspectorModel::setBoxCornerRadius(double px) {
     });
 }
 
+core::ClipAnimationSettings InspectorModel::effectiveClipAnimation(
+    const core::Clip& clip) const noexcept {
+    if (clip.animation.inAnimation.type != core::ClipInOutAnimationType::None ||
+        clip.animation.outAnimation.type != core::ClipInOutAnimationType::None ||
+        clip.animation.comboAnimation.type != core::ClipComboAnimationType::None) {
+        return clip.animation;
+    }
+    if (const auto* ts = std::get_if<core::TextClipSource>(&clip.source)) {
+        if (ts->inAnimation.type != core::TextInOutAnimationType::None ||
+            ts->outAnimation.type != core::TextInOutAnimationType::None ||
+            ts->loopAnimation.type != core::TextLoopAnimationType::None) {
+            core::ClipAnimationSettings legacy = clip.animation;
+            legacy.inAnimation.type = static_cast<core::ClipInOutAnimationType>(
+                static_cast<std::uint8_t>(ts->inAnimation.type));
+            legacy.inAnimation.duration = ts->inAnimation.duration;
+            legacy.outAnimation.type = static_cast<core::ClipInOutAnimationType>(
+                static_cast<std::uint8_t>(ts->outAnimation.type));
+            legacy.outAnimation.duration = ts->outAnimation.duration;
+            legacy.comboAnimation.type = static_cast<core::ClipComboAnimationType>(
+                static_cast<std::uint8_t>(ts->loopAnimation.type));
+            legacy.comboAnimation.cycleDuration = ts->loopAnimation.cycleDuration;
+            return legacy;
+        }
+    }
+    return clip.animation;
+}
+
+bool InspectorModel::commitClipAnimationMutation(
+    const std::string& mergeKey,
+    const std::string& desc,
+    const std::function<void(core::ClipAnimationSettings&)>& mutator) {
+    const auto ctx = findSelected();
+    if (ctx.clip == nullptr || ctx.track == nullptr || ctx.track->locked ||
+        ctx.track->type == core::TrackType::Audio) {
+        return false;
+    }
+
+    const core::ClipAnimationSettings before = effectiveClipAnimation(*ctx.clip);
+    core::ClipAnimationSettings updated = before;
+    mutator(updated);
+    if (updated == before && updated == ctx.clip->animation) {
+        return false;
+    }
+
+    return projectController_.executeCommand(std::make_unique<core::SetClipAnimationCommand>(
+        projectController_.activeSequenceId(),
+        ctx.clip->id,
+        std::move(updated),
+        mergeKey,
+        desc));
+}
+
+QVariantList InspectorModel::inOutAnimationPresets() const {
+    const bool allowTextOnly = isTextClip();
+    QVariantList out;
+    for (const auto& spec : core::ClipAnimationEvaluator::inOutPresets()) {
+        if (spec.textOnly && !allowTextOnly) {
+            continue;
+        }
+        QVariantMap m;
+        m.insert(QStringLiteral("code"), static_cast<int>(spec.type));
+        m.insert(QStringLiteral("id"), QString::fromStdString(spec.id));
+        m.insert(QStringLiteral("name"), QString::fromStdString(spec.displayName));
+        m.insert(QStringLiteral("category"), QString::fromStdString(spec.category));
+        m.insert(QStringLiteral("forIn"), spec.recommendedForIn);
+        m.insert(QStringLiteral("forOut"), spec.recommendedForOut);
+        out.push_back(std::move(m));
+    }
+    return out;
+}
+
+QVariantList InspectorModel::comboAnimationPresets() const {
+    QVariantList out;
+    for (const auto& spec : core::ClipAnimationEvaluator::comboPresets()) {
+        QVariantMap m;
+        m.insert(QStringLiteral("code"), static_cast<int>(spec.type));
+        m.insert(QStringLiteral("id"), QString::fromStdString(spec.id));
+        m.insert(QStringLiteral("name"), QString::fromStdString(spec.displayName));
+        m.insert(QStringLiteral("category"), QString::fromStdString(spec.category));
+        out.push_back(std::move(m));
+    }
+    return out;
+}
+
+bool InspectorModel::hasActiveClipAnimation() const {
+    const auto ctx = findSelected();
+    if (ctx.clip == nullptr) {
+        return false;
+    }
+    return !effectiveClipAnimation(*ctx.clip).isIdentity();
+}
+
 int InspectorModel::inAnimationType() const {
     const auto ctx = findSelected();
     if (ctx.clip != nullptr) {
-        if (const auto* ts = std::get_if<core::TextClipSource>(&ctx.clip->source)) {
-            return static_cast<int>(ts->inAnimation.type);
-        }
+        return static_cast<int>(effectiveClipAnimation(*ctx.clip).inAnimation.type);
     }
     return 0;
 }
 
 void InspectorModel::setInAnimationType(int typeCode) {
-    const auto tp = static_cast<core::TextInOutAnimationType>(std::clamp(typeCode, 0, 7));
-    commitClipMutation("", "Set Entry Animation", [tp](core::Clip& c) {
-        if (auto* ts = std::get_if<core::TextClipSource>(&c.source)) {
-            ts->inAnimation.type = tp;
-        }
+    const auto tp = static_cast<core::ClipInOutAnimationType>(std::clamp(typeCode, 0, 18));
+    (void)commitClipAnimationMutation({}, "Set Entry Animation", [tp](core::ClipAnimationSettings& a) {
+        a.inAnimation.type = tp;
     });
 }
 
 double InspectorModel::inAnimationDuration() const {
     const auto ctx = findSelected();
     if (ctx.clip != nullptr) {
-        if (const auto* ts = std::get_if<core::TextClipSource>(&ctx.clip->source)) {
-            return ts->inAnimation.duration.toSecondsDouble();
-        }
+        return effectiveClipAnimation(*ctx.clip).inAnimation.duration.toSecondsDouble();
     }
     return 0.5;
 }
 
 void InspectorModel::setInAnimationDuration(double sec) {
-    const auto ticks = static_cast<std::int64_t>(std::llround(std::clamp(sec, 0.05, 5.0) * 1000.0));
-    commitClipMutation("text.inDur", "Adjust Entry Animation Duration", [ticks](core::Clip& c) {
-        if (auto* ts = std::get_if<core::TextClipSource>(&c.source)) {
-            ts->inAnimation.duration = core::RationalTime{ticks, core::Rational{1000, 1}};
-        }
-    });
+    const auto ticks =
+        static_cast<std::int64_t>(std::llround(std::clamp(sec, 0.05, 5.0) * 1000.0));
+    (void)commitClipAnimationMutation(
+        "anim.inDur." + std::to_string(animDragEpoch_),
+        "Adjust Entry Animation Duration",
+        [ticks](core::ClipAnimationSettings& a) {
+            a.inAnimation.duration = core::RationalTime{ticks, core::Rational{1000, 1}};
+        });
+}
+
+double InspectorModel::inAnimationIntensity() const {
+    const auto ctx = findSelected();
+    if (ctx.clip != nullptr) {
+        return static_cast<double>(effectiveClipAnimation(*ctx.clip).inAnimation.intensity);
+    }
+    return 1.0;
+}
+
+void InspectorModel::setInAnimationIntensity(double intensity01) {
+    const float clamped = std::clamp(static_cast<float>(intensity01), 0.0f, 1.0f);
+    (void)commitClipAnimationMutation(
+        "anim.inInt." + std::to_string(animDragEpoch_),
+        "Adjust Entry Animation Intensity",
+        [clamped](core::ClipAnimationSettings& a) { a.inAnimation.intensity = clamped; });
 }
 
 int InspectorModel::outAnimationType() const {
     const auto ctx = findSelected();
     if (ctx.clip != nullptr) {
-        if (const auto* ts = std::get_if<core::TextClipSource>(&ctx.clip->source)) {
-            return static_cast<int>(ts->outAnimation.type);
-        }
+        return static_cast<int>(effectiveClipAnimation(*ctx.clip).outAnimation.type);
     }
     return 0;
 }
 
 void InspectorModel::setOutAnimationType(int typeCode) {
-    const auto tp = static_cast<core::TextInOutAnimationType>(std::clamp(typeCode, 0, 7));
-    commitClipMutation("", "Set Exit Animation", [tp](core::Clip& c) {
-        if (auto* ts = std::get_if<core::TextClipSource>(&c.source)) {
-            ts->outAnimation.type = tp;
-        }
+    const auto tp = static_cast<core::ClipInOutAnimationType>(std::clamp(typeCode, 0, 18));
+    (void)commitClipAnimationMutation({}, "Set Exit Animation", [tp](core::ClipAnimationSettings& a) {
+        a.outAnimation.type = tp;
     });
 }
 
 double InspectorModel::outAnimationDuration() const {
     const auto ctx = findSelected();
     if (ctx.clip != nullptr) {
-        if (const auto* ts = std::get_if<core::TextClipSource>(&ctx.clip->source)) {
-            return ts->outAnimation.duration.toSecondsDouble();
-        }
+        return effectiveClipAnimation(*ctx.clip).outAnimation.duration.toSecondsDouble();
     }
     return 0.5;
 }
 
 void InspectorModel::setOutAnimationDuration(double sec) {
-    const auto ticks = static_cast<std::int64_t>(std::llround(std::clamp(sec, 0.05, 5.0) * 1000.0));
-    commitClipMutation("text.outDur", "Adjust Exit Animation Duration", [ticks](core::Clip& c) {
-        if (auto* ts = std::get_if<core::TextClipSource>(&c.source)) {
-            ts->outAnimation.duration = core::RationalTime{ticks, core::Rational{1000, 1}};
-        }
-    });
+    const auto ticks =
+        static_cast<std::int64_t>(std::llround(std::clamp(sec, 0.05, 5.0) * 1000.0));
+    (void)commitClipAnimationMutation(
+        "anim.outDur." + std::to_string(animDragEpoch_),
+        "Adjust Exit Animation Duration",
+        [ticks](core::ClipAnimationSettings& a) {
+            a.outAnimation.duration = core::RationalTime{ticks, core::Rational{1000, 1}};
+        });
+}
+
+double InspectorModel::outAnimationIntensity() const {
+    const auto ctx = findSelected();
+    if (ctx.clip != nullptr) {
+        return static_cast<double>(effectiveClipAnimation(*ctx.clip).outAnimation.intensity);
+    }
+    return 1.0;
+}
+
+void InspectorModel::setOutAnimationIntensity(double intensity01) {
+    const float clamped = std::clamp(static_cast<float>(intensity01), 0.0f, 1.0f);
+    (void)commitClipAnimationMutation(
+        "anim.outInt." + std::to_string(animDragEpoch_),
+        "Adjust Exit Animation Intensity",
+        [clamped](core::ClipAnimationSettings& a) { a.outAnimation.intensity = clamped; });
 }
 
 int InspectorModel::loopAnimationType() const {
     const auto ctx = findSelected();
     if (ctx.clip != nullptr) {
-        if (const auto* ts = std::get_if<core::TextClipSource>(&ctx.clip->source)) {
-            return static_cast<int>(ts->loopAnimation.type);
-        }
+        return static_cast<int>(effectiveClipAnimation(*ctx.clip).comboAnimation.type);
     }
     return 0;
 }
 
 void InspectorModel::setLoopAnimationType(int typeCode) {
-    const auto tp = static_cast<core::TextLoopAnimationType>(std::clamp(typeCode, 0, 3));
-    commitClipMutation("", "Set Loop Animation", [tp](core::Clip& c) {
-        if (auto* ts = std::get_if<core::TextClipSource>(&c.source)) {
-            ts->loopAnimation.type = tp;
-        }
-    });
+    const auto tp = static_cast<core::ClipComboAnimationType>(std::clamp(typeCode, 0, 13));
+    (void)commitClipAnimationMutation(
+        {}, "Set Combo / Camera Animation", [tp](core::ClipAnimationSettings& a) {
+            a.comboAnimation.type = tp;
+        });
 }
 
 double InspectorModel::loopAnimationDuration() const {
     const auto ctx = findSelected();
     if (ctx.clip != nullptr) {
-        if (const auto* ts = std::get_if<core::TextClipSource>(&ctx.clip->source)) {
-            return ts->loopAnimation.cycleDuration.toSecondsDouble();
-        }
+        return effectiveClipAnimation(*ctx.clip).comboAnimation.cycleDuration.toSecondsDouble();
     }
     return 1.5;
 }
 
 void InspectorModel::setLoopAnimationDuration(double sec) {
-    const auto ticks = static_cast<std::int64_t>(std::llround(std::clamp(sec, 0.15, 8.0) * 1000.0));
-    commitClipMutation("text.loopDur", "Adjust Loop Cycle Duration", [ticks](core::Clip& c) {
-        if (auto* ts = std::get_if<core::TextClipSource>(&c.source)) {
-            ts->loopAnimation.cycleDuration = core::RationalTime{ticks, core::Rational{1000, 1}};
-        }
+    const auto ticks =
+        static_cast<std::int64_t>(std::llround(std::clamp(sec, 0.15, 8.0) * 1000.0));
+    (void)commitClipAnimationMutation(
+        "anim.loopDur." + std::to_string(animDragEpoch_),
+        "Adjust Combo Cycle Duration",
+        [ticks](core::ClipAnimationSettings& a) {
+            a.comboAnimation.cycleDuration = core::RationalTime{ticks, core::Rational{1000, 1}};
+        });
+}
+
+double InspectorModel::loopAnimationIntensity() const {
+    const auto ctx = findSelected();
+    if (ctx.clip != nullptr) {
+        return static_cast<double>(effectiveClipAnimation(*ctx.clip).comboAnimation.intensity);
+    }
+    return 1.0;
+}
+
+void InspectorModel::setLoopAnimationIntensity(double intensity01) {
+    const float clamped = std::clamp(static_cast<float>(intensity01), 0.0f, 1.0f);
+    (void)commitClipAnimationMutation(
+        "anim.loopInt." + std::to_string(animDragEpoch_),
+        "Adjust Combo Animation Intensity",
+        [clamped](core::ClipAnimationSettings& a) { a.comboAnimation.intensity = clamped; });
+}
+
+void InspectorModel::beginAnimDrag() {
+    ++animDragEpoch_;
+}
+
+void InspectorModel::endAnimDrag() {
+    ++animDragEpoch_;
+}
+
+bool InspectorModel::resetClipAnimations() {
+    return commitClipAnimationMutation({}, "Reset Clip Animations", [](core::ClipAnimationSettings& a) {
+        a = core::ClipAnimationSettings{};
     });
+}
+
+// ---- Custom Curved Spatial Motion Path (`PositionX` + `PositionY`) ----
+
+void InspectorModel::setShowMotionPath(bool show) {
+    if (showMotionPath_ == show) {
+        return;
+    }
+    showMotionPath_ = show;
+    Q_EMIT motionPathChanged();
+}
+
+int InspectorModel::motionPathWaypointCount() const {
+    const auto ctx = findSelected();
+    if (ctx.clip == nullptr || ctx.track == nullptr || ctx.track->type == core::TrackType::Audio) {
+        return 0;
+    }
+    return static_cast<int>(core::collectMotionPathWaypoints(*ctx.clip).size());
+}
+
+bool InspectorModel::hasMotionPath() const {
+    return motionPathWaypointCount() >= 2;
+}
+
+bool InspectorModel::addMotionPathWaypointAtPlayhead() {
+    const auto ctx = findSelected();
+    if (ctx.clip == nullptr || ctx.track == nullptr || ctx.track->locked ||
+        ctx.track->type == core::TrackType::Audio) {
+        return false;
+    }
+    const core::RationalTime local = currentClipLocalTime(*ctx.clip);
+    const core::Vec2 curPos = ctx.clip->transform.evaluatePosition(local);
+
+    core::Clip updated = *ctx.clip;
+    (void)core::upsertChannelKeyframe(
+        updated,
+        core::KeyframeChannelId::PositionX,
+        core::Keyframe<float>{
+            local, curPos.x, core::InterpolationMode::Bezier, core::TangentMode::Smooth});
+    (void)core::upsertChannelKeyframe(
+        updated,
+        core::KeyframeChannelId::PositionY,
+        core::Keyframe<float>{
+            local, curPos.y, core::InterpolationMode::Bezier, core::TangentMode::Smooth});
+
+    if (updated == *ctx.clip) {
+        return false;
+    }
+    if (core::collectMotionPathWaypoints(updated).size() >= 2U) {
+        setShowMotionPath(true);
+    }
+    const core::ClipId targetClipId = updated.id;
+    return projectController_.executeCommand(std::make_unique<core::EditClipKeyframesCommand>(
+        projectController_.activeSequenceId(),
+        targetClipId,
+        std::move(updated),
+        "",
+        "Add Motion Path Point"));
+}
+
+QVariantMap InspectorModel::computeViewportMotionPath(double viewportW,
+                                                      double viewportH,
+                                                      double marginPx) const {
+    QVariantMap out;
+    const auto ctx = findSelected();
+    const core::Sequence* seq = projectController_.activeSequence();
+    if (!showMotionPath_ || ctx.clip == nullptr || ctx.track == nullptr ||
+        ctx.track->type == core::TrackType::Audio || seq == nullptr ||
+        viewportW < 8.0 || viewportH < 8.0) {
+        out.insert(QStringLiteral("visible"), false);
+        return out;
+    }
+
+    const auto waypoints = core::collectMotionPathWaypoints(*ctx.clip);
+    if (waypoints.size() < 2U) {
+        out.insert(QStringLiteral("visible"), false);
+        return out;
+    }
+
+    const float seqAspect =
+        (seq->height > 0) ? (static_cast<float>(seq->width) / static_cast<float>(seq->height))
+                          : (16.0f / 9.0f);
+    const core::RectF canvasRect = core::ViewportGizmoMapper::computeLetterboxedCanvasRect(
+        static_cast<float>(viewportW),
+        static_cast<float>(viewportH),
+        seqAspect,
+        static_cast<float>(marginPx));
+
+    const core::RationalTime localTime = currentClipLocalTime(*ctx.clip);
+    const core::Vec2 anchorNorm = ctx.clip->transform.anchor.evaluate(localTime);
+    const core::Vec2 baseNorm = computeSelectedBaseNormSize(*ctx.clip);
+
+    const auto sampledNorm = core::sampleMotionPathCurve(*ctx.clip, 20U);
+    QVariantList curvePts;
+    curvePts.reserve(static_cast<qsizetype>(sampledNorm.size()));
+    for (const core::Vec2& normPt : sampledNorm) {
+        const core::Vec2 vpx = core::ViewportGizmoMapper::positionOffsetToAnchorViewport(
+            normPt, anchorNorm, baseNorm, canvasRect);
+        QVariantMap pt;
+        pt.insert(QStringLiteral("x"), static_cast<double>(vpx.x));
+        pt.insert(QStringLiteral("y"), static_cast<double>(vpx.y));
+        curvePts.push_back(std::move(pt));
+    }
+
+    const double localSec = localTime.toSecondsDouble();
+    QVariantList wpList;
+    wpList.reserve(static_cast<qsizetype>(waypoints.size()));
+    for (std::size_t i = 0; i < waypoints.size(); ++i) {
+        const core::Vec2 vpx = core::ViewportGizmoMapper::positionOffsetToAnchorViewport(
+            waypoints[i].position, anchorNorm, baseNorm, canvasRect);
+        QVariantMap wp;
+        wp.insert(QStringLiteral("index"), static_cast<int>(i));
+        wp.insert(QStringLiteral("x"), static_cast<double>(vpx.x));
+        wp.insert(QStringLiteral("y"), static_cast<double>(vpx.y));
+        wp.insert(QStringLiteral("timeSec"), waypoints[i].localTime.toSecondsDouble());
+        wp.insert(QStringLiteral("atPlayhead"),
+                  std::abs(waypoints[i].localTime.toSecondsDouble() - localSec) <= 0.025);
+        wpList.push_back(std::move(wp));
+    }
+
+    const core::Vec2 curPos = ctx.clip->transform.evaluatePosition(localTime);
+    const core::Vec2 curVpx = core::ViewportGizmoMapper::positionOffsetToAnchorViewport(
+        curPos, anchorNorm, baseNorm, canvasRect);
+
+    out.insert(QStringLiteral("visible"), true);
+    out.insert(QStringLiteral("locked"), ctx.track->locked);
+    out.insert(QStringLiteral("curvePoints"), std::move(curvePts));
+    out.insert(QStringLiteral("waypoints"), std::move(wpList));
+    out.insert(QStringLiteral("playheadX"), static_cast<double>(curVpx.x));
+    out.insert(QStringLiteral("playheadY"), static_cast<double>(curVpx.y));
+    return out;
+}
+
+int InspectorModel::hitTestMotionPathWaypoint(double vx,
+                                              double vy,
+                                              double viewportW,
+                                              double viewportH,
+                                              double marginPx) const {
+    const auto ctx = findSelected();
+    const core::Sequence* seq = projectController_.activeSequence();
+    if (!showMotionPath_ || ctx.clip == nullptr || ctx.track == nullptr || ctx.track->locked ||
+        ctx.track->type == core::TrackType::Audio || seq == nullptr ||
+        viewportW < 8.0 || viewportH < 8.0) {
+        return -1;
+    }
+
+    const auto waypoints = core::collectMotionPathWaypoints(*ctx.clip);
+    if (waypoints.size() < 2U) {
+        return -1;
+    }
+
+    const float seqAspect =
+        (seq->height > 0) ? (static_cast<float>(seq->width) / static_cast<float>(seq->height))
+                          : (16.0f / 9.0f);
+    const core::RectF canvasRect = core::ViewportGizmoMapper::computeLetterboxedCanvasRect(
+        static_cast<float>(viewportW),
+        static_cast<float>(viewportH),
+        seqAspect,
+        static_cast<float>(marginPx));
+
+    const core::RationalTime localTime = currentClipLocalTime(*ctx.clip);
+    const core::Vec2 anchorNorm = ctx.clip->transform.anchor.evaluate(localTime);
+    const core::Vec2 baseNorm = computeSelectedBaseNormSize(*ctx.clip);
+
+    constexpr float kHitRadiusSq = 10.0f * 10.0f;
+    int bestIndex = -1;
+    float bestDistSq = kHitRadiusSq;
+    for (std::size_t i = 0; i < waypoints.size(); ++i) {
+        const core::Vec2 vpx = core::ViewportGizmoMapper::positionOffsetToAnchorViewport(
+            waypoints[i].position, anchorNorm, baseNorm, canvasRect);
+        const float dx = static_cast<float>(vx) - vpx.x;
+        const float dy = static_cast<float>(vy) - vpx.y;
+        const float d2 = dx * dx + dy * dy;
+        if (d2 <= bestDistSq) {
+            bestDistSq = d2;
+            bestIndex = static_cast<int>(i);
+        }
+    }
+    return bestIndex;
+}
+
+bool InspectorModel::dragMotionPathWaypoint(int waypointIndex,
+                                            double vx,
+                                            double vy,
+                                            double viewportW,
+                                            double viewportH,
+                                            double marginPx) {
+    const auto ctx = findSelected();
+    const core::Sequence* seq = projectController_.activeSequence();
+    if (ctx.clip == nullptr || ctx.track == nullptr || ctx.track->locked ||
+        ctx.track->type == core::TrackType::Audio || seq == nullptr ||
+        waypointIndex < 0 || viewportW < 8.0 || viewportH < 8.0) {
+        return false;
+    }
+
+    const float seqAspect =
+        (seq->height > 0) ? (static_cast<float>(seq->width) / static_cast<float>(seq->height))
+                          : (16.0f / 9.0f);
+    const core::RectF canvasRect = core::ViewportGizmoMapper::computeLetterboxedCanvasRect(
+        static_cast<float>(viewportW),
+        static_cast<float>(viewportH),
+        seqAspect,
+        static_cast<float>(marginPx));
+
+    const core::RationalTime localTime = currentClipLocalTime(*ctx.clip);
+    const core::Vec2 anchorNorm = ctx.clip->transform.anchor.evaluate(localTime);
+    const core::Vec2 baseNorm = computeSelectedBaseNormSize(*ctx.clip);
+    core::Vec2 solvedPos = core::ViewportGizmoMapper::anchorViewportToPositionOffset(
+        core::Vec2{static_cast<float>(vx), static_cast<float>(vy)},
+        anchorNorm,
+        baseNorm,
+        canvasRect);
+    solvedPos.x = std::clamp(solvedPos.x, -2.5f, 2.5f);
+    solvedPos.y = std::clamp(solvedPos.y, -2.5f, 2.5f);
+
+    return projectController_.executeCommand(std::make_unique<core::MoveMotionPathWaypointCommand>(
+        projectController_.activeSequenceId(),
+        ctx.clip->id,
+        static_cast<std::size_t>(waypointIndex),
+        solvedPos,
+        "gizmo.mpath." + std::to_string(gizmoInteractionEpoch_)));
 }
 
 // ---- Sticker (`StickerClipSource`) ----
@@ -1343,6 +2207,21 @@ void InspectorModel::setClipReversed(bool reversed) {
         QString::fromStdString(ctx.clip->id.value()), reversed);
 }
 
+int InspectorModel::frameBlendMode() const {
+    const auto ctx = findSelected();
+    if (ctx.clip == nullptr) {
+        return 0;
+    }
+    return static_cast<int>(ctx.clip->timeRemap.frameBlend);
+}
+
+void InspectorModel::setFrameBlendMode(int modeCode) {
+    const auto mode = static_cast<core::FrameBlendMode>(std::clamp(modeCode, 0, 2));
+    commitClipMutation("", "Set Slow-Motion Frame Sampling", [mode](core::Clip& c) {
+        c.timeRemap.frameBlend = mode;
+    });
+}
+
 double InspectorModel::sourceSpanSeconds() const {
     const auto ctx = findSelected();
     if (ctx.clip == nullptr || ctx.clip->timeRemap.isFreezeFrame()) {
@@ -1543,6 +2422,208 @@ bool InspectorModel::clearFilter() {
     });
 }
 
+// ---- Pro VFX: Chroma Key (`cutpro.chroma_key`) & Motion Blur (`cutpro.motion_blur`) ----
+
+bool InspectorModel::canApplyChromaKey() const {
+    const auto ctx = findSelected();
+    return ctx.clip != nullptr && ctx.track != nullptr &&
+           ctx.track->type != core::TrackType::Audio &&
+           !std::holds_alternative<core::AdjustmentLayerSource>(ctx.clip->source);
+}
+
+bool InspectorModel::chromaKeyEnabled() const {
+    const auto ctx = findSelected();
+    if (ctx.clip == nullptr) return false;
+    const auto opt =
+        core::VfxEffectCatalog::evaluateChromaKey(*ctx.clip, currentClipLocalTime(*ctx.clip));
+    return opt.has_value() && opt->enabled;
+}
+
+void InspectorModel::setChromaKeyEnabled(bool enabled) {
+    commitClipMutation("", "Toggle Chroma Key", [enabled](core::Clip& c) {
+        auto ck = core::VfxEffectCatalog::evaluateChromaKey(
+                      c, core::RationalTime{0, core::kRate30})
+                      .value_or(core::ChromaKeySettings{});
+        ck.enabled = enabled;
+        core::VfxEffectCatalog::setOrUpdateChromaKey(c, ck);
+    });
+}
+
+QString InspectorModel::chromaKeyColor() const {
+    const auto ctx = findSelected();
+    if (ctx.clip == nullptr) return QStringLiteral("#00D91A");
+    const auto ck =
+        core::VfxEffectCatalog::evaluateChromaKey(*ctx.clip, currentClipLocalTime(*ctx.clip))
+            .value_or(core::ChromaKeySettings{});
+    return colorToHexRgb(ck.keyColor);
+}
+
+void InspectorModel::setChromaKeyColor(const QString& hexColor) {
+    const core::ColorRGBA parsed = parseHexColorKeepAlpha(hexColor, 1.0f);
+    commitClipMutation("vfx.ck.color", "Set Chroma Key Color", [parsed](core::Clip& c) {
+        auto ck = core::VfxEffectCatalog::evaluateChromaKey(
+                      c, core::RationalTime{0, core::kRate30})
+                      .value_or(core::ChromaKeySettings{});
+        ck.keyColor = parsed;
+        core::VfxEffectCatalog::setOrUpdateChromaKey(c, ck);
+    });
+}
+
+double InspectorModel::chromaKeySimilarity() const {
+    const auto ctx = findSelected();
+    if (ctx.clip == nullptr) return 0.28;
+    return static_cast<double>(
+        core::VfxEffectCatalog::evaluateChromaKey(*ctx.clip, currentClipLocalTime(*ctx.clip))
+            .value_or(core::ChromaKeySettings{})
+            .similarity);
+}
+
+void InspectorModel::setChromaKeySimilarity(double v) {
+    const float clamped = static_cast<float>(std::clamp(v, 0.0, 1.0));
+    commitClipMutation("vfx.ck.similarity",
+                       "Adjust Chroma Key Similarity",
+                       [clamped](core::Clip& c) {
+                           auto ck = core::VfxEffectCatalog::evaluateChromaKey(
+                                         c, core::RationalTime{0, core::kRate30})
+                                         .value_or(core::ChromaKeySettings{});
+                           ck.similarity = clamped;
+                           core::VfxEffectCatalog::setOrUpdateChromaKey(c, ck);
+                       });
+}
+
+double InspectorModel::chromaKeySmoothness() const {
+    const auto ctx = findSelected();
+    if (ctx.clip == nullptr) return 0.10;
+    return static_cast<double>(
+        core::VfxEffectCatalog::evaluateChromaKey(*ctx.clip, currentClipLocalTime(*ctx.clip))
+            .value_or(core::ChromaKeySettings{})
+            .smoothness);
+}
+
+void InspectorModel::setChromaKeySmoothness(double v) {
+    const float clamped = static_cast<float>(std::clamp(v, 0.0, 1.0));
+    commitClipMutation("vfx.ck.smoothness",
+                       "Adjust Chroma Key Smoothness",
+                       [clamped](core::Clip& c) {
+                           auto ck = core::VfxEffectCatalog::evaluateChromaKey(
+                                         c, core::RationalTime{0, core::kRate30})
+                                         .value_or(core::ChromaKeySettings{});
+                           ck.smoothness = clamped;
+                           core::VfxEffectCatalog::setOrUpdateChromaKey(c, ck);
+                       });
+}
+
+double InspectorModel::chromaKeySpill() const {
+    const auto ctx = findSelected();
+    if (ctx.clip == nullptr) return 0.65;
+    return static_cast<double>(
+        core::VfxEffectCatalog::evaluateChromaKey(*ctx.clip, currentClipLocalTime(*ctx.clip))
+            .value_or(core::ChromaKeySettings{})
+            .spillSuppression);
+}
+
+void InspectorModel::setChromaKeySpill(double v) {
+    const float clamped = static_cast<float>(std::clamp(v, 0.0, 1.0));
+    commitClipMutation("vfx.ck.spill",
+                       "Adjust Chroma Key Spill Suppression",
+                       [clamped](core::Clip& c) {
+                           auto ck = core::VfxEffectCatalog::evaluateChromaKey(
+                                         c, core::RationalTime{0, core::kRate30})
+                                         .value_or(core::ChromaKeySettings{});
+                           ck.spillSuppression = clamped;
+                           core::VfxEffectCatalog::setOrUpdateChromaKey(c, ck);
+                       });
+}
+
+double InspectorModel::chromaKeyFeather() const {
+    const auto ctx = findSelected();
+    if (ctx.clip == nullptr) return 0.08;
+    return static_cast<double>(
+        core::VfxEffectCatalog::evaluateChromaKey(*ctx.clip, currentClipLocalTime(*ctx.clip))
+            .value_or(core::ChromaKeySettings{})
+            .feather);
+}
+
+void InspectorModel::setChromaKeyFeather(double v) {
+    const float clamped = static_cast<float>(std::clamp(v, 0.0, 1.0));
+    commitClipMutation("vfx.ck.feather",
+                       "Adjust Chroma Key Edge Feather",
+                       [clamped](core::Clip& c) {
+                           auto ck = core::VfxEffectCatalog::evaluateChromaKey(
+                                         c, core::RationalTime{0, core::kRate30})
+                                         .value_or(core::ChromaKeySettings{});
+                           ck.feather = clamped;
+                           core::VfxEffectCatalog::setOrUpdateChromaKey(c, ck);
+                       });
+}
+
+bool InspectorModel::resetChromaKey() {
+    return commitClipMutation("", "Reset Chroma Key", [](core::Clip& c) {
+        core::VfxEffectCatalog::removeChromaKey(c);
+    });
+}
+
+bool InspectorModel::motionBlurEnabled() const {
+    const auto ctx = findSelected();
+    if (ctx.clip == nullptr) return false;
+    const auto opt =
+        core::VfxEffectCatalog::evaluateMotionBlur(*ctx.clip, currentClipLocalTime(*ctx.clip));
+    return opt.has_value() && opt->enabled;
+}
+
+void InspectorModel::setMotionBlurEnabled(bool enabled) {
+    commitClipMutation("", "Toggle Motion Blur", [enabled](core::Clip& c) {
+        auto mb = core::VfxEffectCatalog::evaluateMotionBlur(
+                      c, core::RationalTime{0, core::kRate30})
+                      .value_or(core::MotionBlurSettings{});
+        mb.enabled = enabled;
+        core::VfxEffectCatalog::setOrUpdateMotionBlur(c, mb);
+    });
+}
+
+double InspectorModel::motionBlurShutterAngle() const {
+    const auto ctx = findSelected();
+    if (ctx.clip == nullptr) return 180.0;
+    return static_cast<double>(
+        core::VfxEffectCatalog::evaluateMotionBlur(*ctx.clip, currentClipLocalTime(*ctx.clip))
+            .value_or(core::MotionBlurSettings{})
+            .shutterAngleDegrees);
+}
+
+void InspectorModel::setMotionBlurShutterAngle(double degrees) {
+    const float clamped = static_cast<float>(std::clamp(degrees, 0.0, 360.0));
+    commitClipMutation("vfx.mb.shutter",
+                       "Adjust Motion Blur Shutter Angle",
+                       [clamped](core::Clip& c) {
+                           auto mb = core::VfxEffectCatalog::evaluateMotionBlur(
+                                         c, core::RationalTime{0, core::kRate30})
+                                         .value_or(core::MotionBlurSettings{});
+                           mb.shutterAngleDegrees = clamped;
+                           core::VfxEffectCatalog::setOrUpdateMotionBlur(c, mb);
+                       });
+}
+
+int InspectorModel::motionBlurSamples() const {
+    const auto ctx = findSelected();
+    if (ctx.clip == nullptr) return 8;
+    return core::VfxEffectCatalog::evaluateMotionBlur(*ctx.clip, currentClipLocalTime(*ctx.clip))
+        .value_or(core::MotionBlurSettings{})
+        .samples;
+}
+
+void InspectorModel::setMotionBlurSamples(int samples) {
+    const int clamped = std::clamp(samples, 2, 16);
+    commitClipMutation("vfx.mb.samples",
+                       "Set Motion Blur Sample Count",
+                       [clamped](core::Clip& c) {
+                           auto mb = core::VfxEffectCatalog::evaluateMotionBlur(
+                                         c, core::RationalTime{0, core::kRate30})
+                                         .value_or(core::MotionBlurSettings{});
+                           mb.samples = clamped;
+                           core::VfxEffectCatalog::setOrUpdateMotionBlur(c, mb);
+                       });
+}
+
 // ---- Selected Transition Inspector ----
 
 bool InspectorModel::hasTransitionSelection() const {
@@ -1552,10 +2633,7 @@ bool InspectorModel::hasTransitionSelection() const {
 QString InspectorModel::transitionName() const {
     const auto ctx = findSelectedTransition();
     if (ctx.transition == nullptr) return {};
-    if (const auto* spec = core::TransitionCatalog::findTransition(ctx.transition->shaderId)) {
-        return QString::fromStdString(spec->displayName);
-    }
-    return QString::fromStdString(ctx.transition->shaderId);
+    return QString::fromStdString(core::TransitionCatalog::displayNameFor(*ctx.transition));
 }
 
 QString InspectorModel::transitionTypeId() const {
@@ -1669,6 +2747,196 @@ QString InspectorModel::transitionHandleStatusText() const {
     }
     return QStringLiteral("Full media handles available (up to %1s)")
         .arg(val.maxHandleSafeDuration.toSecondsDouble(), 0, 'f', 2);
+}
+
+QVariantMap InspectorModel::transitionControls() const {
+    const auto ctx = findSelectedTransition();
+    const auto* spec = (ctx.transition != nullptr)
+                           ? core::TransitionCatalog::findTransition(ctx.transition->shaderId)
+                           : nullptr;
+    if (spec == nullptr) return {};
+    return QVariantMap{
+        {QStringLiteral("softness"), spec->usesSoftness},
+        {QStringLiteral("direction"), spec->usesDirection},
+        {QStringLiteral("blurLabel"), QString::fromStdString(spec->blurLabel)},
+        {QStringLiteral("zoomLabel"), QString::fromStdString(spec->zoomLabel)},
+        {QStringLiteral("invertLabel"), QString::fromStdString(spec->invertLabel)},
+        {QStringLiteral("lumaMatte"), spec->usesLumaMatte},
+        {QStringLiteral("defaultSoftness"), static_cast<double>(spec->defaultSoftness)},
+        {QStringLiteral("defaultBlurRadius"), static_cast<double>(spec->defaultBlurRadius)},
+        {QStringLiteral("defaultZoomFactor"), static_cast<double>(spec->defaultZoomFactor)},
+        {QStringLiteral("defaultDirectionAngle"), static_cast<double>(spec->defaultDirectionAngle)},
+    };
+}
+
+QStringList InspectorModel::transitionEasingNames() const {
+    QStringList names;
+    for (const auto e : {core::TransitionEasing::Linear,
+                         core::TransitionEasing::EaseIn,
+                         core::TransitionEasing::EaseOut,
+                         core::TransitionEasing::EaseInOut,
+                         core::TransitionEasing::Bounce}) {
+        names.push_back(QString::fromUtf8(core::TransitionCatalog::easingName(e)));
+    }
+    return names;
+}
+
+QString InspectorModel::transitionEasing() const {
+    const auto ctx = findSelectedTransition();
+    const auto e = (ctx.transition != nullptr)
+                       ? core::TransitionCatalog::readEasing(*ctx.transition)
+                       : core::TransitionEasing::Linear;
+    return QString::fromUtf8(core::TransitionCatalog::easingName(e));
+}
+
+void InspectorModel::setTransitionEasing(const QString& easingName) {
+    const auto e = core::TransitionCatalog::parseEasing(easingName.toStdString());
+    if (!e.has_value()) return;
+    commitTransitionMutation("", [e](core::Transition& tr) {
+        core::TransitionCatalog::writeEasing(tr, *e);
+    });
+}
+
+double InspectorModel::transitionBlurRadius() const {
+    const auto ctx = findSelectedTransition();
+    return (ctx.transition != nullptr)
+               ? static_cast<double>(core::TransitionCatalog::readBlurRadius(*ctx.transition))
+               : 0.0;
+}
+
+void InspectorModel::setTransitionBlurRadius(double radius) {
+    commitTransitionMutation("transition.blur", [radius](core::Transition& tr) {
+        core::TransitionCatalog::writeBlurRadius(tr, static_cast<float>(radius));
+    });
+}
+
+double InspectorModel::transitionZoomFactor() const {
+    const auto ctx = findSelectedTransition();
+    return (ctx.transition != nullptr)
+               ? static_cast<double>(core::TransitionCatalog::readZoomFactor(*ctx.transition))
+               : 1.0;
+}
+
+void InspectorModel::setTransitionZoomFactor(double zoom) {
+    commitTransitionMutation("transition.zoom", [zoom](core::Transition& tr) {
+        core::TransitionCatalog::writeZoomFactor(tr, static_cast<float>(zoom));
+    });
+}
+
+double InspectorModel::transitionDirectionAngle() const {
+    const auto ctx = findSelectedTransition();
+    return (ctx.transition != nullptr)
+               ? static_cast<double>(core::TransitionCatalog::readDirectionAngle(*ctx.transition))
+               : 0.0;
+}
+
+void InspectorModel::setTransitionDirectionAngle(double degrees) {
+    commitTransitionMutation("transition.direction", [degrees](core::Transition& tr) {
+        core::TransitionCatalog::writeDirectionAngle(tr, static_cast<float>(degrees));
+    });
+}
+
+bool InspectorModel::transitionInvert() const {
+    const auto ctx = findSelectedTransition();
+    return ctx.transition != nullptr && core::TransitionCatalog::readInvert(*ctx.transition);
+}
+
+void InspectorModel::setTransitionInvert(bool invert) {
+    commitTransitionMutation("", [invert](core::Transition& tr) {
+        core::TransitionCatalog::writeInvert(tr, invert);
+    });
+}
+
+QString InspectorModel::transitionTintColor() const {
+    const auto ctx = findSelectedTransition();
+    return (ctx.transition != nullptr)
+               ? colorToHexRgb(core::TransitionCatalog::readColorTint(*ctx.transition))
+               : QStringLiteral("#FFFFFF");
+}
+
+void InspectorModel::setTransitionTintColor(const QString& hexColor) {
+    commitTransitionMutation("transition.tintColor", [&hexColor](core::Transition& tr) {
+        const float strength = core::TransitionCatalog::readColorTint(tr).a;
+        core::TransitionCatalog::writeColorTint(tr, parseHexColorKeepAlpha(hexColor, strength));
+    });
+}
+
+double InspectorModel::transitionTintStrength() const {
+    const auto ctx = findSelectedTransition();
+    return (ctx.transition != nullptr)
+               ? static_cast<double>(core::TransitionCatalog::readColorTint(*ctx.transition).a)
+               : 0.0;
+}
+
+void InspectorModel::setTransitionTintStrength(double strength) {
+    commitTransitionMutation("transition.tintStrength", [strength](core::Transition& tr) {
+        core::ColorRGBA tint = core::TransitionCatalog::readColorTint(tr);
+        tint.a = static_cast<float>(std::clamp(strength, 0.0, 1.0));
+        core::TransitionCatalog::writeColorTint(tr, tint);
+    });
+}
+
+QUrl InspectorModel::transitionMatteUrl() const {
+    const auto ctx = findSelectedTransition();
+    const std::string path = (ctx.transition != nullptr)
+                                 ? core::TransitionCatalog::readLumaMattePath(*ctx.transition)
+                                 : std::string();
+    return path.empty() ? QUrl() : QUrl::fromLocalFile(QString::fromStdString(path));
+}
+
+QString InspectorModel::transitionMatteName() const {
+    return transitionMatteUrl().fileName();
+}
+
+bool InspectorModel::loadTransitionMatteUrl(const QUrl& fileUrl) {
+    const auto ctx = findSelectedTransition();
+    const QString localPath = fileUrl.toLocalFile();
+    if (ctx.transition == nullptr || (ctx.track != nullptr && ctx.track->locked) ||
+        localPath.isEmpty()) {
+        return false;
+    }
+    QPointer<InspectorModel> self(this);
+    QThreadPool::globalInstance()->start(
+        [self, localPath, targetId = ctx.transition->id] {
+            const auto matte =
+                render::sharedLumaMatteCache().getOrLoad(
+                    std::filesystem::path(localPath.toStdU16String()));
+            const QString error =
+                matte ? QString() : QString::fromStdString(matte.error().message);
+            QMetaObject::invokeMethod(
+                QCoreApplication::instance(),
+                [self, localPath, targetId, error] {
+                    if (self.isNull()) return;
+                    const auto now = self->findSelectedTransition();
+                    if (now.transition == nullptr || now.transition->id != targetId) return;
+                    self->transitionMatteError_ = error;
+                    if (error.isEmpty()) {
+                        self->commitTransitionMutation("", [&localPath](core::Transition& tr) {
+                            core::TransitionCatalog::writeLumaMattePath(tr,
+                                                                        localPath.toStdString());
+                        });
+                    }
+                    ++self->stateRevision_;
+                    Q_EMIT self->clipChanged();
+                },
+                Qt::QueuedConnection);
+        });
+    return true;
+}
+
+bool InspectorModel::clearTransitionMatte() {
+    transitionMatteError_.clear();
+    return commitTransitionMutation("", [](core::Transition& tr) {
+        core::TransitionCatalog::writeLumaMattePath(tr, {});
+    });
+}
+
+void InspectorModel::beginTransitionDrag() {
+    ++transitionDragEpoch_;
+}
+
+void InspectorModel::endTransitionDrag() {
+    ++transitionDragEpoch_;
 }
 
 bool InspectorModel::removeTransition() {
@@ -1919,6 +3187,9 @@ core::Vec2 InspectorModel::computeSelectedBaseNormSize(const core::Clip& clip) c
         }
         return render::sharedStickerCache().measureNormalizedSize(*ss, assetPath, seqW, seqH);
     }
+    const bool useFill =
+        (seq != nullptr && seq->defaultScalingMode == core::CanvasFitMode::Fill);
+
     if (const auto* ms = std::get_if<core::MediaClipSource>(&clip.source)) {
         const auto it = projectController_.project().assets.find(ms->assetId);
         if (it != projectController_.project().assets.end() && it->second.video.has_value()) {
@@ -1929,9 +3200,23 @@ core::Vec2 InspectorModel::computeSelectedBaseNormSize(const core::Clip& clip) c
             if (srcW > 0.0f && srcH > 0.0f) {
                 const float tw = static_cast<float>(seqW);
                 const float th = static_cast<float>(seqH);
-                const float fit = std::min(tw / srcW, th / srcH);
-                return core::Vec2{(srcW * fit) / tw, (srcH * fit) / th};
+                const float factor = useFill ? std::max(tw / srcW, th / srcH)
+                                             : std::min(tw / srcW, th / srcH);
+                return core::Vec2{(srcW * factor) / tw, (srcH * factor) / th};
             }
+        }
+    }
+    if (const auto* ns = std::get_if<core::SequenceClipSource>(&clip.source)) {
+        const auto sIt = projectController_.project().sequences.find(ns->sequenceId);
+        if (sIt != projectController_.project().sequences.end() &&
+            sIt->second.width > 0 && sIt->second.height > 0) {
+            const float srcW = static_cast<float>(sIt->second.width);
+            const float srcH = static_cast<float>(sIt->second.height);
+            const float tw = static_cast<float>(seqW);
+            const float th = static_cast<float>(seqH);
+            const float factor = useFill ? std::max(tw / srcW, th / srcH)
+                                         : std::min(tw / srcW, th / srcH);
+            return core::Vec2{(srcW * factor) / tw, (srcH * factor) / th};
         }
     }
     return core::Vec2{1.0f, 1.0f};
@@ -2131,6 +3416,757 @@ void InspectorModel::applyGizmoDragRotate(double initialRotDeg,
                                currentClipLocalTime(c),
                                solved);
                        });
+}
+
+// ---- Step 4.4: Color Grading Suite (Basic, Wheels, Curves, `.cube` 3D LUT) ----
+
+namespace {
+
+[[nodiscard]] const core::CurveSpline& selectCurveConst(const core::ColorCurves& curves,
+                                                        int idx) noexcept {
+    switch (idx) {
+        case 1: return curves.red;
+        case 2: return curves.green;
+        case 3: return curves.blue;
+        case 4: return curves.hueVsSat;
+        case 5: return curves.hueVsLuma;
+        case 6: return curves.hueVsHue;
+        case 7: return curves.lumaVsSat;
+        case 0:
+        default: return curves.masterRgb;
+    }
+}
+
+[[nodiscard]] core::CurveSpline& selectCurveMut(core::ColorCurves& curves, int idx) noexcept {
+    switch (idx) {
+        case 1: return curves.red;
+        case 2: return curves.green;
+        case 3: return curves.blue;
+        case 4: return curves.hueVsSat;
+        case 5: return curves.hueVsLuma;
+        case 6: return curves.hueVsHue;
+        case 7: return curves.lumaVsSat;
+        case 0:
+        default: return curves.masterRgb;
+    }
+}
+
+[[nodiscard]] core::Vec4 selectWheelConst(const core::ColorWheels& w, int idx) noexcept {
+    switch (idx) {
+        case 0: return w.lift;
+        case 1: return w.gamma;
+        case 2: return w.gain;
+        case 3:
+        default: return w.offset;
+    }
+}
+
+[[nodiscard]] core::Vec4& selectWheelMut(core::ColorWheels& w, int idx) noexcept {
+    switch (idx) {
+        case 0: return w.lift;
+        case 1: return w.gamma;
+        case 2: return w.gain;
+        case 3:
+        default: return w.offset;
+    }
+}
+
+[[nodiscard]] std::filesystem::path qStringToFsPath(const QString& qs) {
+    const QByteArray u8 = qs.trimmed().toUtf8();
+    const std::u8string s(reinterpret_cast<const char8_t*>(u8.constData()),
+                           static_cast<std::size_t>(u8.size()));
+    return std::filesystem::path(s);
+}
+
+[[nodiscard]] QString fsPathToQString(const std::filesystem::path& p) {
+    const std::u8string u8 = p.u8string();
+    return QString::fromUtf8(reinterpret_cast<const char*>(u8.data()),
+                             static_cast<qsizetype>(u8.size()));
+}
+
+} // namespace
+
+bool InspectorModel::commitColorGradeMutation(
+    const std::string& mergeKey,
+    const std::string& desc,
+    const std::function<void(core::ColorGrade&)>& mutator) {
+    const auto ctx = findSelected();
+    if (ctx.clip == nullptr || (ctx.track != nullptr && ctx.track->locked)) {
+        return false;
+    }
+
+    core::ColorGrade updated = ctx.clip->colorGrade;
+    mutator(updated);
+    if (updated == ctx.clip->colorGrade) {
+        return false;
+    }
+
+    const core::ClipId targetClipId = ctx.clip->id;
+    return projectController_.executeCommand(std::make_unique<core::SetColorGradeCommand>(
+        projectController_.activeSequenceId(),
+        targetClipId,
+        std::move(updated),
+        mergeKey,
+        desc));
+}
+
+bool InspectorModel::hasColorGradeControls() const {
+    return isVisualClip();
+}
+
+bool InspectorModel::colorGradeEnabled() const {
+    const auto ctx = findSelected();
+    return (ctx.clip != nullptr) ? ctx.clip->colorGrade.enabled : true;
+}
+
+void InspectorModel::setColorGradeEnabled(bool enabled) {
+    (void)commitColorGradeMutation(
+        {},
+        enabled ? "Enable Color Grade" : "Bypass Color Grade",
+        [enabled](core::ColorGrade& g) { g.enabled = enabled; });
+}
+
+bool InspectorModel::hasActiveColorGrade() const {
+    const auto ctx = findSelected();
+    return ctx.clip != nullptr && core::hasStoredColorGradeAdjustments(ctx.clip->colorGrade);
+}
+
+double InspectorModel::cgExposure() const {
+    const auto ctx = findSelected();
+    return (ctx.clip != nullptr) ? ctx.clip->colorGrade.basic.exposure : 0.0;
+}
+
+void InspectorModel::setCgExposure(double v) {
+    const float clamped = std::clamp(static_cast<float>(v), -4.0f, 4.0f);
+    (void)commitColorGradeMutation(
+        "cg.exposure." + std::to_string(colorGradeDragEpoch_),
+        "Adjust Exposure",
+        [clamped](core::ColorGrade& g) { g.basic.exposure = clamped; });
+}
+
+double InspectorModel::cgContrast() const {
+    const auto ctx = findSelected();
+    return (ctx.clip != nullptr) ? ctx.clip->colorGrade.basic.contrast : 1.0;
+}
+
+void InspectorModel::setCgContrast(double v) {
+    const float clamped = std::clamp(static_cast<float>(v), 0.0f, 2.5f);
+    (void)commitColorGradeMutation(
+        "cg.contrast." + std::to_string(colorGradeDragEpoch_),
+        "Adjust Contrast",
+        [clamped](core::ColorGrade& g) { g.basic.contrast = clamped; });
+}
+
+double InspectorModel::cgHighlights() const {
+    const auto ctx = findSelected();
+    return (ctx.clip != nullptr) ? ctx.clip->colorGrade.basic.highlights : 0.0;
+}
+
+void InspectorModel::setCgHighlights(double v) {
+    const float clamped = std::clamp(static_cast<float>(v), -1.0f, 1.0f);
+    (void)commitColorGradeMutation(
+        "cg.highlights." + std::to_string(colorGradeDragEpoch_),
+        "Adjust Highlights",
+        [clamped](core::ColorGrade& g) { g.basic.highlights = clamped; });
+}
+
+double InspectorModel::cgShadows() const {
+    const auto ctx = findSelected();
+    return (ctx.clip != nullptr) ? ctx.clip->colorGrade.basic.shadows : 0.0;
+}
+
+void InspectorModel::setCgShadows(double v) {
+    const float clamped = std::clamp(static_cast<float>(v), -1.0f, 1.0f);
+    (void)commitColorGradeMutation(
+        "cg.shadows." + std::to_string(colorGradeDragEpoch_),
+        "Adjust Shadows",
+        [clamped](core::ColorGrade& g) { g.basic.shadows = clamped; });
+}
+
+double InspectorModel::cgWhites() const {
+    const auto ctx = findSelected();
+    return (ctx.clip != nullptr) ? ctx.clip->colorGrade.basic.whites : 0.0;
+}
+
+void InspectorModel::setCgWhites(double v) {
+    const float clamped = std::clamp(static_cast<float>(v), -1.0f, 1.0f);
+    (void)commitColorGradeMutation(
+        "cg.whites." + std::to_string(colorGradeDragEpoch_),
+        "Adjust Whites",
+        [clamped](core::ColorGrade& g) { g.basic.whites = clamped; });
+}
+
+double InspectorModel::cgBlacks() const {
+    const auto ctx = findSelected();
+    return (ctx.clip != nullptr) ? ctx.clip->colorGrade.basic.blacks : 0.0;
+}
+
+void InspectorModel::setCgBlacks(double v) {
+    const float clamped = std::clamp(static_cast<float>(v), -1.0f, 1.0f);
+    (void)commitColorGradeMutation(
+        "cg.blacks." + std::to_string(colorGradeDragEpoch_),
+        "Adjust Blacks",
+        [clamped](core::ColorGrade& g) { g.basic.blacks = clamped; });
+}
+
+double InspectorModel::cgTemperature() const {
+    const auto ctx = findSelected();
+    return (ctx.clip != nullptr) ? ctx.clip->colorGrade.basic.temperature : 0.0;
+}
+
+void InspectorModel::setCgTemperature(double v) {
+    const float clamped = std::clamp(static_cast<float>(v), -1.0f, 1.0f);
+    (void)commitColorGradeMutation(
+        "cg.temp." + std::to_string(colorGradeDragEpoch_),
+        "Adjust Temperature",
+        [clamped](core::ColorGrade& g) { g.basic.temperature = clamped; });
+}
+
+double InspectorModel::cgTint() const {
+    const auto ctx = findSelected();
+    return (ctx.clip != nullptr) ? ctx.clip->colorGrade.basic.tint : 0.0;
+}
+
+void InspectorModel::setCgTint(double v) {
+    const float clamped = std::clamp(static_cast<float>(v), -1.0f, 1.0f);
+    (void)commitColorGradeMutation(
+        "cg.tint." + std::to_string(colorGradeDragEpoch_),
+        "Adjust Tint",
+        [clamped](core::ColorGrade& g) { g.basic.tint = clamped; });
+}
+
+double InspectorModel::cgSaturation() const {
+    const auto ctx = findSelected();
+    return (ctx.clip != nullptr) ? ctx.clip->colorGrade.basic.saturation : 1.0;
+}
+
+void InspectorModel::setCgSaturation(double v) {
+    const float clamped = std::clamp(static_cast<float>(v), 0.0f, 2.5f);
+    (void)commitColorGradeMutation(
+        "cg.saturation." + std::to_string(colorGradeDragEpoch_),
+        "Adjust Saturation",
+        [clamped](core::ColorGrade& g) { g.basic.saturation = clamped; });
+}
+
+double InspectorModel::cgVibrance() const {
+    const auto ctx = findSelected();
+    return (ctx.clip != nullptr) ? ctx.clip->colorGrade.basic.vibrance : 0.0;
+}
+
+void InspectorModel::setCgVibrance(double v) {
+    const float clamped = std::clamp(static_cast<float>(v), -1.0f, 1.0f);
+    (void)commitColorGradeMutation(
+        "cg.vibrance." + std::to_string(colorGradeDragEpoch_),
+        "Adjust Vibrance",
+        [clamped](core::ColorGrade& g) { g.basic.vibrance = clamped; });
+}
+
+double InspectorModel::cgSharpen() const {
+    const auto ctx = findSelected();
+    return (ctx.clip != nullptr) ? ctx.clip->colorGrade.sharpen : 0.0;
+}
+
+void InspectorModel::setCgSharpen(double amount01) {
+    if (!std::isfinite(amount01)) {
+        return;
+    }
+    const float clamped = std::clamp(static_cast<float>(amount01), 0.0f, 1.0f);
+    (void)commitColorGradeMutation(
+        "cg.sharpen." + std::to_string(colorGradeDragEpoch_),
+        "Adjust Sharpen",
+        [clamped](core::ColorGrade& g) { g.sharpen = clamped; });
+}
+
+bool InspectorModel::hasHslSecondary() const {
+    const auto ctx = findSelected();
+    return ctx.clip != nullptr && !core::isHslSecondaryIdentity(ctx.clip->colorGrade.hslSecondary);
+}
+
+QVariantMap InspectorModel::hslRangeState(int rangeIndex) const {
+    core::HslRangeAdjustment a;
+    const auto ctx = findSelected();
+    if (ctx.clip != nullptr && rangeIndex >= 0 &&
+        rangeIndex < static_cast<int>(core::kHslColorRangeCount)) {
+        a = ctx.clip->colorGrade.hslSecondary.ranges[static_cast<std::size_t>(rangeIndex)];
+    }
+    return QVariantMap{
+        {QStringLiteral("hue"), static_cast<double>(a.hueShift)},
+        {QStringLiteral("saturation"), static_cast<double>(a.saturationShift)},
+        {QStringLiteral("lightness"), static_cast<double>(a.lightnessShift)},
+        {QStringLiteral("isDefault"), a == core::HslRangeAdjustment{}},
+    };
+}
+
+bool InspectorModel::setHslRangeValue(int rangeIndex, int component, double value) {
+    if (rangeIndex < 0 || rangeIndex >= static_cast<int>(core::kHslColorRangeCount) ||
+        component < 0 || component > 2 || !std::isfinite(value)) {
+        return false;
+    }
+    const float clamped = std::clamp(static_cast<float>(value), -1.0f, 1.0f);
+    return commitColorGradeMutation(
+        "cg.hsl." + std::to_string(rangeIndex) + "." + std::to_string(component) + "." +
+            std::to_string(colorGradeDragEpoch_),
+        "Adjust HSL Secondary",
+        [rangeIndex, component, clamped](core::ColorGrade& g) {
+            core::HslRangeAdjustment& a =
+                g.hslSecondary.ranges[static_cast<std::size_t>(rangeIndex)];
+            (component == 0   ? a.hueShift
+             : component == 1 ? a.saturationShift
+                              : a.lightnessShift) = clamped;
+        });
+}
+
+bool InspectorModel::resetHslRange(int rangeIndex) {
+    if (rangeIndex < 0 || rangeIndex >= static_cast<int>(core::kHslColorRangeCount)) {
+        return false;
+    }
+    return commitColorGradeMutation({}, "Reset HSL Range", [rangeIndex](core::ColorGrade& g) {
+        g.hslSecondary.ranges[static_cast<std::size_t>(rangeIndex)] = {};
+    });
+}
+
+bool InspectorModel::resetHslSecondary() {
+    return commitColorGradeMutation(
+        {}, "Reset HSL Secondary", [](core::ColorGrade& g) { g.hslSecondary = {}; });
+}
+
+bool InspectorModel::autoColorAvailable() const {
+    const auto ctx = findSelected();
+    if (ctx.clip == nullptr || ctx.track == nullptr || ctx.track->locked) {
+        return false;
+    }
+    const auto* media = std::get_if<core::MediaClipSource>(&ctx.clip->source);
+    if (media == nullptr) {
+        return false;
+    }
+    const auto& assets = projectController_.project().assets;
+    const auto it = assets.find(media->assetId);
+    return it != assets.end() && it->second.video.has_value() && !it->second.filePath.empty();
+}
+
+QString InspectorModel::autoColorStatus() const {
+    const auto ctx = findSelected();
+    return ctx.clip != nullptr && ctx.clip->id == autoColorStatusClipId_ ? autoColorStatus_
+                                                                         : QString();
+}
+
+bool InspectorModel::applyAutoColor() {
+    if (autoColorBusy_ || !autoColorAvailable()) {
+        return false;
+    }
+    const core::Clip& clip = *findSelected().clip;
+    const core::AssetId assetId = std::get<core::MediaClipSource>(clip.source).assetId;
+
+    // The frame under the playhead first; if it has no tonal detail (fade from black, title
+    // card), or the playhead is outside the clip, fall back to frames spread over the clip.
+    std::vector<core::RationalTime> sourceTimes;
+    if (playheadProvider_) {
+        const core::RationalTime local = playheadProvider_() - clip.timelineStart;
+        if (local >= core::RationalTime{0, clip.duration.rate()} && local < clip.duration) {
+            sourceTimes.push_back(clip.mapToSourceTime(local));
+        }
+    }
+    for (const int quarter : {2, 1, 3}) {
+        sourceTimes.push_back(clip.mapToSourceTime(
+            core::RationalTime{clip.duration.value() * quarter / 4, clip.duration.rate()}));
+    }
+
+    autoColorBusy_ = true;
+    autoColorStatusClipId_ = clip.id;
+    autoColorStatus_.clear();
+    ++stateRevision_;
+    Q_EMIT clipChanged();
+
+    QThreadPool::globalInstance()->start(
+        [self = QPointer<InspectorModel>(this),
+         path = projectController_.project().assets.at(assetId).filePath,
+         sourceTimes = std::move(sourceTimes),
+         sequenceId = projectController_.activeSequenceId(),
+         clipId = clip.id,
+         assetId] {
+            core::AutoColorCorrection correction;
+            QString error;
+            if (auto decoder = media::VideoDecoder::open(path)) {
+                bool decodedAny = false;
+                for (const core::RationalTime& t : sourceTimes) {
+                    const auto frame = decoder.value()->decodeFrameAt(t);
+                    if (!frame || frame.value() == nullptr) {
+                        continue;
+                    }
+                    decodedAny = true;
+                    correction = media::computeAutoColorCorrection(*frame.value());
+                    if (correction.usable) {
+                        break;
+                    }
+                }
+                if (!decodedAny) {
+                    error = QStringLiteral("Could not read a frame from this clip.");
+                }
+            } else {
+                error = QStringLiteral("Could not open this clip's media file.");
+            }
+            QMetaObject::invokeMethod(
+                QCoreApplication::instance(),
+                [self, sequenceId, clipId, assetId, correction, error] {
+                    if (!self.isNull()) {
+                        self->finishAutoColor(sequenceId, clipId, assetId, correction, error);
+                    }
+                },
+                Qt::QueuedConnection);
+        });
+    return true;
+}
+
+void InspectorModel::finishAutoColor(const core::SequenceId& sequenceId,
+                                     const core::ClipId& clipId,
+                                     const core::AssetId& assetId,
+                                     const core::AutoColorCorrection& correction,
+                                     const QString& error) {
+    autoColorBusy_ = false;
+
+    // The clip may have been removed, replaced, or locked while its frame was decoding
+    const auto ctx = projectController_.activeSequenceId() == sequenceId ? findClip(clipId)
+                                                                         : SelectedClipContext{};
+    const auto* media =
+        ctx.clip != nullptr ? std::get_if<core::MediaClipSource>(&ctx.clip->source) : nullptr;
+    if (media != nullptr && media->assetId == assetId) {
+        if (!error.isEmpty()) {
+            autoColorStatus_ = error;
+        } else if (!correction.usable) {
+            autoColorStatus_ = QStringLiteral("This clip is too dark or too flat to analyze.");
+        } else if (ctx.track->locked) {
+            autoColorStatus_ = QStringLiteral("The track is locked.");
+        } else {
+            core::ColorGrade updated = ctx.clip->colorGrade;
+            core::applyAutoColorCorrection(updated, correction);
+            updated.enabled = true;
+            if (updated == ctx.clip->colorGrade) {
+                autoColorStatus_ = QStringLiteral("Already balanced. Nothing to change.");
+            } else if (projectController_.executeCommand(
+                           std::make_unique<core::SetColorGradeCommand>(
+                               sequenceId, clipId, std::move(updated), "", "Auto Color"))) {
+                autoColorStatus_ = QStringLiteral("Exposure, contrast and temperature set.");
+            }
+        }
+    }
+    ++stateRevision_;
+    Q_EMIT clipChanged();
+}
+
+double InspectorModel::cgWheelLumaMix() const {
+    const auto ctx = findSelected();
+    return (ctx.clip != nullptr) ? ctx.clip->colorGrade.wheels.lumaMix : 1.0;
+}
+
+void InspectorModel::setCgWheelLumaMix(double v) {
+    const float clamped = std::clamp(static_cast<float>(v), 0.0f, 1.0f);
+    (void)commitColorGradeMutation(
+        "cg.lumamix." + std::to_string(colorGradeDragEpoch_),
+        "Adjust Color Wheel Luma Mix",
+        [clamped](core::ColorGrade& g) { g.wheels.lumaMix = clamped; });
+}
+
+QVariantMap InspectorModel::colorWheelState(int wheelIndex) const {
+    QVariantMap out;
+    const auto ctx = findSelected();
+    const core::Vec4 w = (ctx.clip != nullptr)
+                             ? selectWheelConst(ctx.clip->colorGrade.wheels, wheelIndex)
+                             : core::Vec4{0.0f, 0.0f, 0.0f, 0.0f};
+    const core::Vec2 disc = core::rgbOffsetToWheelDisc(w, 0.5f);
+    const bool isDef = std::abs(w.x) <= 1e-5f && std::abs(w.y) <= 1e-5f &&
+                       std::abs(w.z) <= 1e-5f && std::abs(w.w) <= 1e-5f;
+    out.insert(QStringLiteral("x"), static_cast<double>(disc.x));
+    out.insert(QStringLiteral("y"), static_cast<double>(disc.y));
+    out.insert(QStringLiteral("luma"), static_cast<double>(w.w));
+    out.insert(QStringLiteral("r"), static_cast<double>(w.x));
+    out.insert(QStringLiteral("g"), static_cast<double>(w.y));
+    out.insert(QStringLiteral("b"), static_cast<double>(w.z));
+    out.insert(QStringLiteral("isDefault"), isDef);
+    return out;
+}
+
+bool InspectorModel::setColorWheelDisc(int wheelIndex, double dx, double dy, bool coalesce) {
+    const int clampedIdx = std::clamp(wheelIndex, 0, 3);
+    const std::string mergeKey =
+        coalesce ? ("cg.wheel.disc." + std::to_string(clampedIdx) + "." +
+                    std::to_string(colorGradeDragEpoch_))
+                 : std::string{};
+    return commitColorGradeMutation(
+        mergeKey,
+        "Adjust Color Wheel",
+        [clampedIdx, dx, dy](core::ColorGrade& g) {
+            core::Vec4& dst = selectWheelMut(g.wheels, clampedIdx);
+            dst = core::wheelDiscToRgbOffset(
+                static_cast<float>(dx), static_cast<float>(dy), dst.w, 0.5f);
+        });
+}
+
+bool InspectorModel::setColorWheelLuma(int wheelIndex, double luma, bool coalesce) {
+    const int clampedIdx = std::clamp(wheelIndex, 0, 3);
+    const float clampedLuma = std::clamp(static_cast<float>(luma), -0.75f, 0.75f);
+    const std::string mergeKey =
+        coalesce ? ("cg.wheel.luma." + std::to_string(clampedIdx) + "." +
+                    std::to_string(colorGradeDragEpoch_))
+                 : std::string{};
+    return commitColorGradeMutation(
+        mergeKey,
+        "Adjust Color Wheel Luma",
+        [clampedIdx, clampedLuma](core::ColorGrade& g) {
+            selectWheelMut(g.wheels, clampedIdx).w = clampedLuma;
+        });
+}
+
+bool InspectorModel::resetColorWheel(int wheelIndex) {
+    const int clampedIdx = std::clamp(wheelIndex, 0, 3);
+    return commitColorGradeMutation({}, "Reset Color Wheel", [clampedIdx](core::ColorGrade& g) {
+        selectWheelMut(g.wheels, clampedIdx) = core::Vec4{0.0f, 0.0f, 0.0f, 0.0f};
+    });
+}
+
+void InspectorModel::setActiveColorCurve(int curveIndex) {
+    const int clamped = std::clamp(curveIndex, 0, 7);
+    if (activeColorCurve_ == clamped) {
+        return;
+    }
+    activeColorCurve_ = clamped;
+    ++stateRevision_;
+    Q_EMIT clipChanged();
+}
+
+QVariantList InspectorModel::colorCurvePoints() const {
+    QVariantList out;
+    const auto ctx = findSelected();
+    const core::CurveSpline fallback =
+        (activeColorCurve_ >= 4) ? core::CurveSpline::flat(0.5f) : core::CurveSpline::identity();
+    const core::CurveSpline& spline =
+        (ctx.clip != nullptr) ? selectCurveConst(ctx.clip->colorGrade.curves, activeColorCurve_)
+                              : fallback;
+    for (const core::Vec2& pt : spline.points()) {
+        QVariantMap m;
+        m.insert(QStringLiteral("x"), static_cast<double>(pt.x));
+        m.insert(QStringLiteral("y"), static_cast<double>(pt.y));
+        out.push_back(std::move(m));
+    }
+    return out;
+}
+
+QVariantList InspectorModel::colorCurveSamples() const {
+    QVariantList out;
+    const auto ctx = findSelected();
+    const core::CurveSpline fallback =
+        (activeColorCurve_ >= 4) ? core::CurveSpline::flat(0.5f) : core::CurveSpline::identity();
+    const core::CurveSpline& spline =
+        (ctx.clip != nullptr) ? selectCurveConst(ctx.clip->colorGrade.curves, activeColorCurve_)
+                              : fallback;
+    const auto baked = spline.bake1DLut(128U, 0.0f, 1.0f);
+    out.reserve(static_cast<qsizetype>(baked.size()));
+    for (const float v : baked) {
+        out.push_back(static_cast<double>(v));
+    }
+    return out;
+}
+
+bool InspectorModel::updateColorCurvePoint(int pointIndex, double x, double y, bool coalesce) {
+    const auto ctx = findSelected();
+    if (ctx.clip == nullptr || pointIndex < 0) {
+        return false;
+    }
+    const core::CurveSpline& curSpline =
+        selectCurveConst(ctx.clip->colorGrade.curves, activeColorCurve_);
+    std::vector<core::Vec2> pts = curSpline.points();
+    const auto uIdx = static_cast<std::size_t>(pointIndex);
+    if (uIdx >= pts.size()) {
+        return false;
+    }
+
+    float newX = std::clamp(static_cast<float>(x), 0.0f, 1.0f);
+    const float newY = std::clamp(static_cast<float>(y), 0.0f, 1.0f);
+    if (uIdx == 0U) {
+        newX = 0.0f;
+    } else if (uIdx + 1U == pts.size()) {
+        newX = 1.0f;
+    } else {
+        const float minX = pts[uIdx - 1U].x + 0.01f;
+        const float maxX = pts[uIdx + 1U].x - 0.01f;
+        newX = std::clamp(newX, minX, std::max(minX, maxX));
+    }
+    pts[uIdx] = core::Vec2{newX, newY};
+
+    const int curveIdx = activeColorCurve_;
+    const std::string mergeKey =
+        coalesce ? ("cg.curve." + std::to_string(curveIdx) + "." +
+                    std::to_string(pointIndex) + "." + std::to_string(colorGradeDragEpoch_))
+                 : std::string{};
+    return commitColorGradeMutation(
+        mergeKey,
+        "Edit Color Curve",
+        [curveIdx, movedPts = std::move(pts)](core::ColorGrade& g) {
+            selectCurveMut(g.curves, curveIdx).setPoints(movedPts);
+        });
+}
+
+bool InspectorModel::addColorCurvePoint(double x, double y) {
+    const auto ctx = findSelected();
+    if (ctx.clip == nullptr) {
+        return false;
+    }
+    std::vector<core::Vec2> pts =
+        selectCurveConst(ctx.clip->colorGrade.curves, activeColorCurve_).points();
+    const float clampedX = std::clamp(static_cast<float>(x), 0.02f, 0.98f);
+    const float clampedY = std::clamp(static_cast<float>(y), 0.0f, 1.0f);
+    pts.push_back(core::Vec2{clampedX, clampedY});
+
+    const int curveIdx = activeColorCurve_;
+    return commitColorGradeMutation(
+        {},
+        "Add Color Curve Point",
+        [curveIdx, movedPts = std::move(pts)](core::ColorGrade& g) {
+            selectCurveMut(g.curves, curveIdx).setPoints(movedPts);
+        });
+}
+
+bool InspectorModel::removeColorCurvePoint(int pointIndex) {
+    const auto ctx = findSelected();
+    if (ctx.clip == nullptr) {
+        return false;
+    }
+    std::vector<core::Vec2> pts =
+        selectCurveConst(ctx.clip->colorGrade.curves, activeColorCurve_).points();
+    // Preserve start/end anchor knots `[0]` and `[size - 1]`
+    if (pointIndex <= 0 || static_cast<std::size_t>(pointIndex + 1) >= pts.size() ||
+        pts.size() <= 2U) {
+        return false;
+    }
+    pts.erase(pts.begin() + pointIndex);
+
+    const int curveIdx = activeColorCurve_;
+    return commitColorGradeMutation(
+        {},
+        "Remove Color Curve Point",
+        [curveIdx, movedPts = std::move(pts)](core::ColorGrade& g) {
+            selectCurveMut(g.curves, curveIdx).setPoints(movedPts);
+        });
+}
+
+bool InspectorModel::resetActiveColorCurve() {
+    const int curveIdx = activeColorCurve_;
+    const core::CurveSpline resetSpline =
+        (curveIdx >= 4) ? core::CurveSpline::flat(0.5f) : core::CurveSpline::identity();
+    return commitColorGradeMutation(
+        {},
+        "Reset Color Curve",
+        [curveIdx, resetSpline](core::ColorGrade& g) {
+            selectCurveMut(g.curves, curveIdx) = resetSpline;
+        });
+}
+
+bool InspectorModel::resetAllColorCurves() {
+    return commitColorGradeMutation({}, "Reset All Color Curves", [](core::ColorGrade& g) {
+        g.curves = core::ColorCurves{};
+    });
+}
+
+bool InspectorModel::cgLutEnabled() const {
+    const auto ctx = findSelected();
+    return ctx.clip != nullptr && ctx.clip->colorGrade.lut.enabled;
+}
+
+void InspectorModel::setCgLutEnabled(bool enabled) {
+    (void)commitColorGradeMutation(
+        {},
+        enabled ? "Enable 3D LUT" : "Disable 3D LUT",
+        [enabled](core::ColorGrade& g) { g.lut.enabled = enabled; });
+}
+
+QString InspectorModel::cgLutPath() const {
+    const auto ctx = findSelected();
+    if (ctx.clip == nullptr || ctx.clip->colorGrade.lut.lutPath.empty()) {
+        return {};
+    }
+    return fsPathToQString(ctx.clip->colorGrade.lut.lutPath);
+}
+
+QString InspectorModel::cgLutFileName() const {
+    const auto ctx = findSelected();
+    if (ctx.clip == nullptr || ctx.clip->colorGrade.lut.lutPath.empty()) {
+        return QStringLiteral("No .cube LUT loaded");
+    }
+    return fsPathToQString(ctx.clip->colorGrade.lut.lutPath.filename());
+}
+
+double InspectorModel::cgLutIntensity() const {
+    const auto ctx = findSelected();
+    if (ctx.clip == nullptr) {
+        return 1.0;
+    }
+    return static_cast<double>(
+        ctx.clip->colorGrade.lut.intensity.evaluate(currentClipLocalTime(*ctx.clip)));
+}
+
+void InspectorModel::setCgLutIntensity(double intensity01) {
+    const float clamped = std::clamp(static_cast<float>(intensity01), 0.0f, 1.0f);
+    (void)commitColorGradeMutation(
+        "cg.lut.intensity." + std::to_string(colorGradeDragEpoch_),
+        "Adjust 3D LUT Intensity",
+        [clamped](core::ColorGrade& g) { g.lut.intensity.setStaticValue(clamped); });
+}
+
+bool InspectorModel::loadCubeLutFile(const QString& filePath) {
+    const auto ctx = findSelected();
+    if (ctx.clip == nullptr || (ctx.track != nullptr && ctx.track->locked)) {
+        return false;
+    }
+
+    const std::filesystem::path p = qStringToFsPath(filePath);
+    const auto loadRes = render::sharedCubeLutCache().getOrLoad(p);
+    if (!loadRes.hasValue()) {
+        cgLutErrorText_ = QString::fromStdString(loadRes.error().message);
+        ++stateRevision_;
+        Q_EMIT clipChanged();
+        return false;
+    }
+
+    cgLutErrorText_.clear();
+    const bool committed = commitColorGradeMutation(
+        {},
+        "Load .cube 3D LUT",
+        [p](core::ColorGrade& g) {
+            g.enabled = true;
+            g.lut.enabled = true;
+            g.lut.lutPath = p;
+        });
+    if (!committed) {
+        ++stateRevision_;
+        Q_EMIT clipChanged();
+    }
+    return true;
+}
+
+bool InspectorModel::loadCubeLutUrl(const QUrl& fileUrl) {
+    return loadCubeLutFile(fileUrl.toLocalFile());
+}
+
+bool InspectorModel::clearCubeLut() {
+    cgLutErrorText_.clear();
+    return commitColorGradeMutation({}, "Clear 3D LUT", [](core::ColorGrade& g) {
+        g.lut.enabled = false;
+        g.lut.lutPath.clear();
+    });
+}
+
+void InspectorModel::beginColorGradeDrag() {
+    ++colorGradeDragEpoch_;
+}
+
+void InspectorModel::endColorGradeDrag() {
+    ++colorGradeDragEpoch_;
+}
+
+bool InspectorModel::resetColorGrade() {
+    cgLutErrorText_.clear();
+    return commitColorGradeMutation({}, "Reset Color Grade", [](core::ColorGrade& g) {
+        g = core::ColorGrade{};
+    });
 }
 
 } // namespace cutpro::app

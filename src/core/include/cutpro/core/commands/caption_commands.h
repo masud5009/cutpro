@@ -4,6 +4,7 @@
 #include <cutpro/core/model/project.h>
 #include <cutpro/core/serialization/subtitle_io.h>
 
+#include <functional>
 #include <optional>
 #include <string>
 #include <vector>
@@ -72,12 +73,19 @@ private:
     std::optional<Project> afterProject_;
 };
 
-// Undoable track-wide style update across all caption clips on `TrackType::Caption` tracks.
+// Undoable track-wide style update across all caption clips on `TrackType::Caption` tracks: either
+// one complete style, or an edit that leaves everything else each cue has of its own.
 class ApplyCaptionTrackStyleCommand final : public ICommand {
 public:
     ApplyCaptionTrackStyleCommand(SequenceId sequenceId,
                                   CaptionStyle style,
-                                  std::string mergeKey = {});
+                                  std::string mergeKey = {},
+                                  std::optional<Vec2> position = std::nullopt);
+    // `edit` runs once per cue, on first execution.
+    ApplyCaptionTrackStyleCommand(SequenceId sequenceId,
+                                  std::function<void(CaptionStyle&)> edit,
+                                  std::string mergeKey = {},
+                                  std::optional<Vec2> position = std::nullopt);
 
     [[nodiscard]] Result<void> execute(Project& project) override;
     [[nodiscard]] Result<void> undo(Project& project) override;
@@ -86,8 +94,9 @@ public:
 
 private:
     SequenceId sequenceId_;
-    CaptionStyle style_;
+    std::function<void(CaptionStyle&)> edit_;
     std::string mergeKey_;
+    std::optional<Vec2> position_;
 
     std::optional<Project> beforeProject_;
     std::optional<Project> afterProject_;
