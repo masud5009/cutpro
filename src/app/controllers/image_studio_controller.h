@@ -182,6 +182,8 @@ public:
 
     using FinderFactory = std::function<std::pair<std::unique_ptr<ai::IFaceFinder>, std::unique_ptr<ai::ITextFinder>>()>;
     void setFindersForTesting(FinderFactory factory);
+    // Edited pictures whose file is gone, when their original is there
+    void restoreMissingPictures();
     void shutdown();
 
 Q_SIGNALS:
@@ -222,7 +224,6 @@ private:
     void apply();
     void finishEdit(const core::MediaAsset& picture, const QString& thumbnail, const QString& note);
     [[nodiscard]] EditJob makeJob(const core::MediaAsset& source, const core::ImageEdit& recipe) const;
-    void restoreMissingPictures();
     void runJob(std::function<void(std::stop_token)> work);
     void postToUi(std::function<void()> action);
     void endJob();

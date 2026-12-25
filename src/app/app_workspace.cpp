@@ -50,7 +50,9 @@ AppWorkspace::AppWorkspace(std::filesystem::path appDataRoot, QObject* parent)
       shortcutController_(projectController_.appDataRoot()),
       favoritesController_(projectController_.appDataRoot()),
       performanceController_(projectController_, mediaBinModel_, playbackController_, bgRemovalController_.matteCache()),
-      previewRenderController_(projectController_, playbackController_, timelineController_) {
+      previewRenderController_(projectController_, playbackController_, timelineController_),
+      mediaBrowserModel_(projectController_, mediaBinModel_),
+      projectFilesController_(projectController_, mediaBinModel_, playbackController_, fontController_, imageStudioController_) {
     playbackController_.setAlphaMatteCache(bgRemovalController_.matteCache());
     exportController_.setAlphaMatteCache(bgRemovalController_.matteCache());
     // One of them at a time gets the encoder and the memory
@@ -105,6 +107,7 @@ void AppWorkspace::shutdown() {
         return;
     }
     shutDown_ = true;
+    projectFilesController_.shutdown();
     previewRenderController_.shutdown();
     performanceController_.shutdown();
     favoritesController_.shutdown();

@@ -236,7 +236,7 @@ std::optional<core::ColorRGBA> VfxController::samplePreKeyCanvasColorUv(double u
         auto res = eyedropperDecoderPool_.decodeCachedFrame(eyedropperFrameCache_,
                                                             asset.id,
                                                             resolved.path,
-                                                            resolved.streamVariantTag,
+                                                            media::frameVariant(resolved),
                                                             pts,
                                                             revHint,
                                                             opts);

@@ -10,6 +10,7 @@ Popup {
     id: dlg
     required property var workspace
     readonly property var exporter: dlg.workspace.exporter
+    signal missingFilesRequested()
     readonly property bool finished: !dlg.exporter.isExporting && dlg.exporter.finishedFile.length > 0
 
     modal: true
@@ -268,6 +269,20 @@ Popup {
         }
 
         Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: Theme.divider }
+
+        RowLayout {
+            visible: dlg.workspace.files.missingCount > 0 && !dlg.exporter.isExporting
+            Layout.fillWidth: true
+            spacing: 8
+            StudioIcon { name: "warning"; size: 14; iconColor: Theme.warning }
+            SmallText {
+                Layout.fillWidth: true
+                color: Theme.warning
+                text: (dlg.workspace.files.missingCount === 1 ? "1 file is" : dlg.workspace.files.missingCount + " files are")
+                      + " missing. Clips that use missing files are exported without them."
+            }
+            StudioButton { controlHeight: 26; text: "Find"; onClicked: dlg.missingFilesRequested() }
+        }
 
         // Progress
         ColumnLayout {

@@ -114,6 +114,7 @@ private:
         MediaAsset kept = *asset;
         kept.name.clear();
         kept.licenseNote.clear();
+        kept.folderId = MediaFolderId{};
         kept.beats.reset();
         kept.markIn.reset();
         kept.markOut.reset();

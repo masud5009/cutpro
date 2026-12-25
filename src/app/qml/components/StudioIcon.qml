@@ -38,6 +38,8 @@ Item {
         case "chevron-right":   return "M 9 6 L 15 12 L 9 18"
         case "search":          return "M 11 5 C 14.3 5 17 7.7 17 11 C 17 14.3 14.3 17 11 17 C 7.7 17 5 14.3 5 11 C 5 7.7 7.7 5 11 5 Z M 15.5 15.5 L 20 20"
         case "folder":          return "M 3 6 L 9 6 L 11 8.5 L 21 8.5 L 21 18.5 L 3 18.5 Z"
+        case "folder-plus":     return "M 3 6 L 9 6 L 11 8.5 L 21 8.5 L 21 18.5 L 3 18.5 Z M 12 10.8 L 12 16.2 M 9.3 13.5 L 14.7 13.5"
+        case "sort":            return "M 7 5 L 7 19 M 4 16 L 7 19 L 10 16 M 13 6 L 21 6 M 13 11 L 19 11 M 13 16 L 17 16"
         case "undo":            return "M 9 14 L 4 9 L 9 4 M 4 9 L 15 9 C 17.8 9 20 11.2 20 14 C 20 16.8 17.8 19 15 19 L 11 19"
         case "redo":            return "M 15 14 L 20 9 L 15 4 M 20 9 L 9 9 C 6.2 9 4 11.2 4 14 C 4 16.8 6.2 19 9 19 L 13 19"
         case "aspect-ratio":    return "M 3 6 L 21 6 L 21 18 L 3 18 Z M 7 10 L 7 8.5 L 9.5 8.5 M 17 14 L 17 15.5 L 14.5 15.5"

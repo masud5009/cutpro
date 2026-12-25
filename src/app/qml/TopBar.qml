@@ -12,6 +12,8 @@ Rectangle {
     signal requestSaveAsTemplate()
     signal requestOpenSequenceSettings()
     signal requestOpenConvertDialog()
+    signal requestMissingFiles()
+    signal requestCollect()
     signal requestOpenExportDialog()
     // For what the main window does by the id of its shortcut
     signal actionRequested(string actionId)
@@ -116,6 +118,14 @@ Rectangle {
             text: "Save Project As..."
             keys: bar.workspace.shortcuts.labels["project.saveAs"]
             onTriggered: bar.requestSaveProjectAs()
+        }
+        StudioMenuItem {
+            text: "Collect Project in One Folder..."
+            onTriggered: bar.requestCollect()
+        }
+        StudioMenuItem {
+            text: "Find Missing Files..."
+            onTriggered: bar.requestMissingFiles()
         }
         MenuSeparator {
             contentItem: Rectangle { implicitHeight: 1; color: Theme.divider }

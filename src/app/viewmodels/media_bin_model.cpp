@@ -1,9 +1,11 @@
 #include "viewmodels/media_bin_model.h"
 
 #include <cutpro/core/commands/project_commands.h>
+#include <cutpro/core/model/media_library.h>
 #include <cutpro/media/cache/waveform_peak_builder.h>
 #include <cutpro/media/probe/media_prober.h>
 
+#include <QCryptographicHash>
 #include <QImage>
 #include <QMetaObject>
 #include <QPointer>
@@ -73,6 +75,37 @@ namespace {
     return bars;
 }
 
+constexpr std::uintmax_t kMaxThumbnailBytes = 64ULL * 1024 * 1024;
+constexpr std::uintmax_t kMaxWaveformBytes = 256ULL * 1024 * 1024;
+
+// The same for the same file, in every project. Another one when the file has changed.
+[[nodiscard]] std::string previewKey(const std::filesystem::path& file) {
+    const auto [size, ticks] = core::captureMediaFileSignature(file);
+    QCryptographicHash hash(QCryptographicHash::Sha256);
+    hash.addData(pathToQString(file).toUtf8());
+    hash.addData(QByteArray::number(static_cast<qulonglong>(size)) + '|' + QByteArray::number(static_cast<qlonglong>(ticks)));
+    return hash.result().toHex().left(24).toStdString();
+}
+
+// Removes the oldest files until the rest fits
+void trimFolder(const std::filesystem::path& folder, std::uintmax_t most) {
+    std::error_code ec;
+    std::vector<std::pair<std::filesystem::file_time_type, std::filesystem::directory_entry>> files;
+    std::uintmax_t total = 0;
+    for (const auto& entry : std::filesystem::directory_iterator(folder, ec)) {
+        if (entry.is_regular_file(ec)) {
+            total += entry.file_size(ec);
+            files.emplace_back(entry.last_write_time(ec), entry);
+        }
+    }
+    std::sort(files.begin(), files.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
+    for (const auto& [_, entry] : files) {
+        if (total <= most) break;
+        const std::uintmax_t size = entry.file_size(ec);
+        if (std::filesystem::remove(entry.path(), ec)) total -= size;
+    }
+}
+
 } // namespace
 
 MediaBinModel::MediaBinModel(ProjectController& projectController, QObject* parent)
@@ -90,11 +123,37 @@ MediaBinModel::MediaBinModel(ProjectController& projectController, QObject* pare
     std::filesystem::create_directories(waveformDir_, ec);
 
     fileChecks_.setMaxThreadCount(1);
+    restorer_.setMaxThreadCount(1);
+    restorer_.start([thumbnails = thumbDir_, waveforms = waveformDir_] {
+        trimFolder(thumbnails, kMaxThumbnailBytes);
+        trimFolder(waveforms, kMaxWaveformBytes);
+    });
+    previewTimer_.setSingleShot(true);
+    previewTimer_.setInterval(120);
+    connect(&previewTimer_, &QTimer::timeout, this, [this] {
+        if (!orderedAssetIds_.empty()) {
+            Q_EMIT dataChanged(index(0, 0), index(static_cast<int>(orderedAssetIds_.size()) - 1, 0),
+                               {ThumbnailUrlRole, WaveformPeaksRole, MissingRole});
+        }
+        Q_EMIT previewsChanged();
+    });
     connect(&projectController_, &ProjectController::projectReset, this, [this] {
         proxyGenerator_->cancelAllJobs(); // Of the project before
+        std::erase_if(extrasById_, [this](const auto& entry) {
+            return !projectController_.project().assets.contains(entry.first);
+        });
         for (auto& [_, extras] : extrasById_) {
             extras.activeProxyJobId = 0;
+            extras.file.clear(); // What was being restored has stopped
         }
+        missing_.clear();
+        restoring_.request_stop();
+        restoring_ = std::stop_source();
+        {
+            std::scoped_lock lock(restoreMutex_);
+            restoringFile_.request_stop();
+        }
+        restoreCv_.notify_all();
         syncFromProject();
         makeWantedProxies();
     });
@@ -107,6 +166,14 @@ MediaBinModel::~MediaBinModel() {
     if (proxyGenerator_) {
         proxyGenerator_->cancelAllJobs();
     }
+    restoring_.request_stop();
+    {
+        std::scoped_lock lock(restoreMutex_);
+        restoringFile_.request_stop();
+    }
+    restoreCv_.notify_all();
+    restorer_.clear();
+    restorer_.waitForDone();
     fileChecks_.clear();
     fileChecks_.waitForDone();
 }
@@ -181,6 +248,10 @@ QVariant MediaBinModel::data(const QModelIndex& index, int role) const {
             return (extIt != extrasById_.end()) ? extIt->second.proxyProgress : 0.0;
         case WaveformPeaksRole:
             return (extIt != extrasById_.end()) ? extIt->second.normalizedPeaks : QVariantList{};
+        case FolderIdRole:
+            return QString::fromStdString(asset.folderId.value());
+        case MissingRole:
+            return isMissing(id);
         default:
             return {};
     }
@@ -202,6 +273,8 @@ QHash<int, QByteArray> MediaBinModel::roleNames() const {
         {ProxyStatusCodeRole, "proxyStatusCode"},
         {ProxyProgressRole, "proxyProgress"},
         {WaveformPeaksRole, "waveformPeaks"},
+        {FolderIdRole, "folderId"},
+        {MissingRole, "isMissing"},
     };
 }
 
@@ -319,7 +392,9 @@ void MediaBinModel::importFilePaths(const QStringList& filePaths) {
     std::vector<ImportRequest> requests;
     for (const QString& p : filePaths) {
         if (!p.trimmed().isEmpty()) {
-            requests.emplace_back().path = qStringToPath(p.trimmed());
+            ImportRequest& request = requests.emplace_back();
+            request.path = qStringToPath(p.trimmed());
+            request.folderId = importFolder_;
         }
     }
     enqueueImports(std::move(requests));
@@ -337,6 +412,100 @@ void MediaBinModel::setThumbnail(const core::AssetId& id, const QString& url) {
     if (it != orderedAssetIds_.end()) {
         const QModelIndex at = index(static_cast<int>(it - orderedAssetIds_.begin()), 0);
         Q_EMIT dataChanged(at, at, {ThumbnailUrlRole});
+    }
+}
+
+void MediaBinModel::setMissing(std::set<core::AssetId> assets) {
+    if (assets == missing_) return;
+    for (const core::AssetId& id : missing_) {
+        if (!assets.contains(id)) extrasById_[id].file.clear(); // It is back
+    }
+    missing_ = std::move(assets);
+    restorePreviews();
+    previewTimer_.start();
+}
+
+MediaBinModel::Previews MediaBinModel::loadPreviews(const core::MediaAsset& asset, const std::stop_token& stop) const {
+    Previews out;
+    std::error_code ec;
+    if (stop.stop_requested() || !std::filesystem::is_regular_file(asset.filePath, ec)) return out;
+    const std::string key = previewKey(asset.filePath);
+
+    if (asset.video.has_value()) {
+        // Edited pictures have their own, which shows what is see-through
+        const std::filesystem::path own = asset.filePath.parent_path() / "thumbnails" / asset.filePath.filename();
+        const std::filesystem::path png = thumbDir_ / (key + ".png");
+        if (asset.imageEdit.has_value() && std::filesystem::exists(own, ec)) {
+            out.thumbnailUrl = QUrl::fromLocalFile(pathToQString(own)).toString();
+        } else if (std::filesystem::exists(png, ec)) {
+            out.thumbnailUrl = QUrl::fromLocalFile(pathToQString(png)).toString();
+        } else if (const auto made = media::ThumbnailCache::extractThumbnail(
+                       asset.filePath, core::RationalTime{0, core::Rational{1, 1}}, 160, 90, stop);
+                   made && made.value() != nullptr) {
+            const auto& img = *made.value();
+            const QImage picture(img.rgbaPixels.data(), static_cast<int>(img.width), static_cast<int>(img.height),
+                                 static_cast<int>(img.width * 4U), QImage::Format_RGBA8888);
+            if (picture.save(pathToQString(png), "PNG")) {
+                out.thumbnailUrl = QUrl::fromLocalFile(pathToQString(png)).toString();
+            }
+        }
+    }
+    if (asset.audio.has_value() && !stop.stop_requested()) {
+        const std::filesystem::path pkf = waveformDir_ / (key + ".pkf");
+        auto peaks = std::filesystem::exists(pkf, ec) ? media::WaveformPeakBuilder::loadPeakFile(pkf)
+                                                      : core::Result<media::WaveformPeaks>(core::Err(core::ErrorCode::NotFound, ""));
+        if (!peaks) {
+            peaks = media::WaveformPeakBuilder::buildFromMediaFile(asset.filePath, 512, stop);
+            if (peaks && !stop.stop_requested()) (void)media::WaveformPeakBuilder::savePeakFile(peaks.value(), pkf);
+        }
+        if (peaks) out.normalizedPeaks = downsamplePeaksToUiBars(peaks.value(), 192);
+    }
+    return out;
+}
+
+void MediaBinModel::restorePreviews() {
+    std::vector<core::MediaAsset> wanted;
+    bool otherFile = false;
+    for (const auto& [id, asset] : projectController_.project().assets) {
+        if (asset.filePath.empty() || missing_.contains(id)) continue;
+        UiAssetExtras& extras = extrasById_[id];
+        if (extras.file == asset.filePath) continue;
+        otherFile = true;
+        extras.file = asset.filePath;
+        wanted.push_back(asset);
+    }
+    if (otherFile) {
+        // Not at once: this can be in the middle of a change
+        QMetaObject::invokeMethod(this, &MediaBinModel::makeWantedProxies, Qt::QueuedConnection);
+    }
+    for (core::MediaAsset& asset : wanted) {
+        restorer_.start([this, asset = std::move(asset), stop = restoring_.get_token()] {
+            Previews previews;
+            for (;;) {
+                std::stop_token file;
+                {
+                    std::unique_lock lock(restoreMutex_);
+                    restoreCv_.wait(lock, [&] { return stop.stop_requested() || !restorePaused_; });
+                    if (stop.stop_requested()) return;
+                    restoringFile_ = std::stop_source();
+                    file = restoringFile_.get_token();
+                }
+                previews = loadPreviews(asset, file);
+                if (stop.stop_requested()) return;
+                if (!file.stop_requested()) break;
+            }
+            // The destructor waits for this thread, and posted calls end with the object
+            QMetaObject::invokeMethod(
+                this,
+                [this, stop, id = asset.id, path = asset.filePath, previews = std::move(previews)]() mutable {
+                    const auto it = extrasById_.find(id);
+                    if (stop.stop_requested() || it == extrasById_.end() || it->second.file != path) return;
+                    it->second.thumbnailUrl = std::move(previews.thumbnailUrl);
+                    it->second.normalizedPeaks = std::move(previews.normalizedPeaks);
+                    if (!previewTimer_.isActive()) previewTimer_.start();
+                },
+                Qt::QueuedConnection);
+        });
     }
 }
 
@@ -412,38 +581,12 @@ void MediaBinModel::importWorkerLoop(std::stop_token stopToken) {
             job.asset.name = request.name;
         }
         job.asset.licenseNote = request.licenseNote;
+        job.asset.folderId = request.folderId;
         job.request = std::move(request);
 
-        // Extract thumbnail off-UI-thread if video stream exists
-        if (job.asset.video.has_value() && !stopToken.stop_requested()) {
-            auto thumbRes = media::ThumbnailCache::extractThumbnail(
-                nextPath, core::RationalTime{0, core::Rational{1, 1}}, 160, 90, stopToken);
-            if (thumbRes && thumbRes.value() != nullptr) {
-                const auto& img = *thumbRes.value();
-                QImage qimg(img.rgbaPixels.data(),
-                            static_cast<int>(img.width),
-                            static_cast<int>(img.height),
-                            static_cast<int>(img.width * 4U),
-                            QImage::Format_RGBA8888);
-                const std::filesystem::path pngPath =
-                    thumbDir_ / (newId.value() + ".png");
-                if (qimg.save(pathToQString(pngPath), "PNG")) {
-                    job.thumbnailUrl = QUrl::fromLocalFile(pathToQString(pngPath)).toString();
-                }
-            }
-        }
-
-        // Build waveform peaks & save `.pkf` cache file off-UI-thread if audio exists
-        if (job.asset.audio.has_value() && !stopToken.stop_requested()) {
-            auto peaksRes =
-                media::WaveformPeakBuilder::buildFromMediaFile(nextPath, 512, stopToken);
-            if (peaksRes) {
-                const std::filesystem::path pkfPath =
-                    waveformDir_ / (newId.value() + ".pkf");
-                (void)media::WaveformPeakBuilder::savePeakFile(peaksRes.value(), pkfPath);
-                job.normalizedPeaks = downsamplePeaksToUiBars(peaksRes.value(), 192);
-            }
-        }
+        Previews previews = loadPreviews(job.asset, stopToken);
+        job.thumbnailUrl = std::move(previews.thumbnailUrl);
+        job.normalizedPeaks = std::move(previews.normalizedPeaks);
 
         if (stopToken.stop_requested()) {
             return;
@@ -474,12 +617,16 @@ void MediaBinModel::onBackgroundImportFinished(CompletedImportJob completed) {
     UiAssetExtras extras;
     extras.thumbnailUrl = std::move(completed.thumbnailUrl);
     extras.normalizedPeaks = std::move(completed.normalizedPeaks);
-    extrasById_[id] = std::move(extras);
-
     ImportRequest& request = completed.request;
     if (request.prepare) {
         request.prepare(completed.asset);
     }
+    if (core::findMediaFolder(projectController_.project(), completed.asset.folderId) == nullptr) {
+        completed.asset.folderId = core::MediaFolderId{}; // Removed meanwhile
+    }
+    extras.file = completed.asset.filePath;
+    extrasById_[id] = std::move(extras);
+
     std::unique_ptr<core::ICommand> command;
     if (std::unique_ptr<core::ICommand> place =
             request.place ? request.place(completed.asset) : nullptr) {
@@ -595,9 +742,16 @@ void MediaBinModel::setPlaybackActive(bool active) {
     if (proxyGenerator_) {
         proxyGenerator_->setPlaybackActive(active);
     }
+    {
+        std::scoped_lock lock(restoreMutex_);
+        restorePaused_ = active;
+        if (active) restoringFile_.request_stop(); // Starts again with this file afterwards
+    }
+    restoreCv_.notify_all();
 }
 
 void MediaBinModel::syncFromProject() {
+    restorePreviews();
     const auto& assets = projectController_.project().assets;
     std::vector<core::AssetId> freshIds;
     freshIds.reserve(assets.size());

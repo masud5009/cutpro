@@ -37,6 +37,7 @@ struct LinkGroupIdTag {};
 struct PlaceholderIdTag {};
 struct MarkerIdTag {};
 struct MulticamIdTag {};
+struct MediaFolderIdTag {};
 
 using AssetId = StrongId<AssetIdTag>;
 using SequenceId = StrongId<SequenceIdTag>;
@@ -49,6 +50,7 @@ using LinkGroupId = StrongId<LinkGroupIdTag>;
 using PlaceholderId = StrongId<PlaceholderIdTag>;
 using MarkerId = StrongId<MarkerIdTag>;
 using MulticamId = StrongId<MulticamIdTag>;
+using MediaFolderId = StrongId<MediaFolderIdTag>;
 
 } // namespace cutpro::core
 

@@ -12,6 +12,7 @@
 #include <QList>
 #include <QString>
 #include <QThreadPool>
+#include <QTimer>
 #include <QUrl>
 #include <QVariantList>
 
@@ -22,6 +23,7 @@
 #include <functional>
 #include <memory>
 #include <mutex>
+#include <set>
 #include <stop_token>
 #include <string>
 #include <thread>
@@ -60,6 +62,8 @@ public:
         ProxyStatusCodeRole,
         ProxyProgressRole,
         WaveformPeaksRole,
+        FolderIdRole,
+        MissingRole,
     };
     Q_ENUM(Roles)
 
@@ -68,6 +72,7 @@ public:
         std::filesystem::path path;
         std::string name;        // Empty: the file name
         std::string licenseNote; // Where it came from and the credit it needs
+        core::MediaFolderId folderId; // Of the media panel
         std::function<void(core::MediaAsset&)> prepare; // Last changes before it is added
         std::function<std::unique_ptr<core::ICommand>(const core::MediaAsset&)> place;
         std::function<void(const QString& error)> done; // UI thread; an empty text means success
@@ -100,6 +105,11 @@ public:
     Q_INVOKABLE void importFilePaths(const QStringList& filePaths);
     void importFile(ImportRequest request);
     void setThumbnail(const core::AssetId& id, const QString& url);
+    // Where chosen and dropped files go
+    void setImportFolder(core::MediaFolderId folder) { importFolder_ = std::move(folder); }
+    // The files that are not on the disk now
+    void setMissing(std::set<core::AssetId> assets);
+    [[nodiscard]] bool isMissing(const core::AssetId& id) const { return missing_.contains(id); }
     Q_INVOKABLE void generateProxy(const QString& assetId);
     Q_INVOKABLE void cancelProxy(const QString& assetId);
 
@@ -112,6 +122,7 @@ Q_SIGNALS:
     void busyImportingChanged();
     void proxyModeChanged();
     void selectedAssetChanged();
+    void previewsChanged(); // Small pictures, waveforms or missing files
     void assetImported(const QString& assetId, const QString& assetName);
     void importFailed(const QString& filePath, const QString& errorMessage);
 
@@ -121,6 +132,12 @@ private:
         QVariantList normalizedPeaks; // 256 normalized [0..1] amplitude bars for timeline clips
         double proxyProgress = 0.0;
         std::uint64_t activeProxyJobId = 0;
+        std::filesystem::path file; // That the picture and the waveform were asked for
+    };
+
+    struct Previews {
+        QString thumbnailUrl;
+        QVariantList normalizedPeaks;
     };
 
     struct CompletedImportJob {
@@ -133,6 +150,10 @@ private:
     void enqueueImports(std::vector<ImportRequest> requests);
     void importWorkerLoop(std::stop_token stopToken);
     void onBackgroundImportFinished(CompletedImportJob completed);
+    // From the disk cache when they were made before, on a worker thread
+    [[nodiscard]] Previews loadPreviews(const core::MediaAsset& asset, const std::stop_token& stop) const;
+    // For the files of an opened project and for files that were found again
+    void restorePreviews();
     // For the clips that want a copy and have none. Copies that are gone or out of date are made again.
     void makeWantedProxies();
     static QString formatDurationShort(const core::RationalTime& dur);
@@ -150,6 +171,17 @@ private:
     core::ProxyMode proxyMode_ = core::ProxyMode::HeavyOnly;
     QThreadPool fileChecks_;
     int pendingImports_ = 0;
+    core::MediaFolderId importFolder_;
+    std::set<core::AssetId> missing_;
+
+    // Restoring small pictures and waveforms waits while something plays
+    QThreadPool restorer_; // Single thread
+    std::stop_source restoring_;
+    std::mutex restoreMutex_;
+    std::condition_variable_any restoreCv_;
+    bool restorePaused_ = false;       // Guarded by `restoreMutex_`
+    std::stop_source restoringFile_;   // Guarded by `restoreMutex_`
+    QTimer previewTimer_;              // One update for many files
     QString selectedAssetId_;
 
     std::mutex importMutex_;

@@ -81,6 +81,7 @@ TimelineTrackModel::TimelineTrackModel(ProjectController& projectController,
             &MediaBinModel::assetImported,
             this,
             [this](const QString&, const QString&) { notifyClipsUpdated(); });
+    connect(&mediaBinModel_, &MediaBinModel::previewsChanged, this, &TimelineTrackModel::notifyClipsUpdated);
 
     rebuildTrackOrder();
 }
@@ -403,6 +404,7 @@ QVariant TimelineTrackModel::data(const QModelIndex& index, int role) const {
                 if (const auto* mediaSrc = std::get_if<core::MediaClipSource>(&clip.source)) {
                     const std::string& aid = mediaSrc->assetId.value();
                     thumbUrl = mediaBinModel_.thumbnailUrlForAsset(aid);
+                    m.insert(QStringLiteral("isFileMissing"), mediaBinModel_.isMissing(mediaSrc->assetId));
                     if (const auto aIt =
                             projectController_.project().assets.find(mediaSrc->assetId);
                         aIt != projectController_.project().assets.end()) {

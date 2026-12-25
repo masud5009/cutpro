@@ -84,6 +84,7 @@ struct MediaAsset {
     std::optional<AudioStreamInfo> audio;
     ProxyInfo proxy;
     std::optional<BeatGrid> beats;
+    MediaFolderId folderId; // Folder of the media panel, empty at the top
     std::string licenseNote; // Where the media came from and the credit it needs
     // The part that the source monitor puts on the timeline. Missing: from the start, up to the end.
     std::optional<RationalTime> markIn;

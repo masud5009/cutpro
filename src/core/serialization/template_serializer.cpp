@@ -359,6 +359,7 @@ Result<TemplatePackage> exportProjectToTemplate(const Project& sourceProject,
     //    and strip local proxy cache paths on any remaining non-placeholder assets.
     std::unordered_set<AssetId> referencedAssets;
     pkgProj.multicams.clear();
+    pkgProj.mediaFolders.clear();
     for (auto& [_, seq] : pkgProj.sequences) {
         seq.masterBus.denoise.modelPath.clear();
         for (Track& tr : seq.tracks) {
@@ -404,6 +405,7 @@ Result<TemplatePackage> exportProjectToTemplate(const Project& sourceProject,
         } else {
             it->second.proxy = ProxyInfo{};
             it->second.imageEdit.reset(); // Names the original and other local files
+            it->second.folderId = MediaFolderId{};
             ++it;
         }
     }

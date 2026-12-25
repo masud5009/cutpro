@@ -50,6 +50,8 @@ add_library(cutpro_app_logic STATIC
     controllers/preview_render_controller.cpp
     controllers/project_controller.h
     controllers/project_controller.cpp
+    controllers/project_files_controller.h
+    controllers/project_files_controller.cpp
     controllers/scopes_controller.h
     controllers/scopes_controller.cpp
     controllers/share_controller.h
@@ -78,6 +80,8 @@ add_library(cutpro_app_logic STATIC
     viewmodels/keyframe_graph_model.cpp
     viewmodels/media_bin_model.h
     viewmodels/media_bin_model.cpp
+    viewmodels/media_browser_model.h
+    viewmodels/media_browser_model.cpp
     viewmodels/timeline_track_model.h
     viewmodels/timeline_track_model.cpp
     viewport/video_viewport_item.h
@@ -168,6 +172,9 @@ qt_add_qml_module(cutpro_app
         qml/Main.qml
         qml/TopBar.qml
         qml/MediaBinPanel.qml
+        qml/MediaLibraryView.qml
+        qml/MissingFilesDialog.qml
+        qml/CollectProjectDialog.qml
         qml/AudioBrowser.qml
         qml/LibraryPreview.qml
         qml/LibraryStatus.qml

@@ -43,6 +43,10 @@ public:
     Q_INVOKABLE bool removeFont(const QString& family);
     Q_INVOKABLE bool isAvailable(const QString& family) const;
     Q_INVOKABLE void clearStatus();
+    // The imported file that has the family, or empty for fonts of this computer
+    [[nodiscard]] std::filesystem::path fileOf(const QString& family) const;
+    // Imports the fonts that came with a project, without a message
+    void addFromFolder(const std::filesystem::path& folder);
 
     void shutdown();
 
@@ -54,7 +58,7 @@ Q_SIGNALS:
 private:
     void loadLibrary();
     // Registers the bytes on this (GUI) thread; `libraryFile` is empty for a new import.
-    void registerFont(const QByteArray& bytes, const QString& sourceName, const QString& libraryFile);
+    void registerFont(const QByteArray& bytes, const QString& sourceName, const QString& libraryFile, bool quiet = false);
     void rebuildFamilies();
     void setStatus(const QString& text, bool isError);
     void jobStarted();

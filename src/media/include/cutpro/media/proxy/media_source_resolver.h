@@ -28,6 +28,9 @@ struct ResolvedMediaSource {
                                          const ResolvedMediaSource&) noexcept = default;
 };
 
+// Tells the frames of one file from those of another in a cache, also when an asset gets another file
+[[nodiscard]] std::string frameVariant(const ResolvedMediaSource& source);
+
 // Thread-safe resolver mapping canonical `MediaAsset` references to either proxy streams
 // (during interactive preview when ready, enabled, and valid) or full-resolution original media
 // (unconditionally during `ResolveMode::Export`, or whenever proxy is disabled/missing/stale).

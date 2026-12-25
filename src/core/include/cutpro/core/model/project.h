@@ -3,6 +3,7 @@
 #include <cutpro/core/model/captions_and_templates.h>
 #include <cutpro/core/model/ids.h>
 #include <cutpro/core/model/media_asset.h>
+#include <cutpro/core/model/media_folder.h>
 #include <cutpro/core/model/sequence.h>
 #include <cutpro/core/result.h>
 #include <cutpro/core/version.h>
@@ -24,6 +25,7 @@ struct Project {
     std::optional<SequenceId> activeSequenceId;
     TemplateManifest templateManifest;
     std::vector<MulticamGroup> multicams;
+    std::vector<MediaFolder> mediaFolders;
 
     // Returns true if nesting `candidateNestedSequenceId` inside `hostSequenceId`
     // would form a direct or indirect cycle in the project's sequence graph.

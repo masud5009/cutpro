@@ -1203,6 +1203,7 @@ Rectangle {
                                             // Secondary corner badge text (at most 1 speed/special tag!)
                                             readonly property string primaryCornerTag: {
                                                 if (Boolean(modelData.isUnfilledPlaceholder)) return "SLOT"
+                                                if (Boolean(modelData.isFileMissing)) return "MISSING"
                                                 if (Boolean(modelData.isFreezeFrame)) return "HOLD"
                                                 if (Boolean(modelData.isSpeedRamp)) return "RAMP"
                                                 if (Boolean(modelData.hasCustomSpeed)) return String(modelData.speedLabel)

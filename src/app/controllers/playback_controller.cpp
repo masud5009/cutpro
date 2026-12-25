@@ -993,7 +993,7 @@ void PlaybackController::videoDecodeWorkerLoop(std::stop_token stopToken) {
 
             media::VideoDecoderOptions decodeOpts;
             decodeOpts.hwMode = media::HwAccelMode::Auto;
-            std::string variant = resolved.streamVariantTag;
+            std::string variant = media::frameVariant(resolved);
             if (!resolved.isProxy) {
                 // No more than the canvas can show: a 4K frame on a 1080p canvas needs a quarter of the memory
                 if (const auto it = shrink->files.find(asset.id); it != shrink->files.end()) {

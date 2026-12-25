@@ -21,6 +21,7 @@ add_library(cutpro_core STATIC
     model/custom_transition_preset.cpp
     model/caption_text.cpp
     model/image_edit.cpp
+    model/media_library.cpp
     model/design_catalog.cpp
     model/stock_catalog.cpp
     model/video_template_catalog.cpp
@@ -57,6 +58,7 @@ add_library(cutpro_core STATIC
     commands/template_commands.cpp
     commands/caption_commands.cpp
     commands/image_commands.cpp
+    commands/media_library_commands.cpp
     commands/matting_commands.cpp
     commands/color_grade_commands.cpp
     commands/nesting_commands.cpp
@@ -69,6 +71,7 @@ add_library(cutpro_core STATIC
     commands/video_fx_commands.cpp
     commands/clip_animation_commands.cpp
     serialization/project_serializer.cpp
+    serialization/project_collector.cpp
     serialization/template_serializer.cpp
     serialization/subtitle_io.cpp
     serialization/transition_preset_serializer.cpp

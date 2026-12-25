@@ -3,6 +3,7 @@
 #include <cutpro/core/model/color_grade_ops.h>
 
 #include <cutpro/core/math/clip_animation_evaluator.h>
+#include <cutpro/core/model/media_library.h>
 #include <cutpro/core/model/canvas_presets.h>
 
 #include <nlohmann/json.hpp>
@@ -3376,6 +3377,9 @@ template <typename E, std::size_t N>
     if (asset.beats.has_value()) {
         out["beats"] = Json{{"bpm", asset.beats->bpm}, {"samples", asset.beats->beatSamples}};
     }
+    if (!asset.folderId.empty()) {
+        out["folderId"] = asset.folderId.value();
+    }
     if (!asset.licenseNote.empty()) {
         out["licenseNote"] = asset.licenseNote;
     }
@@ -3515,6 +3519,9 @@ template <typename E, std::size_t N>
         const auto beats = beatGridFromJson(*it);
         if (!beats) return Err(beats.error().code, beats.error().message);
         asset.beats = beats.value();
+    }
+    if (const auto it = j.find("folderId"); it != j.end() && it->is_string()) {
+        asset.folderId = MediaFolderId(it->get<std::string>());
     }
     if (const auto it = j.find("licenseNote"); it != j.end() && !it->is_null()) {
         if (!it->is_string()) {
@@ -4135,7 +4142,11 @@ constexpr std::pair<MarkerColor, std::string_view> kMarkerColorNames[] = {
 
 } // namespace
 
-Result<std::string> serializeProjectToJson(const Project& project, int indent) {
+namespace {
+
+// `folder`: where the file is saved, so that a project that is moved together with its media finds
+// it again
+[[nodiscard]] Result<std::string> projectToJson(const Project& project, int indent, const std::filesystem::path& folder) {
     if (project.schemaVersion < 1 || project.schemaVersion > currentSchemaVersion()) {
         return Err(ErrorCode::UnsupportedSchemaVersion,
                    "Cannot serialize Project with unsupported schemaVersion " +
@@ -4168,6 +4179,18 @@ Result<std::string> serializeProjectToJson(const Project& project, int indent) {
     if (!project.multicams.empty()) {
         root["multicams"] = multicamsToJson(project.multicams);
     }
+    if (!project.mediaFolders.empty()) {
+        Json folders = Json::array();
+        for (const MediaFolder& f : project.mediaFolders) {
+            Json one{{"id", f.id.value()}, {"name", f.name}};
+            if (!f.parentId.empty()) one["parentId"] = f.parentId.value();
+            folders.push_back(std::move(one));
+        }
+        root["mediaFolders"] = std::move(folders);
+    }
+    if (!folder.empty()) {
+        root["savedIn"] = pathToUtf8String(folder);
+    }
 
     try {
         return root.dump(indent);
@@ -4176,7 +4199,7 @@ Result<std::string> serializeProjectToJson(const Project& project, int indent) {
     }
 }
 
-Result<Project> deserializeProjectFromJson(std::string_view jsonText) {
+[[nodiscard]] Result<Project> projectFromJson(std::string_view jsonText, std::filesystem::path* folder) {
     if (jsonText.empty()) {
         return Err(ErrorCode::ParseError, "Project JSON input is empty");
     }
@@ -4259,12 +4282,37 @@ Result<Project> deserializeProjectFromJson(std::string_view jsonText) {
         if (!groups) return Err(groups.error().code, groups.error().message);
         proj.multicams = std::move(groups.value());
     }
+    if (const auto it = root.find("mediaFolders"); it != root.end() && it->is_array()) {
+        for (const Json& f : *it) {
+            const auto id = requireString(f, "id", "MediaFolder");
+            if (!id) return Err(id.error().code, id.error().message);
+            const auto folderName = requireString(f, "name", "MediaFolder");
+            if (!folderName) return Err(folderName.error().code, folderName.error().message);
+            const auto parent = f.find("parentId");
+            proj.mediaFolders.push_back({MediaFolderId(id.value()), folderName.value(),
+                                         MediaFolderId(parent != f.end() && parent->is_string() ? parent->get<std::string>() : std::string())});
+        }
+    }
+    repairMediaFolders(proj);
+    if (const auto it = root.find("savedIn"); folder != nullptr && it != root.end() && it->is_string()) {
+        *folder = utf8StringToPath(it->get<std::string>());
+    }
 
     if (const auto dagRes = proj.validateSequenceGraph(); !dagRes) {
         return Err(dagRes.error().code, dagRes.error().message);
     }
 
     return proj;
+}
+
+} // namespace
+
+Result<std::string> serializeProjectToJson(const Project& project, int indent) {
+    return projectToJson(project, indent, {});
+}
+
+Result<Project> deserializeProjectFromJson(std::string_view jsonText) {
+    return projectFromJson(jsonText, nullptr);
 }
 
 Result<std::string> serializeClipToJson(const Clip& clip, int indent) {
@@ -4318,7 +4366,9 @@ Result<void> saveProjectToFile(const Project& project,
         return Err(ErrorCode::InvalidArgument, "Target project file path cannot be empty");
     }
 
-    const auto jsonRes = serializeProjectToJson(project, indent);
+    std::error_code folderError;
+    const std::filesystem::path folder = std::filesystem::absolute(filePath, folderError).parent_path();
+    const auto jsonRes = projectToJson(project, indent, folder);
     if (!jsonRes) {
         return Err(jsonRes.error().code, jsonRes.error().message);
     }
@@ -4388,7 +4438,12 @@ Result<Project> loadProjectFromFile(const std::filesystem::path& filePath) {
         return Err(ErrorCode::IoError, "I/O error while reading project file");
     }
 
-    return deserializeProjectFromJson(buffer.str());
+    std::filesystem::path savedIn;
+    auto project = projectFromJson(buffer.str(), &savedIn);
+    if (project) {
+        followMovedFolder(project.value(), savedIn, std::filesystem::absolute(filePath, ec).parent_path());
+    }
+    return project;
 }
 
 } // namespace cutpro::core

@@ -20,6 +20,7 @@
 #include "controllers/playback_controller.h"
 #include "controllers/preview_render_controller.h"
 #include "controllers/project_controller.h"
+#include "controllers/project_files_controller.h"
 #include "controllers/scopes_controller.h"
 #include "controllers/share_controller.h"
 #include "controllers/shortcut_controller.h"
@@ -33,6 +34,7 @@
 #include "viewmodels/inspector_model.h"
 #include "viewmodels/keyframe_graph_model.h"
 #include "viewmodels/media_bin_model.h"
+#include "viewmodels/media_browser_model.h"
 
 #include <QObject>
 
@@ -79,6 +81,8 @@ class AppWorkspace : public QObject {
     Q_PROPERTY(cutpro::app::FavoritesController* favorites READ favorites CONSTANT)
     Q_PROPERTY(cutpro::app::PerformanceController* performance READ performance CONSTANT)
     Q_PROPERTY(cutpro::app::PreviewRenderController* renders READ renders CONSTANT)
+    Q_PROPERTY(cutpro::app::MediaBrowserModel* mediaBrowser READ mediaBrowser CONSTANT)
+    Q_PROPERTY(cutpro::app::ProjectFilesController* files READ files CONSTANT)
 
 public:
     explicit AppWorkspace(std::filesystem::path appDataRoot = {}, QObject* parent = nullptr);
@@ -121,6 +125,8 @@ public:
     [[nodiscard]] FavoritesController* favorites() noexcept { return &favoritesController_; }
     [[nodiscard]] PerformanceController* performance() noexcept { return &performanceController_; }
     [[nodiscard]] PreviewRenderController* renders() noexcept { return &previewRenderController_; }
+    [[nodiscard]] MediaBrowserModel* mediaBrowser() noexcept { return &mediaBrowserModel_; }
+    [[nodiscard]] ProjectFilesController* files() noexcept { return &projectFilesController_; }
 
     // Stops all background audio, decode, export, proxy, and autosave threads cleanly before exit.
     void shutdown();
@@ -159,6 +165,8 @@ private:
     FavoritesController favoritesController_;
     PerformanceController performanceController_;
     PreviewRenderController previewRenderController_;
+    MediaBrowserModel mediaBrowserModel_;
+    ProjectFilesController projectFilesController_;
     bool shutDown_ = false;
 };
 

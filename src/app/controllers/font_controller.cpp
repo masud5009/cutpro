@@ -10,6 +10,7 @@
 #include <QMetaObject>
 #include <QSaveFile>
 
+#include <algorithm>
 #include <span>
 #include <utility>
 
@@ -113,11 +114,13 @@ bool FontController::importFontUrls(const QList<QUrl>& fileUrls) {
 
 void FontController::registerFont(const QByteArray& bytes,
                                   const QString& sourceName,
-                                  const QString& libraryFile) {
+                                  const QString& libraryFile,
+                                  bool quiet) {
     const auto families = render::FontRegistry::registerFont(
         std::span(reinterpret_cast<const std::uint8_t*>(bytes.constData()),
                   static_cast<std::size_t>(bytes.size())));
     if (!families) {
+        if (quiet) return;
         setStatus(QStringLiteral("%1: %2").arg(
                       sourceName, QString::fromStdString(families.error().message)),
                   true);
@@ -156,11 +159,33 @@ void FontController::registerFont(const QByteArray& bytes,
         customFiles_.insert(QString::fromStdString(family), fileName);
     }
     rebuildFamilies();
-    if (libraryFile.isEmpty()) {
+    if (libraryFile.isEmpty() && !quiet) {
         const QString first = QString::fromStdString(families->front());
         setStatus(QStringLiteral("Added font \"%1\"").arg(first), false);
         Q_EMIT fontImported(first);
     }
+}
+
+std::filesystem::path FontController::fileOf(const QString& family) const {
+    const QString name = customFiles_.value(family);
+    return name.isEmpty() ? std::filesystem::path{} : fontsDirectory() / name.toStdU16String();
+}
+
+void FontController::addFromFolder(const std::filesystem::path& folder) {
+    static constexpr qsizetype kMaxFiles = 64;
+    jobStarted();
+    worker_.start([this, dir = QDir(toQString(folder))] {
+        const QStringList files = dir.entryList(
+            {QStringLiteral("*.ttf"), QStringLiteral("*.otf"), QStringLiteral("*.ttc")}, QDir::Files, QDir::Name);
+        for (const QString& name : files.first(std::min(files.size(), kMaxFiles))) {
+            const QByteArray bytes = readFontFile(dir.filePath(name));
+            if (!bytes.isEmpty()) {
+                QMetaObject::invokeMethod(
+                    this, [this, bytes, name] { registerFont(bytes, name, QString(), true); }, Qt::QueuedConnection);
+            }
+        }
+        QMetaObject::invokeMethod(this, [this] { jobFinished(); }, Qt::QueuedConnection);
+    });
 }
 
 bool FontController::removeFont(const QString& family) {

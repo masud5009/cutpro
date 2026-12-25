@@ -164,6 +164,8 @@ Window {
                 exportDialog.open()
             }
             onRequestOpenConvertDialog: convertDialog.open()
+            onRequestMissingFiles: missingFilesDialog.open()
+            onRequestCollect: collectProjectDialog.open()
             onActionRequested: function(actionId) { root.runAction(actionId) }
         }
 
@@ -255,6 +257,8 @@ Window {
                         saveTemplateDialog.prepareForOpen()
                         saveTemplateDialog.open()
                     }
+                    onRequestMissingFiles: missingFilesDialog.open()
+                    onRequestCollect: collectProjectDialog.open()
                 }
 
                 ViewportPanel {
@@ -325,6 +329,19 @@ Window {
     ExportDialog {
         id: exportDialog
         anchors.centerIn: Overlay.overlay
+        workspace: root.workspace
+        onMissingFilesRequested: {
+            exportDialog.close()
+            missingFilesDialog.open()
+        }
+    }
+
+    MissingFilesDialog {
+        id: missingFilesDialog
+        workspace: root.workspace
+    }
+    CollectProjectDialog {
+        id: collectProjectDialog
         workspace: root.workspace
     }
 

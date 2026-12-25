@@ -4,6 +4,10 @@
 
 namespace cutpro::media {
 
+std::string frameVariant(const ResolvedMediaSource& source) {
+    return source.streamVariantTag + "@" + std::to_string(std::filesystem::hash_value(source.path));
+}
+
 MediaSourceResolver::MediaSourceResolver(std::shared_ptr<ProxyDiskCache> diskCache) noexcept
     : diskCache_(std::move(diskCache)) {}
 
