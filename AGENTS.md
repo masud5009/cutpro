@@ -121,3 +121,35 @@ Never write throwaway MVP shortcuts that require rewriting the project schema la
    - Passes **100% of `ctest`** tests, and
    - **Receives explicit user approval** — after every step passes compile + `ctest`, stop, report the results, and wait for user sign-off before beginning the next step.
 3. **RAII & Memory Safety**: Wrap all C/COM handles (`AVFormatContext*`, `AVCodecContext*`, `AVFrame*`, `AVPacket*`, `SwsContext*`, `SwrContext*`, `ID3D11Device*`) in custom smart-pointer deleters or `Microsoft::WRL::ComPtr`. Raw `new`/`delete` and manual `av_frame_free` cleanup paths are disallowed outside dedicated RAII wrappers.
+
+---
+
+## 6. Working Rules for Every Task
+
+- Read the existing code of the area first and reuse it. Do not build a second version of something that exists. Do not remove or weaken existing features or tests.
+- Implement the task completely: no placeholders, no TODOs, no fake buttons, no simulated results.
+- cutpro_core stays pure C++20 without Qt and FFmpeg. Engine libraries never include QtQuick, QtQml or QtWidgets.
+- No file access, probing, decoding, AI work or blocking waits on the UI thread. Background workers are bounded, can be cancelled with std::stop_token, and slow down during playback. The audio callback never allocates, locks or does I/O.
+- Every project edit can be undone and goes through ProjectController::executeCommand.
+- Project JSON stays at schemaVersion 1. New fields are optional, and old projects must still open unchanged.
+- Local file paths and per-file analysis data are removed when a .cptpl template is exported.
+- Every cache has a hard limit. With the 8 GB profile the whole app (private memory plus GPU memory) stays below 1.5 GB. The last measured peak was 954 MB in a Release build with three 4K layers.
+- Export always uses the original files, never proxies.
+- Everything is free, offline and deterministic: no paid APIs, no GPL, AGPL or non-commercial code or models. Never download a file or model or add a dependency without asking the user first. Record every new dependency or model in docs/THIRD_PARTY_LICENSES.md.
+- User interface: use Theme.qml and the Studio* components, monochrome icons through StudioIcon.qml plus assets/icons/<name>.svg, no emojis, short and plain English texts.
+- Windows-only APIs stay behind abstract interfaces.
+- Test gate: build without errors, /W4 warnings or QML warnings from CutPro code; 100% of ctest passes; "cutpro_app.exe --smoke-exit" returns 0 with empty stderr; "git diff --check" is clean. Add GoogleTest tests for all new behaviour. Never delete, skip or loosen a test to make it pass.
+- Try the new feature in the real running app, not only in tests.
+- When the gate passes, commit and push to main. Never force-push. Never commit build output, models, media files or secrets.
+- Then stop and report: what was added, files changed, real test results, manual check steps, and honest limits, including everything that was not tested. Never claim a check that was not run. Wait for the user before starting other work.
+
+### Build Commands (run from `D:\cutpro` in `cmd`)
+
+```bat
+call "C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools\VC\Auxiliary\Build\vcvars64.bat"
+cmake --build --preset local-debug
+ctest --preset local-debug --output-on-failure -j 6
+```
+
+- Running `build\debug\cutpro_app.exe` needs `D:\dev\Qt\6.8.3\msvc2022_64\bin` on `PATH`.
+- `CMakeUserPresets.json` is local and not in git.
