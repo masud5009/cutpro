@@ -312,6 +312,9 @@ Rectangle {
 
                             Layout.fillWidth: true
                             Layout.fillHeight: true
+                            Accessible.role: Accessible.Button
+                            Accessible.name: "Tab: " + String(subTabBtn.modelData.label)
+                            Accessible.onPressAction: panel.activeTabKey = String(subTabBtn.modelData.key)
 
                             Rectangle {
                                 anchors.fill: parent

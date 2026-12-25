@@ -5,6 +5,7 @@
 #include "controllers/background_removal_controller.h"
 #include "controllers/caption_controller.h"
 #include "controllers/clip_tools_controller.h"
+#include "controllers/color_match_controller.h"
 #include "controllers/color_preset_controller.h"
 #include "controllers/convert_controller.h"
 #include "controllers/export_controller.h"
@@ -61,6 +62,7 @@ class AppWorkspace : public QObject {
     Q_PROPERTY(cutpro::app::TransitionPresetController* transitionPresets READ transitionPresets CONSTANT)
     Q_PROPERTY(cutpro::app::TextPresetController* textPresets READ textPresets CONSTANT)
     Q_PROPERTY(cutpro::app::ColorPresetController* colorPresets READ colorPresets CONSTANT)
+    Q_PROPERTY(cutpro::app::ColorMatchController* colorMatch READ colorMatch CONSTANT)
     Q_PROPERTY(cutpro::app::FontController* fonts READ fonts CONSTANT)
     Q_PROPERTY(cutpro::app::CaptionController* captions READ captions CONSTANT)
     Q_PROPERTY(cutpro::app::BackgroundRemovalController* bgRemoval READ bgRemoval CONSTANT)
@@ -103,6 +105,7 @@ public:
     }
     [[nodiscard]] TextPresetController* textPresets() noexcept { return &textPresetController_; }
     [[nodiscard]] ColorPresetController* colorPresets() noexcept { return &colorPresetController_; }
+    [[nodiscard]] ColorMatchController* colorMatch() noexcept { return &colorMatchController_; }
     [[nodiscard]] FontController* fonts() noexcept { return &fontController_; }
     [[nodiscard]] CaptionController* captions() noexcept { return &captionController_; }
     [[nodiscard]] BackgroundRemovalController* bgRemoval() noexcept {
@@ -145,6 +148,7 @@ private:
     TransitionPresetController transitionPresetController_;
     TextPresetController textPresetController_;
     ColorPresetController colorPresetController_;
+    ColorMatchController colorMatchController_;
     FontController fontController_;
     CaptionController captionController_;
     BackgroundRemovalController bgRemovalController_;

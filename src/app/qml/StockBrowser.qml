@@ -73,6 +73,9 @@ ColumnLayout {
             required property var modelData
             width: grid.cellWidth
             height: grid.cellHeight
+            Accessible.role: Accessible.Button
+            Accessible.name: "Stock: " + String(cell.modelData.name)
+            Accessible.onPressAction: browser.library.addStock(cell.modelData.id, true)
 
             Rectangle {
                 anchors.fill: parent

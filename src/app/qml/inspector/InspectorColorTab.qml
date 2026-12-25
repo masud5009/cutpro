@@ -44,6 +44,10 @@ ColumnLayout {
         workspace: tab.workspace
     }
 
+    InspectorColorMatch {
+        workspace: tab.workspace
+    }
+
     StudioSectionCard {
         title: "Color Grading"
         iconName: "color-wheels"

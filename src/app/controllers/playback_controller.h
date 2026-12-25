@@ -88,6 +88,11 @@ class PlaybackController : public QObject {
     Q_PROPERTY(bool trimRightAtLimit READ trimRightAtLimit NOTIFY trimMonitorChanged)
     Q_PROPERTY(bool trimSyncLockClamped READ trimSyncLockClamped NOTIFY trimMonitorChanged)
 
+    // Side-by-side Reference | Matched Clip comparison before applying Match Color
+    Q_PROPERTY(bool isColorMatchMonitorActive READ isColorMatchMonitorActive NOTIFY colorMatchMonitorChanged)
+    Q_PROPERTY(QString colorMatchLeftLabel READ colorMatchLeftLabel NOTIFY colorMatchMonitorChanged)
+    Q_PROPERTY(QString colorMatchRightLabel READ colorMatchRightLabel NOTIFY colorMatchMonitorChanged)
+
 public:
     PlaybackController(ProjectController& projectController,
                        MediaBinModel& mediaBinModel,
@@ -200,6 +205,21 @@ public:
     // Shows the cameras left of the program picture. Empty: only the program.
     void setMulticamMonitor(std::optional<MulticamMonitor> monitor);
 
+    struct ColorMatchMonitor {
+        std::shared_ptr<const core::SequenceSnapshot> reference;
+        core::RationalTime referenceTime{0, core::kRate30};
+        std::string referenceLabel;
+        std::shared_ptr<const core::SequenceSnapshot> preview;
+        std::vector<core::TimeRange> targetRanges;
+        core::RationalTime fallbackPreviewTime{0, core::kRate30};
+        std::string previewLabel;
+    };
+    void setColorMatchMonitor(std::optional<ColorMatchMonitor> monitor);
+    void clearColorMatchMonitor();
+    [[nodiscard]] bool isColorMatchMonitorActive() const;
+    [[nodiscard]] QString colorMatchLeftLabel() const;
+    [[nodiscard]] QString colorMatchRightLabel() const;
+
     [[nodiscard]] bool isTrimMonitorActive() const;
     [[nodiscard]] QString trimToolBadge() const;
     [[nodiscard]] QString trimLeftLabel() const;
@@ -238,6 +258,7 @@ Q_SIGNALS:
     void audioControlsChanged();
     void sequenceAspectChanged();
     void trimMonitorChanged();
+    void colorMatchMonitorChanged();
     void viewChanged();
     void viewTimeChanged();
     void sourceTimeChanged();
@@ -297,6 +318,9 @@ private:
 
     mutable std::mutex multicamMonitorMutex_;
     std::optional<MulticamMonitor> multicamMonitor_;
+
+    mutable std::mutex colorMatchMonitorMutex_;
+    std::optional<ColorMatchMonitor> colorMatchMonitor_;
     // A frame can take longer than one tick, and a new request would drop the one in work
     std::atomic<bool> frameInWork_{false};
     bool frameWaiting_ = false;           // A tick came while a frame was in work

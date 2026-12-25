@@ -56,6 +56,9 @@ int main(int argc, char* argv[]) {
     engine.addImageProvider(
         QString::fromLatin1(cutpro::app::LibraryPreviews::kImageProviderId),
         workspace.library()->createImageProvider());
+    engine.addImageProvider(
+        QString::fromLatin1(cutpro::app::ColorMatchController::kImageProviderId),
+        workspace.colorMatch()->createImageProvider());
     engine.setInitialProperties(QVariantMap{
         {QStringLiteral("workspace"), QVariant::fromValue(&workspace)},
     });

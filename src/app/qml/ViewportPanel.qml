@@ -144,11 +144,12 @@ Rectangle {
 
             readonly property double stageMarginPx: 16.0
             readonly property bool trimming: panel.workspace.playback.isTrimMonitorActive
-            readonly property bool sourceShown: panel.workspace.playback.sourceActive && !stageContainer.trimming
+            readonly property bool colorMatching: panel.workspace.playback.isColorMatchMonitorActive && !stageContainer.trimming
+            readonly property bool sourceShown: panel.workspace.playback.sourceActive && !stageContainer.trimming && !stageContainer.colorMatching
             readonly property bool withSource: panel.workspace.playback.sourceOpen && panel.workspace.playback.sideBySide &&
-                                               !stageContainer.trimming
+                                               !stageContainer.trimming && !stageContainer.colorMatching
             // Everything but the plain program picture: the tools that work on the picture are off
-            readonly property bool dualActive: trimming || panel.workspace.multicam.viewOpen || sourceShown || withSource
+            readonly property bool dualActive: trimming || colorMatching || panel.workspace.multicam.viewOpen || sourceShown || withSource
             readonly property double seqAspect: Math.max(0.2, panel.workspace.playback.sequenceAspectRatio)
             readonly property double sourceAspect: Math.max(0.2, panel.workspace.playback.sourceAspectRatio)
             readonly property double effectiveAspect: withSource ? Math.max(seqAspect, sourceAspect) * 2.0
@@ -303,8 +304,114 @@ Rectangle {
                 MulticamView {
                     anchors.fill: parent
                     visible: panel.workspace.multicam.viewOpen && !stageContainer.trimming &&
-                             !stageContainer.sourceShown && !stageContainer.withSource
+                             !stageContainer.colorMatching && !stageContainer.sourceShown && !stageContainer.withSource
                     workspace: panel.workspace
+                }
+
+                // Side-by-side Match Color comparison overlay (Reference | Current Clip)
+                Item {
+                    anchors.fill: parent
+                    visible: stageContainer.colorMatching
+
+                    Rectangle {
+                        x: 0
+                        y: 0
+                        width: Math.max(2, Math.floor(parent.width * 0.5) - 1)
+                        height: parent.height
+                        color: "transparent"
+                        border.width: 1
+                        border.color: Theme.borderSubtle
+
+                        Rectangle {
+                            anchors.top: parent.top
+                            anchors.left: parent.left
+                            anchors.margins: 8
+                            radius: Theme.radiusBadge
+                            color: "#E012151C"
+                            border.color: Theme.borderStrong
+                            implicitWidth: cmLeftRow.implicitWidth + 14
+                            implicitHeight: 22
+
+                            RowLayout {
+                                id: cmLeftRow
+                                anchors.centerIn: parent
+                                spacing: 6
+
+                                Text {
+                                    text: "REFERENCE"
+                                    color: Theme.accent
+                                    font.family: Theme.fontUi
+                                    font.pixelSize: Theme.sizeMicro
+                                    font.weight: Font.Bold
+                                }
+
+                                Text {
+                                    visible: panel.workspace.playback.colorMatchLeftLabel.length > 0
+                                    text: panel.workspace.playback.colorMatchLeftLabel
+                                    textFormat: Text.PlainText
+                                    color: Theme.textPrimary
+                                    font.family: Theme.fontUi
+                                    font.pixelSize: Theme.sizeMicro
+                                    elide: Text.ElideRight
+                                    Layout.maximumWidth: 160
+                                }
+                            }
+                        }
+                    }
+
+                    Rectangle {
+                        x: Math.floor(parent.width * 0.5) - 1
+                        y: 0
+                        width: 1
+                        height: parent.height
+                        color: Theme.borderStrong
+                    }
+
+                    Rectangle {
+                        x: Math.floor(parent.width * 0.5) + 1
+                        y: 0
+                        width: Math.max(2, parent.width - Math.floor(parent.width * 0.5) - 1)
+                        height: parent.height
+                        color: "transparent"
+                        border.width: 1
+                        border.color: Theme.teal
+
+                        Rectangle {
+                            anchors.top: parent.top
+                            anchors.left: parent.left
+                            anchors.margins: 8
+                            radius: Theme.radiusBadge
+                            color: "#E012151C"
+                            border.color: Theme.borderStrong
+                            implicitWidth: cmRightRow.implicitWidth + 14
+                            implicitHeight: 22
+
+                            RowLayout {
+                                id: cmRightRow
+                                anchors.centerIn: parent
+                                spacing: 6
+
+                                Text {
+                                    text: "CURRENT"
+                                    color: Theme.teal
+                                    font.family: Theme.fontUi
+                                    font.pixelSize: Theme.sizeMicro
+                                    font.weight: Font.Bold
+                                }
+
+                                Text {
+                                    visible: panel.workspace.playback.colorMatchRightLabel.length > 0
+                                    text: panel.workspace.playback.colorMatchRightLabel
+                                    textFormat: Text.PlainText
+                                    color: Theme.textPrimary
+                                    font.family: Theme.fontUi
+                                    font.pixelSize: Theme.sizeMicro
+                                    elide: Text.ElideRight
+                                    Layout.maximumWidth: 180
+                                }
+                            }
+                        }
+                    }
                 }
 
                 // A file with sound only has no picture to show

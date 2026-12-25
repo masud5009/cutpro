@@ -16,6 +16,8 @@ add_library(cutpro_app_logic STATIC
     controllers/caption_controller.cpp
     controllers/clip_tools_controller.h
     controllers/clip_tools_controller.cpp
+    controllers/color_match_controller.h
+    controllers/color_match_controller.cpp
     controllers/color_preset_controller.h
     controllers/color_preset_controller.cpp
     controllers/convert_controller.h
@@ -157,6 +159,7 @@ qt_add_qml_module(cutpro_app
         qml/inspector/InspectorAnimTab.qml
         qml/inspector/InspectorAudioTab.qml
         qml/inspector/InspectorBasicTab.qml
+        qml/inspector/InspectorColorMatch.qml
         qml/inspector/InspectorColorPresets.qml
         qml/inspector/InspectorColorTab.qml
         qml/inspector/InspectorCleanupCard.qml

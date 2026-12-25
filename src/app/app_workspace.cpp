@@ -25,6 +25,7 @@ AppWorkspace::AppWorkspace(std::filesystem::path appDataRoot, QObject* parent)
       textPresetController_(projectController_, timelineController_, inspectorModel_),
       colorPresetController_(
           projectController_, timelineController_, [this]() { return playbackController_.currentTime(); }),
+      colorMatchController_(projectController_, playbackController_, timelineController_),
       fontController_(projectController_),
       captionController_(projectController_, playbackController_, timelineController_),
       bgRemovalController_(projectController_, playbackController_, timelineController_),
@@ -126,6 +127,7 @@ void AppWorkspace::shutdown() {
     captionController_.shutdown();
     transitionPresetController_.shutdown();
     textPresetController_.shutdown();
+    colorMatchController_.shutdown();
     colorPresetController_.shutdown();
     fontController_.shutdown();
     convertController_.shutdown();

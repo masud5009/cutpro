@@ -1225,6 +1225,9 @@ Rectangle {
                                             height: panel.laneHeight - 6
                                             radius: 5
                                             clip: true
+                                            Accessible.role: Accessible.Button
+                                            Accessible.name: "Clip: " + String(modelData.name)
+                                            Accessible.onPressAction: panel.workspace.timeline.selectClip(modelData.clipId)
 
                                             color: {
                                                 if (slotClipDropArea.containsDrag) return Theme.accentSubtle

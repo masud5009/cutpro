@@ -165,6 +165,9 @@ Rectangle {
         readonly property bool isCurrent: panel.activeRail === railBtn.railIndex
         Layout.fillWidth: true
         implicitHeight: 50
+        Accessible.role: Accessible.Button
+        Accessible.name: railBtn.label
+        Accessible.onPressAction: panel.activeRail = railBtn.railIndex
 
         Rectangle {
             anchors.fill: parent

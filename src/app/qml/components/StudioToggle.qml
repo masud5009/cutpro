@@ -12,6 +12,10 @@ Item {
 
     implicitHeight: 22
     implicitWidth: row.implicitWidth
+    Accessible.role: Accessible.CheckBox
+    Accessible.name: root.label
+    Accessible.checked: root.checked
+    Accessible.onPressAction: if (root.enabled) root.toggled(!root.checked)
 
     RowLayout {
         id: row

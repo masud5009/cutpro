@@ -24,6 +24,7 @@ add_executable(cutpro_core_tests
     core/keyframe_editor_test.cpp
     core/speed_ramp_test.cpp
     core/color_grade_test.cpp
+    core/color_match_test.cpp
     core/color_preset_test.cpp
     core/nest_adj_blend_test.cpp
     core/masks_and_tracking_test.cpp
@@ -238,6 +239,7 @@ add_executable(cutpro_app_tests
     app/app_mvp_workflow_test.cpp
     app/image_studio_test.cpp
     app/export_studio_test.cpp
+    app/color_match_app_test.cpp
     app/color_preset_app_test.cpp
     app/editing_studio_test.cpp
     app/video_tools_test.cpp

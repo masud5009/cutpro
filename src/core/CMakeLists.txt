@@ -6,6 +6,7 @@ add_library(cutpro_core STATIC
     math/curve_spline.cpp
     math/cube_lut.cpp
     math/auto_color_correction.cpp
+    math/color_match.cpp
     math/blend_math.cpp
     math/audio_dsp_math.cpp
     math/text_animation_evaluator.cpp

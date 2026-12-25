@@ -68,6 +68,7 @@ PlaybackController::PlaybackController(ProjectController& projectController,
     connect(&projectController_, &ProjectController::activeSequenceChanged, this, [this]() {
         pause();
         clearTrimMonitorState();
+        clearColorMatchMonitor();
         seekTime(core::RationalTime::fromSamples(0, 48000));
     });
 
@@ -75,6 +76,7 @@ PlaybackController::PlaybackController(ProjectController& projectController,
         closeSource();
         pause();
         clearTrimMonitorState();
+        clearColorMatchMonitor();
         frameCache_.clear();
         decoderPool_.clear();
         {
@@ -505,6 +507,67 @@ void PlaybackController::setMulticamMonitor(std::optional<MulticamMonitor> monit
     requestFrameRefresh();
 }
 
+void PlaybackController::setColorMatchMonitor(std::optional<ColorMatchMonitor> monitor) {
+    if (monitor.has_value() && (!monitor->reference || !monitor->preview)) {
+        monitor.reset();
+    }
+    if (monitor.has_value()) {
+        if (clock_.isPlaying()) {
+            pause();
+        }
+        if (sourceActive_) {
+            setSourceActive(false);
+        }
+    }
+    {
+        std::lock_guard<std::mutex> lock(colorMatchMonitorMutex_);
+        colorMatchMonitor_ = std::move(monitor);
+    }
+    if (!colorMatchMonitor_.has_value()) {
+        std::lock_guard<std::mutex> lock(latestFrameMutex_);
+        latestDualFrameDesc_.reset();
+    }
+    Q_EMIT colorMatchMonitorChanged();
+    requestFrameRefresh();
+}
+
+void PlaybackController::clearColorMatchMonitor() {
+    bool hadActive = false;
+    {
+        std::lock_guard<std::mutex> lock(colorMatchMonitorMutex_);
+        hadActive = colorMatchMonitor_.has_value();
+        colorMatchMonitor_.reset();
+    }
+    if (hadActive) {
+        {
+            std::lock_guard<std::mutex> lock(latestFrameMutex_);
+            latestDualFrameDesc_.reset();
+        }
+        Q_EMIT colorMatchMonitorChanged();
+        requestFrameRefresh();
+    }
+}
+
+bool PlaybackController::isColorMatchMonitorActive() const {
+    std::lock_guard<std::mutex> lock(colorMatchMonitorMutex_);
+    return colorMatchMonitor_.has_value() && colorMatchMonitor_->reference != nullptr &&
+           colorMatchMonitor_->preview != nullptr;
+}
+
+QString PlaybackController::colorMatchLeftLabel() const {
+    std::lock_guard<std::mutex> lock(colorMatchMonitorMutex_);
+    return colorMatchMonitor_.has_value()
+               ? QString::fromStdString(colorMatchMonitor_->referenceLabel)
+               : QStringLiteral("Reference");
+}
+
+QString PlaybackController::colorMatchRightLabel() const {
+    std::lock_guard<std::mutex> lock(colorMatchMonitorMutex_);
+    return colorMatchMonitor_.has_value()
+               ? QString::fromStdString(colorMatchMonitor_->previewLabel)
+               : QStringLiteral("Current Clip");
+}
+
 std::optional<core::TrimMonitorState> PlaybackController::currentTrimMonitorState() const {
     std::lock_guard<std::mutex> lock(trimMonitorMutex_);
     return trimMonitorState_;
@@ -918,7 +981,8 @@ void PlaybackController::videoDecodeWorkerLoop(std::stop_token stopToken) {
         std::shared_ptr<const core::SequenceSnapshot> of;
         std::unordered_map<core::AssetId, int> files;
     };
-    std::array<Shrinks, 2> shrinks;
+    // 0 = timeline, 1 = source, 2 = color match reference, 3 = color match preview
+    std::array<Shrinks, 4> shrinks;
     // One half of the double picture. The half that does not play is only made again when it changed.
     struct Half {
         std::shared_ptr<const core::SequenceSnapshot> of;
@@ -968,10 +1032,16 @@ void PlaybackController::videoDecodeWorkerLoop(std::stop_token stopToken) {
             std::lock_guard<std::mutex> lock(multicamMonitorMutex_);
             cameras = multicamMonitor_;
         }
+        std::optional<ColorMatchMonitor> colorMatch;
+        {
+            std::lock_guard<std::mutex> lock(colorMatchMonitorMutex_);
+            colorMatch = colorMatchMonitor_;
+        }
         bool cancelledMidFrame = false;
         const Shrinks* shrink = nullptr;
-        const auto shrinkFor = [&](const std::shared_ptr<const core::SequenceSnapshot>& of) {
-            Shrinks& s = shrinks[of == source ? 1 : 0];
+        const auto shrinkFor = [&](const std::shared_ptr<const core::SequenceSnapshot>& of, std::size_t slot = 0) {
+            const std::size_t idx = (slot > 0) ? slot : (of == source ? 1U : 0U);
+            Shrinks& s = shrinks[std::min<std::size_t>(idx, shrinks.size() - 1U)];
             if (s.of != of) {
                 s = {of, core::previewShrinks(*of)};
             }
@@ -1083,6 +1153,67 @@ void PlaybackController::videoDecodeWorkerLoop(std::stop_token stopToken) {
                 std::lock_guard<std::mutex> lock(latestFrameMutex_);
                 latestDualFrameDesc_ = std::move(dual);
             }
+        } else if (colorMatch.has_value() && colorMatch->reference && colorMatch->preview && !ofSource) {
+            const render::PreviewScale refScale =
+                (colorMatch->reference->height() > 720) ? std::max(scale, render::PreviewScale::Half) : scale;
+            const render::PreviewScale prevScale =
+                (colorMatch->preview->height() > 720) ? std::max(scale, render::PreviewScale::Half) : scale;
+
+            shrinkFor(colorMatch->reference, 2U);
+            auto leftDesc = std::make_shared<render::RenderFrameDescriptor>(
+                render::RenderGraphCompiler::compileWithHints(
+                    *colorMatch->reference,
+                    middleOfFrame(colorMatch->referenceTime, colorMatch->reference->frameRate()),
+                    refScale,
+                    decodePreviewFrame,
+                    core::ColorRGBA{0.0f, 0.0f, 0.0f, 1.0f},
+                    lookupPreviewMatte));
+
+            std::shared_ptr<render::RenderFrameDescriptor> rightDesc;
+            if (!cancelledMidFrame) {
+                bool playheadInsideTarget = false;
+                for (const core::TimeRange& r : colorMatch->targetRanges) {
+                    if (req.targetTime >= r.start() && req.targetTime < r.end()) {
+                        playheadInsideTarget = true;
+                        break;
+                    }
+                }
+                const core::RationalTime rightTime =
+                    playheadInsideTarget ? req.targetTime : colorMatch->fallbackPreviewTime;
+
+                shrinkFor(colorMatch->preview, 3U);
+                rightDesc = std::make_shared<render::RenderFrameDescriptor>(
+                    render::RenderGraphCompiler::compileWithHints(
+                        *colorMatch->preview,
+                        rightTime,
+                        prevScale,
+                        decodePreviewFrame,
+                        core::ColorRGBA{0.0f, 0.0f, 0.0f, 1.0f},
+                        lookupPreviewMatte));
+            }
+
+            if (cancelledMidFrame || stopToken.stop_requested() || !rightDesc) {
+                continue;
+            }
+
+            const std::uint32_t paneH = std::max(leftDesc->targetHeight, rightDesc->targetHeight);
+            const double leftAspect =
+                static_cast<double>(leftDesc->targetWidth) / std::max(1U, leftDesc->targetHeight);
+            const double rightAspect =
+                static_cast<double>(rightDesc->targetWidth) / std::max(1U, rightDesc->targetHeight);
+            const double widest = std::max(leftAspect, rightAspect);
+
+            auto dual = std::make_shared<render::DualRenderFrameDescriptor>();
+            dual->targetWidth =
+                std::max<std::uint32_t>(4U, static_cast<std::uint32_t>(std::lround(paneH * widest)) * 2U + 4U);
+            dual->targetHeight = std::max<std::uint32_t>(2U, paneH);
+            dual->clearColor = core::ColorRGBA{0.024f, 0.028f, 0.038f, 1.0f};
+            dual->leftFrame = std::move(leftDesc);
+            dual->rightFrame = rightDesc;
+
+            std::lock_guard<std::mutex> lock(latestFrameMutex_);
+            latestFrameDesc_ = std::move(rightDesc);
+            latestDualFrameDesc_ = std::move(dual);
         } else if (source != nullptr && sideBySide_.load(std::memory_order_acquire)) {
             const std::array<std::shared_ptr<const core::SequenceSnapshot>, 2> sides{source, snapshot};
             const std::size_t playing = ofSource ? 0 : 1;
