@@ -966,6 +966,11 @@ void auditSequenceFeatures(const Project& project,
                               "Object Removal",
                               "Object removal on clip '" + cname + "' at " + atTc + " is not carried.");
             }
+            if (clip.beauty.active()) {
+                addReportItem(report,
+                              "Retouch & Makeup",
+                              "Face retouch, body retouch, and makeup on clip '" + cname + "' at " + atTc + " is not carried.");
+            }
             if (clip.follow.has_value()) {
                 addReportItem(report,
                               "Object Follow",

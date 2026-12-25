@@ -28,6 +28,7 @@ constexpr AttributeName kAttributeNames[] = {
     {core::ClipAttribute::Speed, "Speed"},
     {core::ClipAttribute::Audio, "Volume and sound"},
     {core::ClipAttribute::TextStyle, "Text style"},
+    {core::ClipAttribute::Beauty, "Face, body and makeup"},
 };
 
 [[nodiscard]] QString shortDuration(double seconds) {

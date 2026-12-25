@@ -547,6 +547,8 @@ ColumnLayout {
         }
     }
 
+    InspectorBeautyCard { workspace: tab.workspace }
+
     InspectorObjectRemovalCard { workspace: tab.workspace }
 
     InspectorCleanupCard { workspace: tab.workspace }

@@ -4,6 +4,7 @@
 #include <cutpro/core/model/clip_placement.h>
 #include <cutpro/core/timeline/audio_ops.h>
 
+#include <QColor>
 #include <QMetaObject>
 #include <QPointF>
 #include <QPointer>
@@ -138,6 +139,7 @@ VideoToolsController::VideoToolsController(ProjectController& projectController,
         analyzer_.setPlaybackActive(playing);
         tracker_.setPlaybackActive(playing);
         objectRemover_.setPlaybackActive(playing);
+        faceAnalyzer_.setPlaybackActive(playing);
     });
     connect(&playbackController_, &PlaybackController::playheadChanged, this, [this] {
         if (marking_ != 0 && markedVideo().clip == nullptr) {
@@ -1965,6 +1967,460 @@ void VideoToolsController::reportRemovalProgress(const ai::ObjectRemovalProgress
             Q_EMIT statusChanged();
         },
         Qt::QueuedConnection);
+}
+
+// ---- Face retouch, body retouch & makeup --------------------------------------------------------
+
+namespace {
+
+[[nodiscard]] QString colorToHex(core::ColorRGBA c) {
+    const QColor qc = QColor::fromRgbF(std::clamp(c.r, 0.0f, 1.0f),
+                                       std::clamp(c.g, 0.0f, 1.0f),
+                                       std::clamp(c.b, 0.0f, 1.0f));
+    return qc.name(QColor::HexRgb).toUpper();
+}
+
+[[nodiscard]] std::optional<core::ColorRGBA> hexToColor(const QString& hex) {
+    const QColor qc(hex);
+    if (!qc.isValid()) {
+        return std::nullopt;
+    }
+    return core::ColorRGBA{
+        static_cast<float>(qc.redF()),
+        static_cast<float>(qc.greenF()),
+        static_cast<float>(qc.blueF()),
+        1.0f,
+    };
+}
+
+} // namespace
+
+bool VideoToolsController::changeBeauty(const char* what,
+                                        const char* mergeKey,
+                                        const std::function<void(core::VideoBeautySettings&)>& change) {
+    const At at = selectedVideo();
+    if (at.clip == nullptr || at.track->locked) {
+        return false;
+    }
+    core::VideoBeautySettings next = at.clip->beauty;
+    change(next);
+    core::sanitizeVideoBeautySettings(next);
+    if (next == at.clip->beauty) {
+        return false;
+    }
+    const std::string key = (mergeKey != nullptr && mergeKey[0] != '\0')
+                                ? std::string(mergeKey) + "." + std::to_string(adjustSerial_)
+                                : std::string();
+    const bool ok = projectController_.executeCommand(
+        std::make_unique<core::SetClipSmartVideoCommand>(
+            at.sequence->id, at.clip->id, std::move(next), key, what));
+    if (ok) {
+        playbackController_.requestFrameRefresh();
+    }
+    return ok;
+}
+
+bool VideoToolsController::beautyEnabled() const {
+    const At at = selectedVideo();
+    return at.clip != nullptr && at.clip->beauty.enabled;
+}
+
+void VideoToolsController::setBeautyEnabled(bool on) {
+    (void)changeBeauty(on ? "Enable Retouch & Makeup" : "Disable Retouch & Makeup",
+                       "",
+                       [on](auto& b) { b.enabled = on; });
+}
+
+bool VideoToolsController::beautyHasTracks() const {
+    const At at = selectedVideo();
+    return at.clip != nullptr && at.clip->beauty.hasTracks();
+}
+
+bool VideoToolsController::beautyIsIdentity() const {
+    const At at = selectedVideo();
+    return at.clip == nullptr || at.clip->beauty.isIdentity();
+}
+
+QVariantList VideoToolsController::beautyFaceOptions() const {
+    QVariantList out;
+    out.push_back(QVariantMap{{QStringLiteral("id"), -1}, {QStringLiteral("label"), QStringLiteral("All Faces")}});
+    const At at = selectedVideo();
+    if (at.clip == nullptr) {
+        return out;
+    }
+    for (const core::TrackedFaceTrack& track : at.clip->beauty.tracks) {
+        if (track.samples.empty()) {
+            continue;
+        }
+        const QString label = track.label.empty()
+                                  ? QStringLiteral("Face %1").arg(track.id + 1)
+                                  : QString::fromStdString(track.label);
+        out.push_back(QVariantMap{{QStringLiteral("id"), track.id}, {QStringLiteral("label"), label}});
+    }
+    return out;
+}
+
+int VideoToolsController::beautyTargetFaceId() const {
+    const At at = selectedVideo();
+    return at.clip != nullptr ? at.clip->beauty.targetFaceId : -1;
+}
+
+void VideoToolsController::setBeautyTargetFaceId(int faceId) {
+    (void)changeBeauty("Choose Retouch Face",
+                       "",
+                       [faceId](auto& b) { b.targetFaceId = faceId < 0 ? -1 : faceId; });
+}
+
+bool VideoToolsController::beautyBodyAvailable() const {
+    const At at = selectedVideo();
+    return at.clip == nullptr || at.clip->beauty.bodyAvailable;
+}
+
+QString VideoToolsController::beautyBodyUnavailableReason() const {
+    const At at = selectedVideo();
+    return at.clip != nullptr ? QString::fromStdString(at.clip->beauty.bodyUnavailableReason) : QString();
+}
+
+double VideoToolsController::faceSmooth() const {
+    const At at = selectedVideo();
+    return at.clip != nullptr ? at.clip->beauty.face.smooth : 0.0;
+}
+void VideoToolsController::setFaceSmooth(double value) {
+    const auto v = static_cast<float>(std::clamp(value, 0.0, 1.0));
+    (void)changeBeauty("Smooth Skin", "beauty.face.smooth", [v](auto& b) { b.face.smooth = v; });
+}
+
+double VideoToolsController::faceEvenTone() const {
+    const At at = selectedVideo();
+    return at.clip != nullptr ? at.clip->beauty.face.evenTone : 0.0;
+}
+void VideoToolsController::setFaceEvenTone(double value) {
+    const auto v = static_cast<float>(std::clamp(value, 0.0, 1.0));
+    (void)changeBeauty("Even Skin Tone", "beauty.face.evenTone", [v](auto& b) { b.face.evenTone = v; });
+}
+
+double VideoToolsController::faceBrighten() const {
+    const At at = selectedVideo();
+    return at.clip != nullptr ? at.clip->beauty.face.brighten : 0.0;
+}
+void VideoToolsController::setFaceBrighten(double value) {
+    const auto v = static_cast<float>(std::clamp(value, 0.0, 1.0));
+    (void)changeBeauty("Brighten Skin", "beauty.face.brighten", [v](auto& b) { b.face.brighten = v; });
+}
+
+double VideoToolsController::faceDarkCircles() const {
+    const At at = selectedVideo();
+    return at.clip != nullptr ? at.clip->beauty.darkCircles : 0.0;
+}
+void VideoToolsController::setFaceDarkCircles(double value) {
+    const auto v = static_cast<float>(std::clamp(value, 0.0, 1.0));
+    (void)changeBeauty("Reduce Dark Circles", "beauty.face.darkCircles", [v](auto& b) { b.darkCircles = v; });
+}
+
+double VideoToolsController::faceBrightenEyes() const {
+    const At at = selectedVideo();
+    return at.clip != nullptr ? at.clip->beauty.face.brightenEyes : 0.0;
+}
+void VideoToolsController::setFaceBrightenEyes(double value) {
+    const auto v = static_cast<float>(std::clamp(value, 0.0, 1.0));
+    (void)changeBeauty("Brighten Eyes", "beauty.face.brightenEyes", [v](auto& b) { b.face.brightenEyes = v; });
+}
+
+double VideoToolsController::faceWhitenTeeth() const {
+    const At at = selectedVideo();
+    return at.clip != nullptr ? at.clip->beauty.face.whitenTeeth : 0.0;
+}
+void VideoToolsController::setFaceWhitenTeeth(double value) {
+    const auto v = static_cast<float>(std::clamp(value, 0.0, 1.0));
+    (void)changeBeauty("Whiten Teeth", "beauty.face.whitenTeeth", [v](auto& b) { b.face.whitenTeeth = v; });
+}
+
+double VideoToolsController::faceSlimFace() const {
+    const At at = selectedVideo();
+    return at.clip != nullptr ? at.clip->beauty.face.slimFace : 0.0;
+}
+void VideoToolsController::setFaceSlimFace(double value) {
+    const auto v = static_cast<float>(std::clamp(value, 0.0, 1.0));
+    (void)changeBeauty("Slim Face", "beauty.face.slimFace", [v](auto& b) { b.face.slimFace = v; });
+}
+
+double VideoToolsController::faceEnlargeEyes() const {
+    const At at = selectedVideo();
+    return at.clip != nullptr ? at.clip->beauty.face.enlargeEyes : 0.0;
+}
+void VideoToolsController::setFaceEnlargeEyes(double value) {
+    const auto v = static_cast<float>(std::clamp(value, 0.0, 1.0));
+    (void)changeBeauty("Eye Size", "beauty.face.enlargeEyes", [v](auto& b) { b.face.enlargeEyes = v; });
+}
+
+double VideoToolsController::faceNoseSize() const {
+    const At at = selectedVideo();
+    return at.clip != nullptr ? at.clip->beauty.noseSize : 0.0;
+}
+void VideoToolsController::setFaceNoseSize(double value) {
+    const auto v = static_cast<float>(std::clamp(value, -1.0, 1.0));
+    (void)changeBeauty("Nose Size", "beauty.face.noseSize", [v](auto& b) { b.noseSize = v; });
+}
+
+QVariantList VideoToolsController::makeupPresets() const {
+    QVariantList out;
+    for (const core::MakeupPresetSpec& p : core::builtInMakeupPresets()) {
+        out.push_back(QVariantMap{
+            {QStringLiteral("id"), QString::fromUtf8(p.id)},
+            {QStringLiteral("name"), QString::fromUtf8(p.name)},
+        });
+    }
+    return out;
+}
+
+QString VideoToolsController::makeupPresetId() const {
+    const At at = selectedVideo();
+    return at.clip != nullptr ? QString::fromStdString(at.clip->beauty.makeup.presetId) : QString();
+}
+
+bool VideoToolsController::applyMakeupPreset(const QString& presetId) {
+    const core::MakeupPresetSpec* preset = core::findMakeupPreset(presetId.toStdString());
+    if (preset == nullptr) {
+        return false;
+    }
+    return changeBeauty("Apply Makeup Look", "", [preset](auto& b) {
+        b.makeup = preset->settings;
+    });
+}
+
+QString VideoToolsController::lipstickColor() const {
+    const At at = selectedVideo();
+    return colorToHex(at.clip != nullptr ? at.clip->beauty.makeup.lipstickColor
+                                         : core::VideoMakeupSettings{}.lipstickColor);
+}
+void VideoToolsController::setLipstickColor(const QString& hex) {
+    const auto c = hexToColor(hex);
+    if (!c) return;
+    (void)changeBeauty("Lipstick Color", "beauty.makeup.lipColor", [c](auto& b) {
+        b.makeup.lipstickColor = *c;
+        b.makeup.presetId.clear();
+    });
+}
+double VideoToolsController::lipstickStrength() const {
+    const At at = selectedVideo();
+    return at.clip != nullptr ? at.clip->beauty.makeup.lipstickStrength : 0.0;
+}
+void VideoToolsController::setLipstickStrength(double value) {
+    const auto v = static_cast<float>(std::clamp(value, 0.0, 1.0));
+    (void)changeBeauty("Lipstick", "beauty.makeup.lip", [v](auto& b) {
+        b.makeup.lipstickStrength = v;
+        b.makeup.presetId.clear();
+    });
+}
+
+QString VideoToolsController::blushColor() const {
+    const At at = selectedVideo();
+    return colorToHex(at.clip != nullptr ? at.clip->beauty.makeup.blushColor
+                                         : core::VideoMakeupSettings{}.blushColor);
+}
+void VideoToolsController::setBlushColor(const QString& hex) {
+    const auto c = hexToColor(hex);
+    if (!c) return;
+    (void)changeBeauty("Blush Color", "beauty.makeup.blushColor", [c](auto& b) {
+        b.makeup.blushColor = *c;
+        b.makeup.presetId.clear();
+    });
+}
+double VideoToolsController::blushStrength() const {
+    const At at = selectedVideo();
+    return at.clip != nullptr ? at.clip->beauty.makeup.blushStrength : 0.0;
+}
+void VideoToolsController::setBlushStrength(double value) {
+    const auto v = static_cast<float>(std::clamp(value, 0.0, 1.0));
+    (void)changeBeauty("Blush", "beauty.makeup.blush", [v](auto& b) {
+        b.makeup.blushStrength = v;
+        b.makeup.presetId.clear();
+    });
+}
+
+QString VideoToolsController::eyeShadowColor() const {
+    const At at = selectedVideo();
+    return colorToHex(at.clip != nullptr ? at.clip->beauty.makeup.eyeShadowColor
+                                         : core::VideoMakeupSettings{}.eyeShadowColor);
+}
+void VideoToolsController::setEyeShadowColor(const QString& hex) {
+    const auto c = hexToColor(hex);
+    if (!c) return;
+    (void)changeBeauty("Eye Shadow Color", "beauty.makeup.shadowColor", [c](auto& b) {
+        b.makeup.eyeShadowColor = *c;
+        b.makeup.presetId.clear();
+    });
+}
+double VideoToolsController::eyeShadowStrength() const {
+    const At at = selectedVideo();
+    return at.clip != nullptr ? at.clip->beauty.makeup.eyeShadowStrength : 0.0;
+}
+void VideoToolsController::setEyeShadowStrength(double value) {
+    const auto v = static_cast<float>(std::clamp(value, 0.0, 1.0));
+    (void)changeBeauty("Eye Shadow", "beauty.makeup.shadow", [v](auto& b) {
+        b.makeup.eyeShadowStrength = v;
+        b.makeup.presetId.clear();
+    });
+}
+
+QString VideoToolsController::eyebrowColor() const {
+    const At at = selectedVideo();
+    return colorToHex(at.clip != nullptr ? at.clip->beauty.makeup.eyebrowColor
+                                         : core::VideoMakeupSettings{}.eyebrowColor);
+}
+void VideoToolsController::setEyebrowColor(const QString& hex) {
+    const auto c = hexToColor(hex);
+    if (!c) return;
+    (void)changeBeauty("Eyebrow Color", "beauty.makeup.browColor", [c](auto& b) {
+        b.makeup.eyebrowColor = *c;
+        b.makeup.presetId.clear();
+    });
+}
+double VideoToolsController::eyebrowStrength() const {
+    const At at = selectedVideo();
+    return at.clip != nullptr ? at.clip->beauty.makeup.eyebrowStrength : 0.0;
+}
+void VideoToolsController::setEyebrowStrength(double value) {
+    const auto v = static_cast<float>(std::clamp(value, 0.0, 1.0));
+    (void)changeBeauty("Eyebrows", "beauty.makeup.brow", [v](auto& b) {
+        b.makeup.eyebrowStrength = v;
+        b.makeup.presetId.clear();
+    });
+}
+
+double VideoToolsController::bodySlim() const {
+    const At at = selectedVideo();
+    return at.clip != nullptr ? at.clip->beauty.body.slim : 0.0;
+}
+void VideoToolsController::setBodySlim(double value) {
+    const auto v = static_cast<float>(std::clamp(value, -1.0, 1.0));
+    (void)changeBeauty("Slim Body", "beauty.body.slim", [v](auto& b) { b.body.slim = v; });
+}
+
+double VideoToolsController::bodyWaist() const {
+    const At at = selectedVideo();
+    return at.clip != nullptr ? at.clip->beauty.body.waist : 0.0;
+}
+void VideoToolsController::setBodyWaist(double value) {
+    const auto v = static_cast<float>(std::clamp(value, -1.0, 1.0));
+    (void)changeBeauty("Slim Waist", "beauty.body.waist", [v](auto& b) { b.body.waist = v; });
+}
+
+double VideoToolsController::bodyLegs() const {
+    const At at = selectedVideo();
+    return at.clip != nullptr ? at.clip->beauty.body.legs : 0.0;
+}
+void VideoToolsController::setBodyLegs(double value) {
+    const auto v = static_cast<float>(std::clamp(value, -1.0, 1.0));
+    (void)changeBeauty("Longer Legs", "beauty.body.legs", [v](auto& b) { b.body.legs = v; });
+}
+
+double VideoToolsController::bodyShoulders() const {
+    const At at = selectedVideo();
+    return at.clip != nullptr ? at.clip->beauty.body.shoulders : 0.0;
+}
+void VideoToolsController::setBodyShoulders(double value) {
+    const auto v = static_cast<float>(std::clamp(value, -1.0, 1.0));
+    (void)changeBeauty("Shoulders", "beauty.body.shoulders", [v](auto& b) { b.body.shoulders = v; });
+}
+
+bool VideoToolsController::analyzeFacesForBeauty() {
+    const At video = selectedVideo();
+    const auto shot = shotOf(video);
+    if (busy() || !shot || video.asset == nullptr) {
+        return false;
+    }
+    const core::TimeRange span = clampedRemovalSourceSpan(*video.clip, *video.asset);
+    const int rot = shot->video.rotationDegrees;
+    const std::filesystem::path file = shot->file;
+    const std::filesystem::path original = shot->original;
+    return runJob(
+        QStringLiteral("beauty"),
+        QStringLiteral("Finding and following faces"),
+        [this, shot, file, original, span, rot](std::stop_token stop) -> Finish {
+            std::unique_ptr<ai::IFaceFinder> finder = makeFaceFinder_ ? makeFaceFinder_() : nullptr;
+            if (!finder) {
+                return [this] {
+                    setStatus(QStringLiteral("beauty"),
+                              QStringLiteral("No face detector is available on this system."),
+                              true);
+                };
+            }
+            auto res = faceAnalyzer_.analyzeClip(
+                file,
+                span,
+                rot,
+                finder.get(),
+                [this](const ai::SmartVideoProgress& p) { report(p.progress01, p.pausedForPlayback); },
+                stop);
+            if (!res) {
+                return [this,
+                        text = messageOf(res.error()),
+                        stopped = res.error().code == core::ErrorCode::Cancelled] {
+                    setStatus(QStringLiteral("beauty"), text, !stopped);
+                };
+            }
+            const auto sig = core::captureMediaFileSignature(original);
+            return [this, shot, out = std::move(res.value()), sig]() mutable {
+                const At at = find(shot->sequenceId, shot->clip.id);
+                if (at.clip == nullptr || at.track->locked || at.clip->source != shot->clip.source) {
+                    setStatus(QStringLiteral("beauty"),
+                              QStringLiteral("The clip changed in the meantime. Please try again."),
+                              true);
+                    return;
+                }
+                core::VideoBeautySettings next = at.clip->beauty;
+                next.tracks = std::move(out.tracks);
+                next.bodyAvailable = out.bodyAvailable;
+                next.bodyUnavailableReason = std::move(out.bodyUnavailableReason);
+                next.sourceFileSizeSnapshot = sig.first;
+                next.sourceLastWriteTicksSnapshot = sig.second;
+                if (next.targetFaceId >= 0) {
+                    const bool exists = std::any_of(
+                        next.tracks.begin(), next.tracks.end(), [&](const auto& t) {
+                            return t.id == next.targetFaceId;
+                        });
+                    if (!exists) {
+                        next.targetFaceId = -1;
+                    }
+                }
+                const std::size_t count = next.tracks.size();
+                if (projectController_.executeCommand(std::make_unique<core::SetClipSmartVideoCommand>(
+                        shot->sequenceId,
+                        shot->clip.id,
+                        std::move(next),
+                        std::string(),
+                        "Find & Follow Faces"))) {
+                    playbackController_.requestFrameRefresh();
+                    setStatus(QStringLiteral("beauty"),
+                              count == 1U
+                                  ? QStringLiteral("1 face followed across the clip.")
+                                  : QStringLiteral("%1 faces followed across the clip.").arg(count),
+                              false);
+                }
+            };
+        });
+}
+
+bool VideoToolsController::resetBeauty() {
+    return changeBeauty("Reset Retouch & Makeup", "", [](auto& b) {
+        b.face = core::FaceRetouch{};
+        b.darkCircles = 0.0f;
+        b.noseSize = 0.0f;
+        b.makeup = core::VideoMakeupSettings{};
+        b.body = core::BodyRetouch{};
+    });
+}
+
+bool VideoToolsController::clearBeautyTracks() {
+    return changeBeauty("Clear Face Tracks", "", [](auto& b) {
+        b.tracks.clear();
+        b.targetFaceId = -1;
+        b.bodyAvailable = true;
+        b.bodyUnavailableReason.clear();
+        b.sourceFileSizeSnapshot = 0;
+        b.sourceLastWriteTicksSnapshot = 0;
+    });
 }
 
 // ---- The worker ---------------------------------------------------------------------------------

@@ -57,6 +57,9 @@ namespace {
     }
     set |= bit(ClipAttribute::Blend) | bit(ClipAttribute::Color) | bit(ClipAttribute::Effects) |
            bit(ClipAttribute::Masks);
+    if (std::holds_alternative<MediaClipSource>(clip.source)) {
+        set |= bit(ClipAttribute::Beauty);
+    }
     if (!std::holds_alternative<AdjustmentLayerSource>(clip.source)) {
         set |= bit(ClipAttribute::Transform) | bit(ClipAttribute::Animation);
     }
@@ -73,6 +76,7 @@ namespace {
     mark(ClipAttribute::Transform, c.transform != fresh.transform);
     mark(ClipAttribute::Blend, c.opacity != fresh.opacity || c.blendMode != fresh.blendMode);
     mark(ClipAttribute::Color, c.colorGrade != fresh.colorGrade);
+    mark(ClipAttribute::Beauty, c.beauty.choicesOnly() != fresh.beauty.choicesOnly());
     mark(ClipAttribute::Effects, !c.effects.empty() || c.cleanup.noiseReduction > 0.0f);
     mark(ClipAttribute::Masks, !c.masks.empty());
     const auto* text = std::get_if<TextClipSource>(&c.source);
@@ -177,6 +181,10 @@ std::vector<std::string> clearMediaMeasurements(Clip& clip) {
     if (clip.objectRemoval.enabled || clip.objectRemoval.hasMarks()) {
         clip.objectRemoval = clip.objectRemoval.choicesOnly();
         dropped.emplace_back("object removal");
+    }
+    if (clip.beauty.hasTracks()) {
+        clip.beauty = clip.beauty.choicesOnly();
+        dropped.emplace_back("face tracking");
     }
     if (clip.audioSettings.loudness.enabled) {
         clip.audioSettings.loudness = LoudnessSettings{};
@@ -393,6 +401,15 @@ Result<std::size_t> pasteClipAttributes(Project& project,
             c.blendMode = from.blendMode;
         }
         if (has(ClipAttribute::Color)) c.colorGrade = from.colorGrade;
+        if (has(ClipAttribute::Beauty)) {
+            VideoBeautySettings pasted = from.beauty.choicesOnly();
+            pasted.tracks = c.beauty.tracks;
+            pasted.bodyAvailable = c.beauty.bodyAvailable;
+            pasted.bodyUnavailableReason = c.beauty.bodyUnavailableReason;
+            pasted.sourceFileSizeSnapshot = c.beauty.sourceFileSizeSnapshot;
+            pasted.sourceLastWriteTicksSnapshot = c.beauty.sourceLastWriteTicksSnapshot;
+            c.beauty = std::move(pasted);
+        }
         if (has(ClipAttribute::Effects)) {
             c.effects = ids.effects(from.effects);
             c.cleanup.noiseReduction = from.cleanup.noiseReduction;

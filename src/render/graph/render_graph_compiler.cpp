@@ -459,6 +459,21 @@ void compileSingleClipLayers(const core::SequenceSnapshot& seq,
             item.cleanup = std::move(cleanup);
         }
 
+        if (clip.beauty.active() && !isStill) {
+            auto activeFaces = core::evaluateVideoFaces(clip.beauty, item.videoFrame->pts);
+            if (!activeFaces.empty()) {
+                BeautyRenderParams bp;
+                bp.face = clip.beauty.face;
+                bp.darkCircles = clip.beauty.darkCircles;
+                bp.noseSize = clip.beauty.noseSize;
+                bp.makeup = clip.beauty.makeup;
+                bp.body = clip.beauty.body;
+                bp.bodyEnabled = clip.beauty.bodyAvailable && clip.beauty.hasBodyChanges();
+                bp.faces = std::move(activeFaces);
+                item.beauty = std::move(bp);
+            }
+        }
+
         // Video Stabilization (`PlanarPointMotionTracker` 4-DOF trajectory + auto-zoom padding)
         EvaluatedTransform2D effectiveXf = evalTransform;
         const bool reframed = clip.reframe.active() && asset->video.has_value();

@@ -518,4 +518,219 @@ EvaluatedObjectMark evaluateObjectMark(const ObjectRemovalSettings& settings,
     return res;
 }
 
+// ---- Video Face Retouch, Body Retouch & Makeup -------------------------------------------------
+
+const std::vector<MakeupPresetSpec>& builtInMakeupPresets() {
+    static const std::vector<MakeupPresetSpec> kPresets = {
+        {"none",
+         "None",
+         VideoMakeupSettings{"none",
+                             ColorRGBA{0.72f, 0.27f, 0.34f, 1.0f}, 0.0f,
+                             ColorRGBA{0.84f, 0.46f, 0.44f, 1.0f}, 0.0f,
+                             ColorRGBA{0.48f, 0.33f, 0.29f, 1.0f}, 0.0f,
+                             ColorRGBA{0.23f, 0.17f, 0.14f, 1.0f}, 0.0f}},
+        {"everyday",
+         "Everyday Soft",
+         VideoMakeupSettings{"everyday",
+                             ColorRGBA{0.73f, 0.31f, 0.36f, 1.0f}, 0.24f,
+                             ColorRGBA{0.85f, 0.50f, 0.48f, 1.0f}, 0.18f,
+                             ColorRGBA{0.56f, 0.42f, 0.36f, 1.0f}, 0.14f,
+                             ColorRGBA{0.26f, 0.19f, 0.15f, 1.0f}, 0.18f}},
+        {"warm_glow",
+         "Warm Glow",
+         VideoMakeupSettings{"warm_glow",
+                             ColorRGBA{0.75f, 0.34f, 0.29f, 1.0f}, 0.30f,
+                             ColorRGBA{0.86f, 0.49f, 0.37f, 1.0f}, 0.26f,
+                             ColorRGBA{0.55f, 0.37f, 0.27f, 1.0f}, 0.24f,
+                             ColorRGBA{0.28f, 0.20f, 0.14f, 1.0f}, 0.22f}},
+        {"fresh_rose",
+         "Fresh Rose",
+         VideoMakeupSettings{"fresh_rose",
+                             ColorRGBA{0.72f, 0.24f, 0.36f, 1.0f}, 0.34f,
+                             ColorRGBA{0.84f, 0.42f, 0.50f, 1.0f}, 0.24f,
+                             ColorRGBA{0.54f, 0.39f, 0.41f, 1.0f}, 0.20f,
+                             ColorRGBA{0.23f, 0.17f, 0.15f, 1.0f}, 0.26f}},
+        {"soft_glam",
+         "Soft Glam",
+         VideoMakeupSettings{"soft_glam",
+                             ColorRGBA{0.62f, 0.19f, 0.28f, 1.0f}, 0.42f,
+                             ColorRGBA{0.79f, 0.41f, 0.41f, 1.0f}, 0.28f,
+                             ColorRGBA{0.44f, 0.29f, 0.24f, 1.0f}, 0.34f,
+                             ColorRGBA{0.19f, 0.14f, 0.12f, 1.0f}, 0.34f}},
+    };
+    return kPresets;
+}
+
+const MakeupPresetSpec* findMakeupPreset(std::string_view presetId) noexcept {
+    for (const MakeupPresetSpec& p : builtInMakeupPresets()) {
+        if (presetId == p.id) {
+            return &p;
+        }
+    }
+    return nullptr;
+}
+
+namespace {
+
+void clampColorRgb01(ColorRGBA& c) noexcept {
+    c.r = std::clamp(c.r, 0.0f, 1.0f);
+    c.g = std::clamp(c.g, 0.0f, 1.0f);
+    c.b = std::clamp(c.b, 0.0f, 1.0f);
+    c.a = 1.0f;
+}
+
+} // namespace
+
+void sanitizeVideoBeautySettings(VideoBeautySettings& settings) {
+    settings.face.smooth = std::clamp(settings.face.smooth, 0.0f, 1.0f);
+    settings.face.evenTone = std::clamp(settings.face.evenTone, 0.0f, 1.0f);
+    settings.face.brighten = std::clamp(settings.face.brighten, 0.0f, 1.0f);
+    settings.face.whitenTeeth = std::clamp(settings.face.whitenTeeth, 0.0f, 1.0f);
+    settings.face.brightenEyes = std::clamp(settings.face.brightenEyes, 0.0f, 1.0f);
+    settings.face.enlargeEyes = std::clamp(settings.face.enlargeEyes, 0.0f, 1.0f);
+    settings.face.slimFace = std::clamp(settings.face.slimFace, 0.0f, 1.0f);
+    settings.darkCircles = std::clamp(settings.darkCircles, 0.0f, 1.0f);
+    settings.noseSize = std::clamp(settings.noseSize, -1.0f, 1.0f);
+
+    clampColorRgb01(settings.makeup.lipstickColor);
+    clampColorRgb01(settings.makeup.blushColor);
+    clampColorRgb01(settings.makeup.eyeShadowColor);
+    clampColorRgb01(settings.makeup.eyebrowColor);
+    settings.makeup.lipstickStrength = std::clamp(settings.makeup.lipstickStrength, 0.0f, 1.0f);
+    settings.makeup.blushStrength = std::clamp(settings.makeup.blushStrength, 0.0f, 1.0f);
+    settings.makeup.eyeShadowStrength = std::clamp(settings.makeup.eyeShadowStrength, 0.0f, 1.0f);
+    settings.makeup.eyebrowStrength = std::clamp(settings.makeup.eyebrowStrength, 0.0f, 1.0f);
+
+    settings.body.slim = std::clamp(settings.body.slim, -1.0f, 1.0f);
+    settings.body.waist = std::clamp(settings.body.waist, -1.0f, 1.0f);
+    settings.body.legs = std::clamp(settings.body.legs, -1.0f, 1.0f);
+    settings.body.shoulders = std::clamp(settings.body.shoulders, -1.0f, 1.0f);
+
+    if (settings.targetFaceId < -1) {
+        settings.targetFaceId = -1;
+    }
+
+    std::erase_if(settings.tracks, [](const TrackedFaceTrack& t) {
+        return t.id < 0 || t.samples.empty();
+    });
+    if (settings.tracks.size() > VideoBeautySettings::kMaxFaces) {
+        settings.tracks.resize(VideoBeautySettings::kMaxFaces);
+    }
+    for (TrackedFaceTrack& t : settings.tracks) {
+        for (TrackedFaceSample& s : t.samples) {
+            s.box.x = std::clamp(s.box.x, -0.5f, 1.5f);
+            s.box.y = std::clamp(s.box.y, -0.5f, 1.5f);
+            s.box.width = std::clamp(s.box.width, 0.01f, 2.0f);
+            s.box.height = std::clamp(s.box.height, 0.01f, 2.0f);
+            s.leftEye.x = std::clamp(s.leftEye.x, -0.5f, 1.5f);
+            s.leftEye.y = std::clamp(s.leftEye.y, -0.5f, 1.5f);
+            s.rightEye.x = std::clamp(s.rightEye.x, -0.5f, 1.5f);
+            s.rightEye.y = std::clamp(s.rightEye.y, -0.5f, 1.5f);
+            s.mouth.x = std::clamp(s.mouth.x, -0.5f, 1.5f);
+            s.mouth.y = std::clamp(s.mouth.y, -0.5f, 1.5f);
+            s.confidence = std::clamp(s.confidence, 0.0f, 1.0f);
+        }
+        std::stable_sort(t.samples.begin(),
+                         t.samples.end(),
+                         [](const TrackedFaceSample& a, const TrackedFaceSample& b) {
+                             return a.sourcePts < b.sourcePts;
+                         });
+    }
+    std::stable_sort(settings.tracks.begin(),
+                     settings.tracks.end(),
+                     [](const TrackedFaceTrack& a, const TrackedFaceTrack& b) {
+                         return a.id < b.id;
+                     });
+}
+
+std::vector<EvaluatedVideoFace> evaluateVideoFaces(const VideoBeautySettings& settings,
+                                                   const RationalTime& sourcePts) {
+    std::vector<EvaluatedVideoFace> out;
+    if (settings.tracks.empty()) {
+        return out;
+    }
+
+    const double qSec = sourcePts.toSecondsDouble();
+    constexpr double kMaxEdgeHoldSec = 0.08;
+
+    auto makeEvaluated = [](int id, const TrackedFaceSample& s) -> EvaluatedVideoFace {
+        EvaluatedVideoFace ev;
+        ev.id = id;
+        ev.box = s.box;
+        ev.leftEye = s.leftEye;
+        ev.rightEye = s.rightEye;
+        ev.mouth = s.mouth;
+        ev.confidence = std::clamp(s.confidence, 0.0f, 1.0f);
+        const float dx = s.rightEye.x - s.leftEye.x;
+        const float dy = s.rightEye.y - s.leftEye.y;
+        ev.headTiltRad = (std::abs(dx) > 1e-4f || std::abs(dy) > 1e-4f)
+                             ? std::clamp(std::atan2(dy, dx), -0.75f, 0.75f)
+                             : 0.0f;
+        return ev;
+    };
+
+    for (const TrackedFaceTrack& track : settings.tracks) {
+        if (settings.targetFaceId >= 0 && track.id != settings.targetFaceId) {
+            continue;
+        }
+        if (track.samples.empty()) {
+            continue;
+        }
+        const auto [sFirst, sLast] = sceneAt(track.samples, sourcePts);
+        const auto begin = track.samples.begin() + static_cast<std::ptrdiff_t>(sFirst);
+        const auto end = track.samples.begin() + static_cast<std::ptrdiff_t>(sLast);
+        if (begin == end) {
+            continue;
+        }
+
+        TrackedFaceSample interp;
+        const auto upper = std::upper_bound(
+            begin, end, sourcePts, [](const RationalTime& t, const TrackedFaceSample& s) {
+                return t < s.sourcePts;
+            });
+        if (upper == begin) {
+            const double dist = (begin->sourcePts - sourcePts).toSecondsDouble();
+            if (dist > kMaxEdgeHoldSec) continue;
+            interp = *begin;
+            interp.confidence *= static_cast<float>(std::clamp(1.0 - dist / kMaxEdgeHoldSec, 0.0, 1.0));
+        } else if (upper == end) {
+            const auto prev = std::prev(end);
+            const double dist = qSec - prev->sourcePts.toSecondsDouble();
+            if (dist > kMaxEdgeHoldSec) continue;
+            interp = *prev;
+            interp.confidence *= static_cast<float>(std::clamp(1.0 - dist / kMaxEdgeHoldSec, 0.0, 1.0));
+        } else {
+            const TrackedFaceSample& a = *std::prev(upper);
+            const TrackedFaceSample& b = *upper;
+            const double span = (b.sourcePts - a.sourcePts).toSecondsDouble();
+            const double t = (span > 1e-6) ? std::clamp((sourcePts - a.sourcePts).toSecondsDouble() / span, 0.0, 1.0) : 0.0;
+            interp.sourcePts = sourcePts;
+            interp.box = RectF{
+                lerpValue(a.box.x, b.box.x, t),
+                lerpValue(a.box.y, b.box.y, t),
+                lerpValue(a.box.width, b.box.width, t),
+                lerpValue(a.box.height, b.box.height, t),
+            };
+            interp.leftEye = lerpValue(a.leftEye, b.leftEye, t);
+            interp.rightEye = lerpValue(a.rightEye, b.rightEye, t);
+            interp.mouth = lerpValue(a.mouth, b.mouth, t);
+            interp.confidence = lerpValue(a.confidence, b.confidence, t);
+        }
+
+        if (interp.confidence <= 0.005f) {
+            continue;
+        }
+        out.push_back(makeEvaluated(track.id, interp));
+    }
+
+    // Prioritize highest confidence * largest face when capping at `kMaxGpuFaces`
+    std::stable_sort(out.begin(), out.end(), [](const EvaluatedVideoFace& a, const EvaluatedVideoFace& b) {
+        return (a.box.height * a.confidence) > (b.box.height * b.confidence);
+    });
+    if (out.size() > VideoBeautySettings::kMaxGpuFaces) {
+        out.resize(VideoBeautySettings::kMaxGpuFaces);
+    }
+    return out;
+}
+
 } // namespace cutpro::core

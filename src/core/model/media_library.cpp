@@ -445,6 +445,7 @@ void adoptFileTime(Project& project, const AssetId& id, std::uint64_t size, std:
                     adopt(clip.reframe);
                     adopt(clip.cleanup);
                     adopt(clip.objectRemoval);
+                    adopt(clip.beauty);
                 }
             }
         }

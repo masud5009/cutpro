@@ -48,6 +48,7 @@ enum class ClipAttribute : std::uint32_t {
     Speed = 1U << 6U,
     Audio = 1U << 7U, // Volume, pan, fades and voice settings
     TextStyle = 1U << 8U,
+    Beauty = 1U << 9U, // Face retouch, body retouch and makeup
 };
 using ClipAttributeSet = std::uint32_t;
 

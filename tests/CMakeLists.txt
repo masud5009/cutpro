@@ -42,6 +42,7 @@ add_executable(cutpro_core_tests
     core/media_library_test.cpp
     core/timeline_interchange_test.cpp
     core/object_removal_core_test.cpp
+    core/video_beauty_core_test.cpp
 )
 
 target_link_libraries(cutpro_core_tests
@@ -104,6 +105,7 @@ add_executable(cutpro_render_tests
     render/flip_and_canvas_bg_render_test.cpp
     render/vfx_render_test.cpp
     render/smart_video_render_test.cpp
+    render/beauty_render_test.cpp
     render/video_fx_render_test.cpp
     render/clip_animation_3d_render_test.cpp
     render/stock_render_test.cpp
@@ -170,6 +172,7 @@ add_executable(cutpro_ai_tests
     ai/scene_and_stabilizer_ai_test.cpp
     ai/smart_video_ai_test.cpp
     ai/video_object_remover_test.cpp
+    ai/face_tracker_test.cpp
 )
 
 target_include_directories(cutpro_ai_tests
@@ -256,6 +259,7 @@ add_executable(cutpro_app_tests
     app/project_files_app_test.cpp
     app/timeline_exchange_app_test.cpp
     app/object_removal_app_test.cpp
+    app/video_beauty_app_test.cpp
 )
 
 target_include_directories(cutpro_app_tests

@@ -25,6 +25,7 @@ add_library(cutpro_ai STATIC
     tracking/motion_tracker.cpp
     analysis/scene_detector.cpp
     analysis/video_stabilizer.cpp
+    analysis/face_tracker.cpp
     analysis/smart_video_analyzer.cpp
 )
 add_library(cutpro::ai ALIAS cutpro_ai)

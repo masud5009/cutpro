@@ -5,6 +5,7 @@
 #include "controllers/timeline_controller.h"
 #include "viewmodels/media_bin_model.h"
 
+#include <cutpro/ai/analysis/face_tracker.h>
 #include <cutpro/ai/analysis/smart_video_analyzer.h>
 #include <cutpro/ai/imaging/finders.h>
 #include <cutpro/ai/imaging/image_pipeline.h>
@@ -92,7 +93,42 @@ class VideoToolsController : public QObject {
     Q_PROPERTY(bool hasPartialObjectCache READ hasPartialObjectCache NOTIFY stateChanged)
     Q_PROPERTY(bool objectCacheMissing READ objectCacheMissing NOTIFY stateChanged)
 
-    // `job`: "" when idle, else "follow", "camera", "flicker", "face", "remove-track", "remove-preview" or "remove"
+    // ---- Face retouch, body retouch & makeup, for the selected video ----
+    Q_PROPERTY(bool beautyEnabled READ beautyEnabled WRITE setBeautyEnabled NOTIFY stateChanged)
+    Q_PROPERTY(bool beautyHasTracks READ beautyHasTracks NOTIFY stateChanged)
+    Q_PROPERTY(bool beautyIsIdentity READ beautyIsIdentity NOTIFY stateChanged)
+    Q_PROPERTY(QVariantList beautyFaceOptions READ beautyFaceOptions NOTIFY stateChanged)
+    Q_PROPERTY(int beautyTargetFaceId READ beautyTargetFaceId WRITE setBeautyTargetFaceId NOTIFY stateChanged)
+    Q_PROPERTY(bool beautyBodyAvailable READ beautyBodyAvailable NOTIFY stateChanged)
+    Q_PROPERTY(QString beautyBodyUnavailableReason READ beautyBodyUnavailableReason NOTIFY stateChanged)
+
+    Q_PROPERTY(double faceSmooth READ faceSmooth WRITE setFaceSmooth NOTIFY stateChanged)
+    Q_PROPERTY(double faceEvenTone READ faceEvenTone WRITE setFaceEvenTone NOTIFY stateChanged)
+    Q_PROPERTY(double faceBrighten READ faceBrighten WRITE setFaceBrighten NOTIFY stateChanged)
+    Q_PROPERTY(double faceDarkCircles READ faceDarkCircles WRITE setFaceDarkCircles NOTIFY stateChanged)
+    Q_PROPERTY(double faceBrightenEyes READ faceBrightenEyes WRITE setFaceBrightenEyes NOTIFY stateChanged)
+    Q_PROPERTY(double faceWhitenTeeth READ faceWhitenTeeth WRITE setFaceWhitenTeeth NOTIFY stateChanged)
+    Q_PROPERTY(double faceSlimFace READ faceSlimFace WRITE setFaceSlimFace NOTIFY stateChanged)
+    Q_PROPERTY(double faceEnlargeEyes READ faceEnlargeEyes WRITE setFaceEnlargeEyes NOTIFY stateChanged)
+    Q_PROPERTY(double faceNoseSize READ faceNoseSize WRITE setFaceNoseSize NOTIFY stateChanged)
+
+    Q_PROPERTY(QVariantList makeupPresets READ makeupPresets CONSTANT)
+    Q_PROPERTY(QString makeupPresetId READ makeupPresetId NOTIFY stateChanged)
+    Q_PROPERTY(QString lipstickColor READ lipstickColor WRITE setLipstickColor NOTIFY stateChanged)
+    Q_PROPERTY(double lipstickStrength READ lipstickStrength WRITE setLipstickStrength NOTIFY stateChanged)
+    Q_PROPERTY(QString blushColor READ blushColor WRITE setBlushColor NOTIFY stateChanged)
+    Q_PROPERTY(double blushStrength READ blushStrength WRITE setBlushStrength NOTIFY stateChanged)
+    Q_PROPERTY(QString eyeShadowColor READ eyeShadowColor WRITE setEyeShadowColor NOTIFY stateChanged)
+    Q_PROPERTY(double eyeShadowStrength READ eyeShadowStrength WRITE setEyeShadowStrength NOTIFY stateChanged)
+    Q_PROPERTY(QString eyebrowColor READ eyebrowColor WRITE setEyebrowColor NOTIFY stateChanged)
+    Q_PROPERTY(double eyebrowStrength READ eyebrowStrength WRITE setEyebrowStrength NOTIFY stateChanged)
+
+    Q_PROPERTY(double bodySlim READ bodySlim WRITE setBodySlim NOTIFY stateChanged)
+    Q_PROPERTY(double bodyWaist READ bodyWaist WRITE setBodyWaist NOTIFY stateChanged)
+    Q_PROPERTY(double bodyLegs READ bodyLegs WRITE setBodyLegs NOTIFY stateChanged)
+    Q_PROPERTY(double bodyShoulders READ bodyShoulders WRITE setBodyShoulders NOTIFY stateChanged)
+
+    // `job`: "" when idle, else "follow", "camera", "flicker", "face", "beauty", "remove-track", "remove-preview" or "remove"
     Q_PROPERTY(QString job READ job NOTIFY statusChanged)
     Q_PROPERTY(bool busy READ busy NOTIFY statusChanged)
     Q_PROPERTY(double progress READ progress NOTIFY statusChanged)
@@ -174,6 +210,64 @@ public:
     [[nodiscard]] bool hasPartialObjectCache() const;
     [[nodiscard]] bool objectCacheMissing() const;
 
+    // Face retouch, body retouch & makeup getters/setters
+    [[nodiscard]] bool beautyEnabled() const;
+    void setBeautyEnabled(bool on);
+    [[nodiscard]] bool beautyHasTracks() const;
+    [[nodiscard]] bool beautyIsIdentity() const;
+    [[nodiscard]] QVariantList beautyFaceOptions() const;
+    [[nodiscard]] int beautyTargetFaceId() const;
+    void setBeautyTargetFaceId(int faceId);
+    [[nodiscard]] bool beautyBodyAvailable() const;
+    [[nodiscard]] QString beautyBodyUnavailableReason() const;
+
+    [[nodiscard]] double faceSmooth() const;
+    void setFaceSmooth(double value);
+    [[nodiscard]] double faceEvenTone() const;
+    void setFaceEvenTone(double value);
+    [[nodiscard]] double faceBrighten() const;
+    void setFaceBrighten(double value);
+    [[nodiscard]] double faceDarkCircles() const;
+    void setFaceDarkCircles(double value);
+    [[nodiscard]] double faceBrightenEyes() const;
+    void setFaceBrightenEyes(double value);
+    [[nodiscard]] double faceWhitenTeeth() const;
+    void setFaceWhitenTeeth(double value);
+    [[nodiscard]] double faceSlimFace() const;
+    void setFaceSlimFace(double value);
+    [[nodiscard]] double faceEnlargeEyes() const;
+    void setFaceEnlargeEyes(double value);
+    [[nodiscard]] double faceNoseSize() const;
+    void setFaceNoseSize(double value);
+
+    [[nodiscard]] QVariantList makeupPresets() const;
+    [[nodiscard]] QString makeupPresetId() const;
+    [[nodiscard]] QString lipstickColor() const;
+    void setLipstickColor(const QString& hex);
+    [[nodiscard]] double lipstickStrength() const;
+    void setLipstickStrength(double value);
+    [[nodiscard]] QString blushColor() const;
+    void setBlushColor(const QString& hex);
+    [[nodiscard]] double blushStrength() const;
+    void setBlushStrength(double value);
+    [[nodiscard]] QString eyeShadowColor() const;
+    void setEyeShadowColor(const QString& hex);
+    [[nodiscard]] double eyeShadowStrength() const;
+    void setEyeShadowStrength(double value);
+    [[nodiscard]] QString eyebrowColor() const;
+    void setEyebrowColor(const QString& hex);
+    [[nodiscard]] double eyebrowStrength() const;
+    void setEyebrowStrength(double value);
+
+    [[nodiscard]] double bodySlim() const;
+    void setBodySlim(double value);
+    [[nodiscard]] double bodyWaist() const;
+    void setBodyWaist(double value);
+    [[nodiscard]] double bodyLegs() const;
+    void setBodyLegs(double value);
+    [[nodiscard]] double bodyShoulders() const;
+    void setBodyShoulders(double value);
+
     [[nodiscard]] QString job() const { return job_; }
     [[nodiscard]] bool busy() const { return !job_.isEmpty(); }
     [[nodiscard]] double progress() const noexcept { return progress_; }
@@ -214,6 +308,12 @@ public:
     Q_INVOKABLE bool previewObjectRemoval(double windowSeconds = 1.5);
     Q_INVOKABLE bool startObjectRemoval();
     Q_INVOKABLE bool clearObjectRemoval();
+
+    // Face retouch, body retouch & makeup actions
+    Q_INVOKABLE bool analyzeFacesForBeauty();
+    Q_INVOKABLE bool applyMakeupPreset(const QString& presetId);
+    Q_INVOKABLE bool resetBeauty();
+    Q_INVOKABLE bool clearBeautyTracks();
 
     // A slider is about to move: what follows is a new undo step
     Q_INVOKABLE void beginAdjust() { ++adjustSerial_; }
@@ -282,6 +382,9 @@ private:
     bool changeObjectRemoval(const char* what,
                              const char* mergeKey,
                              const std::function<void(core::ObjectRemovalSettings&)>& change);
+    bool changeBeauty(const char* what,
+                      const char* mergeKey,
+                      const std::function<void(core::VideoBeautySettings&)>& change);
     void syncObjectMarkOverlay();
     void scheduleObjectCacheCheck();
     bool runObjectRemovalInternal(bool previewOnly, double previewWindowSec);
@@ -348,6 +451,7 @@ private:
     ai::EphemeralModelManager modelManager_;
     std::shared_ptr<ai::ObjectRemovalCache> objectRemovalCache_;
     ai::VideoObjectRemover objectRemover_;
+    ai::VideoFaceAnalyzer faceAnalyzer_;
     ai::SmartVideoAnalyzer analyzer_;
     ai::MotionTrackWorker tracker_{1};
     std::jthread worker_;

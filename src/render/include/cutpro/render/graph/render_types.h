@@ -173,6 +173,16 @@ struct VideoCleanupRenderParams {
     core::FlickerGains nextGains{};
 };
 
+struct BeautyRenderParams {
+    core::FaceRetouch face{};
+    float darkCircles = 0.0f;
+    float noseSize = 0.0f;
+    core::VideoMakeupSettings makeup{};
+    core::BodyRetouch body{};
+    bool bodyEnabled = false;
+    std::vector<core::EvaluatedVideoFace> faces; // Up to `kMaxGpuFaces` (4) active faces
+};
+
 // Pre-packed 2D strip atlas (`width = N * N`, `height = N`) representing a `.cube` 3D LUT
 // (`x = ib * N + ir`, `y = ig`) in both `RGBA16F` and `RGBA8` layouts.
 struct PackedCubeLut2D {
@@ -259,6 +269,7 @@ struct LayerRenderItem {
     std::optional<core::EvaluatedInputColor> inputColor;
     std::optional<SubframeBlendParams> subframeBlend;
     std::optional<VideoCleanupRenderParams> cleanup;
+    std::optional<BeautyRenderParams> beauty;
     std::optional<ChromaKeyRenderParams> chromaKey;
     std::optional<FilterRenderParams> filter;
     std::optional<ColorGradeRenderParams> colorGrade;

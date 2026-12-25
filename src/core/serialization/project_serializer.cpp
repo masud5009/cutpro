@@ -2742,6 +2742,177 @@ template <typename Add>
     return Result<void>::ok();
 }
 
+[[nodiscard]] Json toJson(const VideoBeautySettings& b) {
+    auto rgbaArr = [](const ColorRGBA& c) { return Json::array({c.r, c.g, c.b, c.a}); };
+    Json out{
+        {"enabled", b.enabled},
+        {"face",
+         Json{{"smooth", b.face.smooth},
+              {"evenTone", b.face.evenTone},
+              {"brighten", b.face.brighten},
+              {"whitenTeeth", b.face.whitenTeeth},
+              {"brightenEyes", b.face.brightenEyes},
+              {"enlargeEyes", b.face.enlargeEyes},
+              {"slimFace", b.face.slimFace}}},
+        {"darkCircles", b.darkCircles},
+        {"noseSize", b.noseSize},
+        {"makeup",
+         Json{{"presetId", b.makeup.presetId},
+              {"lipstickColor", rgbaArr(b.makeup.lipstickColor)},
+              {"lipstickStrength", b.makeup.lipstickStrength},
+              {"blushColor", rgbaArr(b.makeup.blushColor)},
+              {"blushStrength", b.makeup.blushStrength},
+              {"eyeShadowColor", rgbaArr(b.makeup.eyeShadowColor)},
+              {"eyeShadowStrength", b.makeup.eyeShadowStrength},
+              {"eyebrowColor", rgbaArr(b.makeup.eyebrowColor)},
+              {"eyebrowStrength", b.makeup.eyebrowStrength}}},
+        {"body",
+         Json{{"slim", b.body.slim},
+              {"waist", b.body.waist},
+              {"legs", b.body.legs},
+              {"shoulders", b.body.shoulders}}},
+        {"targetFaceId", b.targetFaceId},
+        {"bodyAvailable", b.bodyAvailable},
+        {"bodyUnavailableReason", b.bodyUnavailableReason},
+        {"fileSize", b.sourceFileSizeSnapshot},
+        {"fileTime", b.sourceLastWriteTicksSnapshot},
+    };
+    if (!b.tracks.empty()) {
+        Json tracksJson = Json::array();
+        for (const TrackedFaceTrack& t : b.tracks) {
+            if (t.samples.empty()) continue;
+            const Rational rate = t.samples.front().sourcePts.rate();
+            Json rows = Json::array();
+            for (const TrackedFaceSample& s : t.samples) {
+                rows.push_back(Json::array({
+                    s.sourcePts.rescaledTo(rate).value(),
+                    s.box.x, s.box.y, s.box.width, s.box.height,
+                    s.leftEye.x, s.leftEye.y,
+                    s.rightEye.x, s.rightEye.y,
+                    s.mouth.x, s.mouth.y,
+                    s.confidence,
+                    s.cut ? 1 : 0,
+                }));
+            }
+            tracksJson.push_back(Json{
+                {"id", t.id},
+                {"label", t.label},
+                {"rate", toJson(rate)},
+                {"samples", std::move(rows)},
+            });
+        }
+        out["tracks"] = std::move(tracksJson);
+    }
+    return out;
+}
+
+[[nodiscard]] Result<void> readVideoBeauty(const Json& clip, VideoBeautySettings& out) {
+    const auto it = clip.find("beauty");
+    if (it == clip.end() || it->is_null()) {
+        return Result<void>::ok();
+    }
+    if (!it->is_object()) {
+        return Err(ErrorCode::ParseError, "Clip.beauty must be an object");
+    }
+    const auto readTop = OptionalFieldReader(clip, "beauty", "Clip.")
+                             .boolean("enabled", out.enabled)
+                             .number("darkCircles", 0.0f, 1.0f, out.darkCircles)
+                             .number("noseSize", -1.0f, 1.0f, out.noseSize)
+                             .boolean("bodyAvailable", out.bodyAvailable)
+                             .result();
+    if (!readTop) return readTop;
+    if (const auto tf = it->find("targetFaceId"); tf != it->end() && tf->is_number_integer()) {
+        out.targetFaceId = tf->get<int>();
+    }
+    if (const auto br = it->find("bodyUnavailableReason"); br != it->end() && br->is_string()) {
+        out.bodyUnavailableReason = br->get<std::string>();
+    }
+    readFileSignature(*it, out.sourceFileSizeSnapshot, out.sourceLastWriteTicksSnapshot);
+
+    if (const auto readFace = OptionalFieldReader(*it, "face", "Clip.beauty.")
+                                  .number("smooth", 0.0f, 1.0f, out.face.smooth)
+                                  .number("evenTone", 0.0f, 1.0f, out.face.evenTone)
+                                  .number("brighten", 0.0f, 1.0f, out.face.brighten)
+                                  .number("whitenTeeth", 0.0f, 1.0f, out.face.whitenTeeth)
+                                  .number("brightenEyes", 0.0f, 1.0f, out.face.brightenEyes)
+                                  .number("enlargeEyes", 0.0f, 1.0f, out.face.enlargeEyes)
+                                  .number("slimFace", 0.0f, 1.0f, out.face.slimFace)
+                                  .result();
+        !readFace) {
+        return readFace;
+    }
+
+    if (const auto mIt = it->find("makeup"); mIt != it->end() && mIt->is_object()) {
+        const auto readMakeup = OptionalFieldReader(*it, "makeup", "Clip.beauty.")
+                                    .number("lipstickStrength", 0.0f, 1.0f, out.makeup.lipstickStrength)
+                                    .number("blushStrength", 0.0f, 1.0f, out.makeup.blushStrength)
+                                    .number("eyeShadowStrength", 0.0f, 1.0f, out.makeup.eyeShadowStrength)
+                                    .number("eyebrowStrength", 0.0f, 1.0f, out.makeup.eyebrowStrength)
+                                    .result();
+        if (!readMakeup) return readMakeup;
+        if (const auto pid = mIt->find("presetId"); pid != mIt->end() && pid->is_string()) {
+            out.makeup.presetId = pid->get<std::string>();
+        }
+        auto readRgba = [](const Json& parent, const char* key, ColorRGBA& dst) {
+            if (const auto c = parent.find(key);
+                c != parent.end() && c->is_array() && c->size() >= 3 &&
+                std::all_of(c->begin(), c->end(), [](const Json& v) { return v.is_number(); })) {
+                dst.r = (*c)[0].get<float>();
+                dst.g = (*c)[1].get<float>();
+                dst.b = (*c)[2].get<float>();
+                dst.a = (c->size() >= 4) ? (*c)[3].get<float>() : 1.0f;
+            }
+        };
+        readRgba(*mIt, "lipstickColor", out.makeup.lipstickColor);
+        readRgba(*mIt, "blushColor", out.makeup.blushColor);
+        readRgba(*mIt, "eyeShadowColor", out.makeup.eyeShadowColor);
+        readRgba(*mIt, "eyebrowColor", out.makeup.eyebrowColor);
+    }
+
+    if (const auto readBody = OptionalFieldReader(*it, "body", "Clip.beauty.")
+                                  .number("slim", -1.0f, 1.0f, out.body.slim)
+                                  .number("waist", -1.0f, 1.0f, out.body.waist)
+                                  .number("legs", -1.0f, 1.0f, out.body.legs)
+                                  .number("shoulders", -1.0f, 1.0f, out.body.shoulders)
+                                  .result();
+        !readBody) {
+        return readBody;
+    }
+
+    if (const auto trIt = it->find("tracks"); trIt != it->end() && !trIt->is_null()) {
+        if (!trIt->is_array() || trIt->size() > VideoBeautySettings::kMaxFaces) {
+            return Err(ErrorCode::ParseError, "Clip.beauty.tracks must be an array");
+        }
+        for (const Json& tj : *trIt) {
+            if (!tj.is_object()) {
+                return Err(ErrorCode::ParseError, "Clip.beauty.tracks item must be an object");
+            }
+            TrackedFaceTrack track;
+            if (const auto idIt = tj.find("id"); idIt != tj.end() && idIt->is_number_integer()) {
+                track.id = idIt->get<int>();
+            }
+            if (const auto lblIt = tj.find("label"); lblIt != tj.end() && lblIt->is_string()) {
+                track.label = lblIt->get<std::string>();
+            }
+            const auto rows = readSampleRows(tj, "samples", 13, [&](const RationalTime& time, const Json& row) {
+                track.samples.push_back(TrackedFaceSample{
+                    time,
+                    RectF{row[1].get<float>(), row[2].get<float>(), row[3].get<float>(), row[4].get<float>()},
+                    Vec2{row[5].get<float>(), row[6].get<float>()},
+                    Vec2{row[7].get<float>(), row[8].get<float>()},
+                    Vec2{row[9].get<float>(), row[10].get<float>()},
+                    row[11].get<float>(),
+                    row[12].get<float>() != 0.0f,
+                });
+            });
+            if (!rows) return rows;
+            out.tracks.push_back(std::move(track));
+        }
+    }
+    sanitizeVideoBeautySettings(out);
+    return Result<void>::ok();
+}
+
 [[nodiscard]] Json toJson(const Clip& clip) {
     Json masks = Json::array();
     for (const Mask& m : clip.masks) {
@@ -2833,6 +3004,9 @@ template <typename Add>
     }
     if (clip.objectRemoval != ObjectRemovalSettings{}) {
         out["objectRemoval"] = toJson(clip.objectRemoval);
+    }
+    if (clip.beauty != VideoBeautySettings{}) {
+        out["beauty"] = toJson(clip.beauty);
     }
     if (clip.follow.has_value()) {
         out["follow"] = Json{{"videoClip", clip.follow->videoClipId.value()},
@@ -3235,6 +3409,9 @@ template <typename Add>
     if (const auto read = readReframe(j, clip.reframe); !read) return Err(read.error().code, read.error().message);
     if (const auto read = readCleanup(j, clip.cleanup); !read) return Err(read.error().code, read.error().message);
     if (const auto read = readObjectRemoval(j, clip.objectRemoval); !read) {
+        return Err(read.error().code, read.error().message);
+    }
+    if (const auto read = readVideoBeauty(j, clip.beauty); !read) {
         return Err(read.error().code, read.error().message);
     }
     if (const auto it = j.find("follow"); it != j.end() && !it->is_null()) {

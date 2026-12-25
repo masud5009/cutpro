@@ -124,6 +124,7 @@ struct Clip {
     ReframeSettings reframe{};
     VideoCleanupSettings cleanup{};
     ObjectRemovalSettings objectRemoval{};
+    VideoBeautySettings beauty{};
     std::optional<ObjectFollow> follow;
     ClipAnimationSettings animation{};
     std::optional<MulticamClipRef> multicam;

@@ -218,4 +218,128 @@ void sanitizeObjectRemovalSettings(ObjectRemovalSettings& settings);
 [[nodiscard]] EvaluatedObjectMark evaluateObjectMark(const ObjectRemovalSettings& settings,
                                                      const RationalTime& sourcePts);
 
+// ---- Video Face Retouch, Body Retouch & Makeup -------------------------------------------------
+
+struct VideoMakeupSettings {
+    std::string presetId{};
+    ColorRGBA lipstickColor{0.72f, 0.27f, 0.34f, 1.0f};
+    float lipstickStrength = 0.0f; // [0 .. 1]
+    ColorRGBA blushColor{0.84f, 0.46f, 0.44f, 1.0f};
+    float blushStrength = 0.0f;    // [0 .. 1]
+    ColorRGBA eyeShadowColor{0.48f, 0.33f, 0.29f, 1.0f};
+    float eyeShadowStrength = 0.0f; // [0 .. 1]
+    ColorRGBA eyebrowColor{0.23f, 0.17f, 0.14f, 1.0f};
+    float eyebrowStrength = 0.0f;   // [0 .. 1]
+
+    [[nodiscard]] bool isIdentity() const noexcept {
+        return lipstickStrength <= 1e-4f && blushStrength <= 1e-4f &&
+               eyeShadowStrength <= 1e-4f && eyebrowStrength <= 1e-4f;
+    }
+
+    [[nodiscard]] friend bool operator==(const VideoMakeupSettings&,
+                                         const VideoMakeupSettings&) noexcept = default;
+};
+
+struct MakeupPresetSpec {
+    const char* id = "";
+    const char* name = "";
+    VideoMakeupSettings settings{};
+};
+
+[[nodiscard]] const std::vector<MakeupPresetSpec>& builtInMakeupPresets();
+[[nodiscard]] const MakeupPresetSpec* findMakeupPreset(std::string_view presetId) noexcept;
+
+// One tracked face observation in upright normalized picture coordinates `[0 .. 1]^2`.
+struct TrackedFaceSample {
+    RationalTime sourcePts{0, Rational{30, 1}};
+    RectF box{0.35f, 0.25f, 0.30f, 0.35f};
+    Vec2 leftEye{0.44f, 0.38f};
+    Vec2 rightEye{0.56f, 0.38f};
+    Vec2 mouth{0.50f, 0.52f};
+    float confidence = 1.0f; // [0 .. 1]; ramps smoothly to 0 when turned away / covered / exiting
+    bool cut = false;        // True on the first sample of a new camera shot
+
+    [[nodiscard]] friend bool operator==(const TrackedFaceSample&,
+                                         const TrackedFaceSample&) noexcept = default;
+};
+
+struct TrackedFaceTrack {
+    int id = 0;
+    std::string label;
+    std::vector<TrackedFaceSample> samples; // Sorted by `sourcePts`
+
+    [[nodiscard]] friend bool operator==(const TrackedFaceTrack&,
+                                         const TrackedFaceTrack&) noexcept = default;
+};
+
+struct EvaluatedVideoFace {
+    int id = 0;
+    RectF box{0.0f, 0.0f, 0.0f, 0.0f};
+    Vec2 leftEye{0.0f, 0.0f};
+    Vec2 rightEye{0.0f, 0.0f};
+    Vec2 mouth{0.0f, 0.0f};
+    float confidence = 0.0f;
+    float headTiltRad = 0.0f;
+};
+
+// Reuses `core::FaceRetouch` and `core::BodyRetouch` from the still-image editor directly, adding
+// video-specific makeup, dark-circle reduction, nose sizing, and smoothed multi-face tracking.
+struct VideoBeautySettings {
+    static constexpr std::size_t kMaxFaces = 8;
+    static constexpr std::size_t kMaxGpuFaces = 4;
+
+    bool enabled = true;        // Before / after switch
+    FaceRetouch face{};         // smooth, evenTone, brighten, whitenTeeth, brightenEyes, enlargeEyes, slimFace
+    float darkCircles = 0.0f;   // [0 .. 1]
+    float noseSize = 0.0f;      // [-1 .. 1] (negative = slimmer/smaller)
+    VideoMakeupSettings makeup{};
+    BodyRetouch body{};         // slim, waist, legs, shoulders
+
+    // -1 = apply to all tracked faces, >= 0 = apply only to face track with that id
+    int targetFaceId = -1;
+    bool bodyAvailable = true;
+    std::string bodyUnavailableReason{};
+
+    std::uint64_t sourceFileSizeSnapshot = 0;
+    std::int64_t sourceLastWriteTicksSnapshot = 0;
+    std::vector<TrackedFaceTrack> tracks;
+
+    [[nodiscard]] bool hasFaceOrMakeupChanges() const noexcept {
+        return face != FaceRetouch{} || darkCircles > 1e-4f || std::abs(noseSize) > 1e-4f ||
+               !makeup.isIdentity();
+    }
+    [[nodiscard]] bool hasBodyChanges() const noexcept { return body != BodyRetouch{}; }
+    [[nodiscard]] bool isIdentity() const noexcept {
+        return !hasFaceOrMakeupChanges() && !hasBodyChanges();
+    }
+    [[nodiscard]] bool active() const noexcept { return enabled && !isIdentity(); }
+    [[nodiscard]] bool hasTracks() const noexcept {
+        for (const TrackedFaceTrack& t : tracks) {
+            if (!t.samples.empty()) return true;
+        }
+        return false;
+    }
+
+    // Preserves only user choices; strips per-file face tracks, availability probe, and signatures.
+    [[nodiscard]] VideoBeautySettings choicesOnly() const {
+        VideoBeautySettings out;
+        out.enabled = enabled;
+        out.face = face;
+        out.darkCircles = darkCircles;
+        out.noseSize = noseSize;
+        out.makeup = makeup;
+        out.body = body;
+        out.targetFaceId = targetFaceId;
+        return out;
+    }
+
+    [[nodiscard]] friend bool operator==(const VideoBeautySettings&,
+                                         const VideoBeautySettings&) noexcept = default;
+};
+
+void sanitizeVideoBeautySettings(VideoBeautySettings& settings);
+[[nodiscard]] std::vector<EvaluatedVideoFace> evaluateVideoFaces(
+    const VideoBeautySettings& settings,
+    const RationalTime& sourcePts);
+
 } // namespace cutpro::core
