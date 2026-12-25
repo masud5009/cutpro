@@ -15,6 +15,16 @@
 #include <system_error>
 #include <utility>
 
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#endif
+
 namespace cutpro::app {
 
 namespace {
@@ -151,6 +161,13 @@ const core::Sequence* ProjectController::activeSequence() const noexcept {
 
 std::filesystem::path ProjectController::autosaveFilePath() const {
     return appDataRoot_ / "autosave" / "recovery_latest.cutpro";
+}
+
+std::filesystem::path ProjectController::autosaveBackupPath(int index) const {
+    if (index <= 0) {
+        return autosaveFilePath();
+    }
+    return appDataRoot_ / "autosave" / ("recovery_" + std::to_string(index) + ".cutpro");
 }
 
 void ProjectController::republishSnapshot() {
@@ -900,7 +917,26 @@ void ProjectController::redo() {
 
 void ProjectController::checkRecoveryOnDisk() {
     std::error_code ec;
-    const bool exists = std::filesystem::exists(autosaveFilePath(), ec) && !ec;
+    const std::filesystem::path dir = appDataRoot_ / "autosave";
+    // Clean up any leftover temp files from interrupted autosaves
+    if (std::filesystem::is_directory(dir, ec) && !ec) {
+        for (const auto& entry : std::filesystem::directory_iterator(dir, ec)) {
+            if (ec) break;
+            const std::string name = entry.path().filename().string();
+            if (name.find(".tmp.") != std::string::npos) {
+                std::error_code rmEc;
+                std::filesystem::remove(entry.path(), rmEc);
+            }
+        }
+    }
+    bool exists = false;
+    for (int i = 0; i < kMaxAutosaveHistory; ++i) {
+        ec.clear();
+        if (std::filesystem::is_regular_file(autosaveBackupPath(i), ec) && !ec) {
+            exists = true;
+            break;
+        }
+    }
     if (hasRecovery_ != exists) {
         hasRecovery_ = exists;
         Q_EMIT recoveryStateChanged();
@@ -909,7 +945,23 @@ void ProjectController::checkRecoveryOnDisk() {
 
 void ProjectController::removeAutosaveFileOnDisk() {
     std::error_code ec;
-    std::filesystem::remove(autosaveFilePath(), ec);
+    for (int i = 0; i < kMaxAutosaveHistory; ++i) {
+        std::filesystem::remove(autosaveBackupPath(i), ec);
+        ec.clear();
+    }
+    std::filesystem::remove(appDataRoot_ / "autosave" / "recovery_staged.cutpro", ec);
+    ec.clear();
+    const std::filesystem::path dir = appDataRoot_ / "autosave";
+    if (std::filesystem::is_directory(dir, ec) && !ec) {
+        for (const auto& entry : std::filesystem::directory_iterator(dir, ec)) {
+            if (ec) break;
+            const std::string name = entry.path().filename().string();
+            if (name.find(".tmp.") != std::string::npos) {
+                std::error_code rmEc;
+                std::filesystem::remove(entry.path(), rmEc);
+            }
+        }
+    }
     if (hasRecovery_) {
         hasRecovery_ = false;
         Q_EMIT recoveryStateChanged();
@@ -917,15 +969,32 @@ void ProjectController::removeAutosaveFileOnDisk() {
 }
 
 bool ProjectController::recoverFromAutosave() {
-    const std::filesystem::path recPath = autosaveFilePath();
-    const auto loaded = core::loadProjectFromFile(recPath);
-    if (!loaded) {
+    std::string lastError;
+    int recoveredSlot = -1;
+    std::optional<core::Project> recoveredProject;
+    for (int i = 0; i < kMaxAutosaveHistory; ++i) {
+        const std::filesystem::path recPath = autosaveBackupPath(i);
+        std::error_code ec;
+        if (!std::filesystem::is_regular_file(recPath, ec) || ec) {
+            continue;
+        }
+        auto loaded = core::loadProjectFromFile(recPath);
+        if (loaded) {
+            recoveredProject = std::move(loaded.value());
+            recoveredSlot = i;
+            break;
+        }
+        lastError = loaded.error().message;
+    }
+
+    if (!recoveredProject.has_value()) {
         setStatusMessage(QStringLiteral("Autosave recovery failed: ") +
-                         stdStrToQString(loaded.error().message));
+                         (lastError.empty() ? QStringLiteral("no valid autosave found")
+                                            : stdStrToQString(lastError)));
         return false;
     }
 
-    project_ = std::move(loaded.value());
+    project_ = std::move(*recoveredProject);
     currentProjectPath_.clear();
     commandStack_.clear();
     // Execute a no-op / mark dirty or keep recovered state ready for user Save As
@@ -937,7 +1006,12 @@ bool ProjectController::recoverFromAutosave() {
     Q_EMIT sequenceTabsChanged();
     Q_EMIT projectMetaChanged();
     Q_EMIT undoRedoChanged();
-    setStatusMessage(QStringLiteral("Recovered unsaved session from autosave"));
+    if (recoveredSlot == 0) {
+        setStatusMessage(QStringLiteral("Recovered unsaved session from autosave"));
+    } else {
+        setStatusMessage(QStringLiteral("Latest autosave was damaged; recovered from older backup #%1")
+                             .arg(recoveredSlot));
+    }
     return true;
 }
 
@@ -986,7 +1060,35 @@ void ProjectController::autosaveWorkerLoop(std::stop_token stopToken) {
         }
 
         if (snapToSave.has_value()) {
-            (void)core::saveProjectToFile(*snapToSave, autosaveFilePath());
+            // Rotate existing autosaves ONLY after the newest file is safely written & flushed!
+            const auto atomicReplace = [](const std::filesystem::path& src,
+                                          const std::filesystem::path& dst) noexcept -> bool {
+#ifdef _WIN32
+                return ::MoveFileExW(src.c_str(),
+                                     dst.c_str(),
+                                     MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) != FALSE;
+#else
+                std::error_code ec;
+                std::filesystem::rename(src, dst, ec);
+                return !ec;
+#endif
+            };
+            const std::filesystem::path stagedPath = appDataRoot_ / "autosave" / "recovery_staged.cutpro";
+            const auto saved = core::saveProjectToFile(*snapToSave, stagedPath);
+            if (saved) {
+                std::error_code ec;
+                for (int i = kMaxAutosaveHistory - 1; i >= 1; --i) {
+                    const auto src = autosaveBackupPath(i - 1);
+                    const auto dst = autosaveBackupPath(i);
+                    if (std::filesystem::is_regular_file(src, ec) && !ec) {
+                        (void)atomicReplace(src, dst);
+                    }
+                    ec.clear();
+                }
+                if (!atomicReplace(stagedPath, autosaveBackupPath(0))) {
+                    std::filesystem::remove(stagedPath, ec);
+                }
+            }
             {
                 std::scoped_lock lock(autosaveMutex_);
                 autosaveCompletedSeq_ = std::max(autosaveCompletedSeq_, seq);

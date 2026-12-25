@@ -72,7 +72,10 @@ public:
         return memoryBudgets_;
     }
     [[nodiscard]] const std::filesystem::path& appDataRoot() const noexcept { return appDataRoot_; }
+    static constexpr int kMaxAutosaveHistory = 5;
+
     [[nodiscard]] std::filesystem::path autosaveFilePath() const;
+    [[nodiscard]] std::filesystem::path autosaveBackupPath(int index) const;
 
     // Executes an undoable command on `project_`, republishes `SequenceSnapshot`, and emits signals.
     bool executeCommand(std::unique_ptr<core::ICommand> command);

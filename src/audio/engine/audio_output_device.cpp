@@ -41,6 +41,21 @@ struct AudioOutputDevice::Impl {
             self->renderCallback(static_cast<float*>(pOutput), frameCount);
         }
     }
+
+    static void maNotificationCallback(const ma_device_notification* pNotification) noexcept {
+        if (pNotification == nullptr || pNotification->pDevice == nullptr) {
+            return;
+        }
+        auto* self = static_cast<AudioOutputDevice*>(pNotification->pDevice->pUserData);
+        if (self == nullptr) {
+            return;
+        }
+        if (pNotification->type == ma_device_notification_type_stopped ||
+            pNotification->type == ma_device_notification_type_rerouted) {
+            self->deviceChanged_.store(true, std::memory_order_release);
+            self->deviceChangeCount_.fetch_add(1, std::memory_order_relaxed);
+        }
+    }
 };
 
 AudioOutputDevice::AudioOutputDevice(MasterAudioClock& clock,
@@ -116,6 +131,7 @@ core::Result<void> AudioOutputDevice::openDefaultDevice() {
     devCfg.performanceProfile = ma_performance_profile_low_latency;
     devCfg.noClip = MA_FALSE;
     devCfg.dataCallback = &Impl::maDataCallback;
+    devCfg.notificationCallback = &Impl::maNotificationCallback;
     devCfg.pUserData = this;
 
     const ma_result devRc = ma_device_init(&impl_->context, &devCfg, &impl_->device);
@@ -129,6 +145,19 @@ core::Result<void> AudioOutputDevice::openDefaultDevice() {
 
     impl_->deviceInitialized = true;
     impl_->deviceStarted = false;
+    return {};
+}
+
+core::Result<void> AudioOutputDevice::reopenDefaultDevice() {
+    const bool wasStarted = isStarted();
+    close();
+    auto opened = openDefaultDevice();
+    if (!opened) {
+        return opened;
+    }
+    if (wasStarted) {
+        return start();
+    }
     return {};
 }
 

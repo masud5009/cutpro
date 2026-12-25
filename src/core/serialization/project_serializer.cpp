@@ -15,6 +15,16 @@
 #include <sstream>
 #include <utility>
 
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#endif
+
 namespace cutpro::core {
 
 namespace {
@@ -4800,12 +4810,64 @@ Result<void> saveProjectToFile(const Project& project,
     std::filesystem::path tempPath = filePath;
     tempPath += ".tmp." + std::to_string(nowTicks) + "_" + std::to_string(seq);
 
+    const std::string& payload = jsonRes.value();
+
+#ifdef _WIN32
+    {
+        HANDLE h = ::CreateFileW(tempPath.c_str(),
+                                 GENERIC_WRITE,
+                                 0,
+                                 nullptr,
+                                 CREATE_ALWAYS,
+                                 FILE_ATTRIBUTE_NORMAL | FILE_FLAG_WRITE_THROUGH,
+                                 nullptr);
+        if (h == INVALID_HANDLE_VALUE) {
+            return Err(ErrorCode::IoError, "Failed to open temporary file for atomic project save");
+        }
+        const auto* ptr = reinterpret_cast<const std::uint8_t*>(payload.data());
+        std::size_t remaining = payload.size();
+        bool writeOk = true;
+        while (remaining > 0) {
+            const DWORD chunk = static_cast<DWORD>(std::min<std::size_t>(remaining, 16ULL * 1024ULL * 1024ULL));
+            DWORD written = 0;
+            if (!::WriteFile(h, ptr, chunk, &written, nullptr) || written != chunk) {
+                writeOk = false;
+                break;
+            }
+            ptr += written;
+            remaining -= written;
+        }
+        if (writeOk) {
+            writeOk = (::FlushFileBuffers(h) != FALSE);
+        }
+        ::CloseHandle(h);
+        if (!writeOk) {
+            std::filesystem::remove(tempPath, ec);
+            return Err(ErrorCode::IoError, "Failed while writing project data to temporary file");
+        }
+    }
+    const auto writtenSize = std::filesystem::file_size(tempPath, ec);
+    if (ec || writtenSize != payload.size()) {
+        std::error_code cleanupEc;
+        std::filesystem::remove(tempPath, cleanupEc);
+        return Err(ErrorCode::IoError, "Temporary project file size verification failed");
+    }
+    if (!::MoveFileExW(tempPath.c_str(),
+                       filePath.c_str(),
+                       MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+        const DWORD lastErr = ::GetLastError();
+        std::error_code cleanupEc;
+        std::filesystem::remove(tempPath, cleanupEc);
+        return Err(ErrorCode::IoError,
+                   "Atomic replace failed while saving project file (win32=" +
+                       std::to_string(lastErr) + ")");
+    }
+#else
     {
         std::ofstream ofs(tempPath, std::ios::binary | std::ios::trunc);
         if (!ofs.is_open()) {
             return Err(ErrorCode::IoError, "Failed to open temporary file for atomic project save");
         }
-        const std::string& payload = jsonRes.value();
         ofs.write(payload.data(), static_cast<std::streamsize>(payload.size()));
         ofs.flush();
         if (!ofs.good()) {
@@ -4814,7 +4876,12 @@ Result<void> saveProjectToFile(const Project& project,
             return Err(ErrorCode::IoError, "Failed while writing project data to temporary file");
         }
     }
-
+    const auto writtenSize = std::filesystem::file_size(tempPath, ec);
+    if (ec || writtenSize != payload.size()) {
+        std::error_code cleanupEc;
+        std::filesystem::remove(tempPath, cleanupEc);
+        return Err(ErrorCode::IoError, "Temporary project file size verification failed");
+    }
     std::filesystem::rename(tempPath, filePath, ec);
     if (ec) {
         std::error_code cleanupEc;
@@ -4822,6 +4889,7 @@ Result<void> saveProjectToFile(const Project& project,
         return Err(ErrorCode::IoError,
                    "Atomic rename failed while saving project file: " + ec.message());
     }
+#endif
 
     return Result<void>::ok();
 }
@@ -4835,20 +4903,31 @@ Result<Project> loadProjectFromFile(const std::filesystem::path& filePath) {
     if (!std::filesystem::exists(filePath, ec) || ec) {
         return Err(ErrorCode::NotFound, "Project file does not exist");
     }
+    const std::uint64_t fileSize = std::filesystem::file_size(filePath, ec);
+    if (ec) {
+        return Err(ErrorCode::IoError, "Failed to inspect project file size");
+    }
+    if (fileSize == 0) {
+        return Err(ErrorCode::ParseError, "Project file is empty");
+    }
+    constexpr std::uint64_t kMaxProjectFileBytes = 128ULL * 1024ULL * 1024ULL;
+    if (fileSize > kMaxProjectFileBytes) {
+        return Err(ErrorCode::OutOfRange, "Project file exceeds maximum supported size");
+    }
 
     std::ifstream ifs(filePath, std::ios::binary);
     if (!ifs.is_open()) {
         return Err(ErrorCode::IoError, "Failed to open project file for reading");
     }
 
-    std::ostringstream buffer;
-    buffer << ifs.rdbuf();
-    if (ifs.bad()) {
+    std::string buffer;
+    buffer.resize(static_cast<std::size_t>(fileSize));
+    if (!ifs.read(buffer.data(), static_cast<std::streamsize>(fileSize))) {
         return Err(ErrorCode::IoError, "I/O error while reading project file");
     }
 
     std::filesystem::path savedIn;
-    auto project = projectFromJson(buffer.str(), &savedIn);
+    auto project = projectFromJson(buffer, &savedIn);
     if (project) {
         followMovedFolder(project.value(), savedIn, std::filesystem::absolute(filePath, ec).parent_path());
     }

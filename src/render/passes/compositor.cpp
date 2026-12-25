@@ -3164,6 +3164,10 @@ core::Result<PooledTexture> Compositor::renderOffscreen(const RenderFrameDescrip
     if (rhi == nullptr) {
         return core::Err(core::ErrorCode::InvalidState, "QRhi context is null");
     }
+    if (rhi->isDeviceLost()) {
+        impl_->releaseGpuResources();
+        return core::Err(core::ErrorCode::InvalidState, "Graphics device was lost");
+    }
 
     auto outTexRes = impl_->pool.acquire(
         desc.targetWidth,
@@ -3187,7 +3191,12 @@ core::Result<PooledTexture> Compositor::renderOffscreen(const RenderFrameDescrip
     }
 
     QRhiCommandBuffer* cb = nullptr;
-    if (rhi->beginOffscreenFrame(&cb) != QRhi::FrameOpSuccess || cb == nullptr) {
+    const QRhi::FrameOpResult beginRes = rhi->beginOffscreenFrame(&cb);
+    if (beginRes == QRhi::FrameOpDeviceLost) {
+        impl_->releaseGpuResources();
+        return core::Err(core::ErrorCode::InvalidState, "Graphics device was lost");
+    }
+    if (beginRes != QRhi::FrameOpSuccess || cb == nullptr) {
         return core::Err(core::ErrorCode::InvalidState, "QRhi::beginOffscreenFrame failed");
     }
 
@@ -3199,7 +3208,12 @@ core::Result<PooledTexture> Compositor::renderOffscreen(const RenderFrameDescrip
         return core::Err(passRes.error().code, passRes.error().message);
     }
 
-    if (rhi->endOffscreenFrame() != QRhi::FrameOpSuccess) {
+    const QRhi::FrameOpResult endRes = rhi->endOffscreenFrame();
+    if (endRes == QRhi::FrameOpDeviceLost) {
+        impl_->releaseGpuResources();
+        return core::Err(core::ErrorCode::InvalidState, "Graphics device was lost");
+    }
+    if (endRes != QRhi::FrameOpSuccess) {
         return core::Err(core::ErrorCode::InvalidState, "QRhi::endOffscreenFrame failed");
     }
 

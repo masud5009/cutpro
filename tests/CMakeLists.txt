@@ -265,6 +265,7 @@ add_executable(cutpro_app_tests
     app/video_beauty_app_test.cpp
     app/relight_app_test.cpp
     app/upscale_app_test.cpp
+    app/hardening_and_recovery_test.cpp
 )
 
 target_include_directories(cutpro_app_tests
@@ -290,3 +291,25 @@ if(WIN32)
             "PATH=path_list_prepend:${CUTPRO_QT_BIN_DIR};PATH=path_list_prepend:$<TARGET_FILE_DIR:cutpro_app_tests>"
     )
 endif()
+
+# Standalone repeatable stress & leak soak executable (Step 5.1; NOT added to quick ctest).
+# Run manually: cutpro_stress_soak.exe --short (1 min) | --long (60 min) | --csv out.csv
+add_executable(cutpro_stress_soak
+    "${CMAKE_SOURCE_DIR}/tools/stress_soak/main.cpp"
+)
+
+target_include_directories(cutpro_stress_soak
+    PRIVATE
+        "${CMAKE_SOURCE_DIR}/src/app"
+        "${CMAKE_SOURCE_DIR}/src/media"
+)
+
+target_link_libraries(cutpro_stress_soak
+    PRIVATE
+        cutpro::app_logic
+        cutpro::ffmpeg
+        psapi
+)
+
+cutpro_set_project_warnings(cutpro_stress_soak)
+cutpro_deploy_onnxruntime_dlls(cutpro_stress_soak)

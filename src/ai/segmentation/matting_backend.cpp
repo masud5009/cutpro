@@ -201,7 +201,8 @@ core::Result<MattingSessionStats> OnnxMattingBackend::processStream(
             outputNamePtrs.push_back(outputNameAllocs.back().get());
         }
 
-        const auto inTensorInfo = sess.GetInputTypeInfo(0).GetTensorTypeAndShapeInfo();
+        const Ort::TypeInfo inTypeInfo = sess.GetInputTypeInfo(0);
+        const auto inTensorInfo = inTypeInfo.GetTensorTypeAndShapeInfo();
         const std::vector<std::int64_t> modelInShape = inTensorInfo.GetShape();
         if (modelInShape.size() != 4) {
             return core::Err(core::ErrorCode::InvalidArgument,

@@ -107,7 +107,8 @@ public:
         Ort::Session& s = *n.lease_.get()->session;
         Ort::AllocatorWithDefaultOptions allocator;
         for (std::size_t i = 0; i < s.GetInputCount(); ++i) {
-            const auto info = s.GetInputTypeInfo(i).GetTensorTypeAndShapeInfo();
+            const Ort::TypeInfo typeInfo = s.GetInputTypeInfo(i);
+            const auto info = typeInfo.GetTensorTypeAndShapeInfo();
             n.inputs_.push_back(Input{s.GetInputNameAllocated(i, allocator).get(), info.GetElementType(), info.GetShape()});
         }
         n.output_ = s.GetOutputNameAllocated(0, allocator).get();

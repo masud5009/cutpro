@@ -44,12 +44,19 @@ public:
     [[nodiscard]] static core::Result<std::vector<AudioDeviceInfo>> enumeratePlaybackDevices();
 
     [[nodiscard]] core::Result<void> openDefaultDevice();
+    [[nodiscard]] core::Result<void> reopenDefaultDevice();
     [[nodiscard]] core::Result<void> start();
     void stop();
     void close();
 
     [[nodiscard]] bool isOpen() const noexcept;
     [[nodiscard]] bool isStarted() const noexcept;
+    [[nodiscard]] bool consumeDeviceChanged() noexcept {
+        return deviceChanged_.exchange(false, std::memory_order_acq_rel);
+    }
+    [[nodiscard]] std::uint64_t deviceChangeCount() const noexcept {
+        return deviceChangeCount_.load(std::memory_order_acquire);
+    }
     [[nodiscard]] std::string activeBackendName() const;
     [[nodiscard]] std::string activeDeviceName() const;
 
@@ -89,6 +96,8 @@ private:
     std::atomic<bool> masterMuted_{false};
     std::atomic<std::uint64_t> underrunCount_{0};
     std::atomic<std::uint64_t> renderedCallbackFrames_{0};
+    std::atomic<bool> deviceChanged_{false};
+    std::atomic<std::uint64_t> deviceChangeCount_{0};
 };
 
 } // namespace cutpro::audio
