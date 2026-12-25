@@ -357,6 +357,10 @@ We build **one step at a time**. Every step must compile cleanly under Visual St
   - Offer Fast adaptive preview for live playback. Skip motion blur, video cleanup, retouching and relighting before evaluating their passes. Preserve finished preview renders.
   - **Test Gate** Verify fewer frame lookups, restored effects on pause, saved preferences and full effects by default in offline rendering.
 
+- **Step 5.1c — Cache management dashboard**
+  - Show process memory, preview RAM cache usage and limits, and the graphics texture retention budget under Edit. Clear preview RAM off the UI thread while paused.
+  - **Test Gate** Verify live readings, pressure limits, clearing guards, paused picture retention and decoding after clearing.
+
 - **Step 5.2 — Windows Release Packaging (CMake/CPack + Inno Setup) & Commercial/Cross-Platform Audit**
   - Configure CMake `install`/CPack portable bundle (`CutPro.exe` + dynamically linked Qt/FFmpeg LGPL `.dll`s + `THIRD_PARTY_LICENSES.md` + starter assets) AND an **Inno Setup (`installer/CutPro.iss` / `ISCC`)** Windows desktop installer; complete the pre-commercial **H.264/HEVC/AAC patent & LGPL dynamic-linking audit** and verify clean OS-abstraction headers for future macOS/Linux backends.
   - **Test Gate**: Automated deployment check verifying standalone folder launch, Inno Setup installer build (when `iscc` is present), dynamic DLL layout, and zero GPL binaries in distribution.

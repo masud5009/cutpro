@@ -253,9 +253,20 @@ Rectangle {
             contentItem: Rectangle { implicitHeight: 1; color: Theme.divider }
         }
         StudioMenuItem {
+            text: "Memory and Caches..."
+            onTriggered: cacheDashboard.open()
+        }
+        StudioMenuItem {
             text: "Keyboard Shortcuts..."
             onTriggered: bar.actionRequested("app.shortcuts")
         }
+    }
+
+    CacheDashboard {
+        id: cacheDashboard
+        parent: Overlay.overlay
+        anchors.centerIn: parent
+        workspace: bar.workspace
     }
 
     StudioMenu {

@@ -178,6 +178,10 @@ public:
     // Closes files that nothing has read for this long
     void closeUnusedFiles(std::chrono::milliseconds unusedFor);
     [[nodiscard]] std::size_t cachedFrameCount() const { return frameCache_.frameCount(); }
+    // Dashboard worker only. The displayed frame has separate shared ownership.
+    [[nodiscard]] std::size_t cachedFrameBytes() const { return frameCache_.usedBytes(); }
+    [[nodiscard]] std::size_t frameCacheLimit() const { return frameCache_.maxBytes(); }
+    void clearCachedFrames() { frameCache_.clear(); }
     void invalidateAssetFrames(const core::AssetId& assetId);
 
     // Finished renderings that take the place of the clips while the timeline plays. They only count

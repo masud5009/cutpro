@@ -183,6 +183,7 @@ qt_add_qml_module(cutpro_app
         qml/inspector/InspectorTransitionView.qml
         qml/Main.qml
         qml/TopBar.qml
+        qml/CacheDashboard.qml
         qml/MediaBinPanel.qml
         qml/MediaLibraryView.qml
         qml/MissingFilesDialog.qml

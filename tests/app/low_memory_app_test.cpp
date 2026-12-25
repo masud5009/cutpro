@@ -79,6 +79,89 @@ protected:
     std::unique_ptr<AppWorkspace> w_;
 };
 
+TEST_F(LowMemoryAppTest, CacheDashboardClearsOnlyRamAndRetainsPausedPicture) {
+    import(clip("dashboard.mkv", 320, 180, 90));
+    const auto id = QString::fromStdString(asset("dashboard.mkv").id.value());
+    ASSERT_TRUE(w_->timeline()->addAssetToTimeline(id, QString(), 0.0));
+    auto* playback = w_->playback();
+    auto* dashboard = w_->performance();
+    playback->seekSeconds(0.5);
+    ASSERT_TRUE(pump([&] {
+        const auto frame = playback->latestFrameDescriptor();
+        return playback->cachedFrameBytes() && frame && !frame->layers.empty();
+    }, 5000));
+    const auto matteCache = w_->bgRemoval()->matteCache();
+    auto matte = std::make_shared<ai::AlphaMatteFrame>();
+    matte->width = matte->height = matte->strideBytes = 16;
+    matte->r8Pixels.resize(256);
+    matteCache->putFrameInMemory("dashboard", 0, matte);
+    const auto patches = w_->videoTools()->objectRemovalCache();
+    auto patch = std::make_shared<ai::ObjectRemovalPatch>();
+    patch->refWidth = patch->refHeight = patch->patchW = patch->patchH = 16;
+    patch->planeY.resize(256);
+    patch->planeUV.resize(128);
+    patch->blendAlpha.resize(256);
+    const std::vector<std::shared_ptr<const ai::ObjectRemovalPatch>> frames{patch};
+    ASSERT_TRUE(patches->mergeAndSaveFrames("dashboard", 16, 16, 100, 10, frames).hasValue());
+    ASSERT_TRUE(patches->lookupPatch("dashboard", 100, 10, patch->pts));
+    EXPECT_TRUE(dashboard->cacheRows().isEmpty());
+    dashboard->watchCaches(true);
+    ASSERT_TRUE(pump([&] { return dashboard->cacheRows().size() == 3; }, 3000));
+    const auto rows = dashboard->cacheRows();
+    const auto used = [](const QVariant& row) { return row.toMap().value(QStringLiteral("used")).toULongLong(); };
+    EXPECT_EQ(used(rows[0]), playback->cachedFrameBytes());
+    EXPECT_EQ(used(rows[1]), matte->byteSize());
+    EXPECT_EQ(used(rows[2]), patch->byteSize());
+    const auto paused = playback->latestFrameDescriptor();
+    dashboard->clearPreviewCaches();
+    EXPECT_TRUE(dashboard->clearing());
+    dashboard->clearPreviewCaches();
+    ASSERT_TRUE(pump([&] { return !dashboard->clearing(); }, 3000));
+    for (const auto& row : dashboard->cacheRows()) {
+        EXPECT_EQ(used(row), 0U);
+    }
+    EXPECT_EQ(paused, playback->latestFrameDescriptor());
+    EXPECT_EQ(matteCache->usedMemoryBytes(), 0U);
+    EXPECT_EQ(patches->usedMemoryBytes(), 0U);
+    EXPECT_TRUE(patches->lookupPatch("dashboard", 100, 10, patch->pts));
+    playback->seekSeconds(1.0);
+    ASSERT_TRUE(pump([&] { return playback->cachedFrameBytes() > 0; }, 3000));
+    playback->play();
+    ASSERT_TRUE(playback->isPlaying());
+    dashboard->clearPreviewCaches();
+    EXPECT_FALSE(dashboard->clearing());
+    playback->pause();
+    dashboard->watchCaches(false);
+}
+
+TEST_F(LowMemoryAppTest, CacheDashboardTracksLimitsAndBlocksClearingDuringRendering) {
+    auto* dashboard = w_->performance();
+    dashboard->setReaderForTesting([] { return core::MemoryReading{8ULL << 30U, 4ULL << 30U, 512ULL << 20U}; });
+    dashboard->checkMemory(0);
+    EXPECT_EQ(dashboard->usedBytes(), 512.0 * 1024 * 1024);
+    EXPECT_GT(dashboard->ceilingBytes(), dashboard->usedBytes());
+    const double budget = dashboard->textureBudget();
+    dashboard->watchCaches(true);
+    ASSERT_TRUE(pump([&] { return dashboard->cacheRows().size() == 3; }, 3000));
+    const auto limit = [dashboard] {
+        return dashboard->cacheRows().front().toMap().value(QStringLiteral("limit")).toULongLong();
+    };
+    const auto normal = limit();
+    EXPECT_EQ(normal, w_->playback()->frameCacheLimit());
+    dashboard->setMakingRoom(true);
+    EXPECT_TRUE(dashboard->makingRoom());
+    EXPECT_LT(dashboard->textureBudget(), budget);
+    dashboard->clearPreviewCaches();
+    EXPECT_FALSE(dashboard->clearing());
+    dashboard->checkMemory(1);
+    ASSERT_TRUE(pump([&] { return limit() < normal; }, 3000));
+    EXPECT_EQ(limit(), w_->playback()->frameCacheLimit());
+    dashboard->setMakingRoom(false);
+    dashboard->checkMemory(2);
+    ASSERT_TRUE(pump([&] { return limit() == normal; }, 3000));
+    dashboard->watchCaches(false);
+}
+
 TEST_F(LowMemoryAppTest, FastPreviewOnlyBypassesLiveEffectsAndIsRemembered) {
     import(clip("fast.mkv", 320, 180, 150));
     const auto id = QString::fromStdString(asset("fast.mkv").id.value());

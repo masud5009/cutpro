@@ -33,6 +33,7 @@ PerformanceController::PerformanceController(ProjectController& project, MediaBi
       governor_(project.memoryBudgetManager().currentBudgets()),
       gpu_(render::createGpuMemoryMeter()),
       file_(project.appDataRoot() / "performance.json") {
+    cacheWorker_.setMaxThreadCount(1);
     reader_ = [this] {
         core::MemoryReading reading = core::readSystemMemory();
         reading.ownBytes += gpu_->usedBytes();
@@ -79,6 +80,7 @@ void PerformanceController::setMakingRoom(bool on) {
     }
     makingRoom_ = on;
     applyLimits();
+    Q_EMIT memoryChanged();
     if (on) {
         playback_.closeUnusedFiles(std::chrono::milliseconds(0));
     }
@@ -108,6 +110,77 @@ void PerformanceController::checkMemory(double nowSeconds) {
         playback_.closeUnusedFiles(std::chrono::seconds(4));
     }
     Q_EMIT memoryChanged();
+    if (watching_) {
+        sampleCaches();
+    }
+}
+
+void PerformanceController::watchCaches(bool watch) {
+    watching_ = watch;
+    if (watch) {
+        sampleCaches();
+    }
+}
+
+void PerformanceController::clearPreviewCaches() {
+    if (!clearing_ && !makingRoom_ && !playback_.isPlaying() && !cacheStop_.stop_requested()) {
+        clearing_ = true;
+        Q_EMIT cacheChanged();
+        // If a read is in progress its completion will start the clear.
+        if (!sampling_) {
+            sampleCaches(true);
+        }
+    }
+}
+
+void PerformanceController::sampleCaches(bool clear) {
+    if (sampling_ || cacheStop_.stop_requested()) {
+        return;
+    }
+    sampling_ = true;
+    cacheWorker_.start([this, clear, stop = cacheStop_.get_token()] {
+        if (stop.stop_requested()) {
+            return;
+        }
+        if (clear && !playback_.isPlaying()) {
+            playback_.clearCachedFrames();
+            if (matteCache_) {
+                matteCache_->clearMemory();
+            }
+            if (objectRemovalCache_) {
+                objectRemovalCache_->clearMemory();
+            }
+        }
+        QVariantList rows;
+        const auto add = [&rows](const QString& label, std::size_t used, std::size_t limit) {
+            rows.append(QVariantMap{{QStringLiteral("label"), label},
+                                    {QStringLiteral("used"), static_cast<double>(used)},
+                                    {QStringLiteral("limit"), static_cast<double>(limit)}});
+        };
+        add(QStringLiteral("Decoded frames"), playback_.cachedFrameBytes(), playback_.frameCacheLimit());
+        if (matteCache_) {
+            add(QStringLiteral("Background mattes"), matteCache_->usedMemoryBytes(), matteCache_->maxMemoryBytes());
+        }
+        if (objectRemovalCache_) {
+            add(QStringLiteral("Object removal"), objectRemovalCache_->usedMemoryBytes(),
+                objectRemovalCache_->maxMemoryBytes());
+        }
+        QMetaObject::invokeMethod(this, [this, clear, rows = std::move(rows)] {
+            sampling_ = false;
+            if (cacheStop_.stop_requested()) {
+                return;
+            }
+            if (clearing_ && !clear && !makingRoom_ && !playback_.isPlaying()) {
+                sampleCaches(true);
+                return;
+            }
+            if (clearing_ || rows != cacheRows_) {
+                clearing_ = false;
+                cacheRows_ = rows;
+                Q_EMIT cacheChanged();
+            }
+        }, Qt::QueuedConnection);
+    });
 }
 
 QString PerformanceController::memoryText() const {
@@ -123,6 +196,7 @@ QString PerformanceController::memoryText() const {
 
 void PerformanceController::shutdown() {
     timer_.stop();
+    cacheStop_.request_stop();
     file_.finish();
 }
 

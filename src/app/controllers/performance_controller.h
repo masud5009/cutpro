@@ -14,6 +14,10 @@
 #include <QObject>
 #include <QString>
 #include <QTimer>
+#include <QThreadPool>
+#include <QVariantList>
+
+#include <stop_token>
 
 #include <functional>
 #include <memory>
@@ -26,6 +30,12 @@ namespace cutpro::app {
 class PerformanceController : public QObject {
     Q_OBJECT
 
+    Q_PROPERTY(QVariantList cacheRows READ cacheRows NOTIFY cacheChanged)
+    Q_PROPERTY(bool clearing READ clearing NOTIFY cacheChanged)
+    Q_PROPERTY(bool makingRoom READ makingRoom NOTIFY memoryChanged)
+    Q_PROPERTY(double usedBytes READ usedBytes NOTIFY memoryChanged)
+    Q_PROPERTY(double ceilingBytes READ ceilingBytes CONSTANT)
+    Q_PROPERTY(double textureBudget READ textureBudget NOTIFY memoryChanged)
     Q_PROPERTY(QString memoryText READ memoryText NOTIFY memoryChanged)
     // 0 = normal, 1 = tight, 2 = critical
     Q_PROPERTY(int memoryLevel READ memoryLevel NOTIFY memoryChanged)
@@ -39,6 +49,17 @@ public:
     [[nodiscard]] QString memoryText() const;
     [[nodiscard]] int memoryLevel() const noexcept { return static_cast<int>(governor_.level()); }
 
+    [[nodiscard]] QVariantList cacheRows() const { return cacheRows_; }
+    [[nodiscard]] bool clearing() const noexcept { return clearing_; }
+    [[nodiscard]] bool makingRoom() const noexcept { return makingRoom_; }
+    [[nodiscard]] double usedBytes() const noexcept { return static_cast<double>(reading_.ownBytes); }
+    [[nodiscard]] double ceilingBytes() const noexcept { return static_cast<double>(ceilingBytes_); }
+    [[nodiscard]] double textureBudget() const noexcept {
+        return static_cast<double>(playback_.gpuTextureBudgetBytes());
+    }
+    Q_INVOKABLE void watchCaches(bool watch);
+    Q_INVOKABLE void clearPreviewCaches();
+
     // While something else needs the memory and the preview stands still, like an export
     void setMakingRoom(bool on);
 
@@ -50,8 +71,10 @@ public:
 
 Q_SIGNALS:
     void memoryChanged();
+    void cacheChanged();
 
 private:
+    void sampleCaches(bool clear = false);
     void applyLimits();
     void apply(const QJsonObject& saved);
     void save();
@@ -72,6 +95,12 @@ private:
     bool loaded_ = false; // Until then nothing is saved, so the file is never overwritten unread
     QJsonObject saved_;
     JsonSettingsFile file_;
+    QVariantList cacheRows_;
+    bool watching_ = false;
+    bool sampling_ = false;
+    bool clearing_ = false;
+    std::stop_source cacheStop_;
+    QThreadPool cacheWorker_;
 };
 
 } // namespace cutpro::app
