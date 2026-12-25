@@ -59,6 +59,7 @@ double clipCost(const SequenceSnapshot& sequence, const Clip& clip, const Ration
     }
     cost += 1.5 * static_cast<double>(clip.effects.size());
     cost += clip.backgroundRemoval.enabled ? 3.0 : 0.0;
+    cost += clip.objectRemoval.active() ? 2.5 : 0.0;
     cost += clip.masks.empty() ? 0.0 : 2.0;
     return cost;
 }

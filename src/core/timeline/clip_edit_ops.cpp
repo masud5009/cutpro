@@ -174,6 +174,10 @@ std::vector<std::string> clearMediaMeasurements(Clip& clip) {
         clip.cleanup = clip.cleanup.choicesOnly();
         dropped.emplace_back("flicker removal");
     }
+    if (clip.objectRemoval.enabled || clip.objectRemoval.hasMarks()) {
+        clip.objectRemoval = clip.objectRemoval.choicesOnly();
+        dropped.emplace_back("object removal");
+    }
     if (clip.audioSettings.loudness.enabled) {
         clip.audioSettings.loudness = LoudnessSettings{};
         dropped.emplace_back("loudness matching");

@@ -1,5 +1,7 @@
 #include <cutpro/export/pipeline/cover_frame_exporter.h>
 
+#include <cutpro/ai/imaging/image_pipeline.h>
+#include <cutpro/ai/removal/object_removal_cache.h>
 #include <cutpro/ai/segmentation/alpha_matte_cache.h>
 #include <cutpro/core/model/clip.h>
 #include <cutpro/media/cache/frame_cache.h>
@@ -203,6 +205,40 @@ core::Result<CoverExportReport> CoverFrameExporter::exportCoverImage(
         return plane;
     };
 
+    std::unique_ptr<ai::ObjectRemovalCache> localObjCache;
+    ai::ObjectRemovalCache* activeObjCache = options.objectRemovalCache;
+    if (activeObjCache == nullptr && !options.appDataRoot.empty()) {
+        localObjCache = std::make_unique<ai::ObjectRemovalCache>(
+            options.appDataRoot / "cache" / "object_removal",
+            32ULL * 1024ULL * 1024ULL,
+            512ULL * 1024ULL * 1024ULL);
+        activeObjCache = localObjCache.get();
+    }
+    const std::filesystem::path installedLamaPath =
+        options.appDataRoot.empty()
+            ? std::filesystem::path{}
+            : ai::findImageModels(ai::imageModelsDirectory(options.appDataRoot)).removal;
+
+    auto patchCoverFrame =
+        [&](const core::Clip& clip,
+            const core::MediaAsset& asset,
+            std::shared_ptr<const media::VideoFrame> frame)
+        -> std::shared_ptr<const media::VideoFrame> {
+        if (activeObjCache == nullptr || !frame || !clip.objectRemoval.active()) {
+            return frame;
+        }
+        const auto resolved = sourceResolver.resolve(
+            asset, media::ResolveMode::Export, /*proxiesEnabled=*/true);
+        if (resolved.path.empty()) {
+            return frame;
+        }
+        const std::filesystem::path emptyPath;
+        const std::filesystem::path& lamaRef =
+            clip.objectRemoval.useLamaModel ? installedLamaPath : emptyPath;
+        return activeObjCache->applyCachedRemovalToFrame(
+            clip.objectRemoval, resolved.path, std::move(frame), /*allowPreviewDraft=*/false, lamaRef);
+    };
+
     render::RenderFrameDescriptor desc =
         render::RenderGraphCompiler::compileForTargetSizeWithHints(
             snapshot,
@@ -211,7 +247,8 @@ core::Result<CoverExportReport> CoverFrameExporter::exportCoverImage(
             outH,
             lookupFullResFrame,
             core::ColorRGBA{0.0f, 0.0f, 0.0f, 1.0f},
-            lookupMatte);
+            lookupMatte,
+            patchCoverFrame);
 
     if (clear) {
         desc.clearColor = core::ColorRGBA{0.0f, 0.0f, 0.0f, 0.0f};

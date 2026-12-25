@@ -105,6 +105,7 @@ public:
 
     // Video Cover / Thumbnail selection & full-resolution PNG/JPG export
     void setAlphaMatteCache(std::shared_ptr<ai::AlphaMatteCache> cache);
+    void setObjectRemovalCache(std::shared_ptr<ai::ObjectRemovalCache> cache);
     Q_INVOKABLE bool setCoverFrameAtPlayhead();
     Q_INVOKABLE QString defaultCoverOutputPath(
         const QString& extension = QStringLiteral(".png")) const;
@@ -134,6 +135,7 @@ private:
     export_engine::ExportPresetRegistry presetRegistry_;
     std::unique_ptr<export_engine::ExportSession> session_;
     std::shared_ptr<ai::AlphaMatteCache> alphaMatteCache_;
+    std::shared_ptr<ai::ObjectRemovalCache> objectRemovalCache_;
 
     ExportOptionsModel options_{QStringLiteral("Same as project")};
     std::function<bool()> otherJob_;

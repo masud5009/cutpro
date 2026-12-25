@@ -2,12 +2,14 @@
 
 #include <cutpro/core/math/vec.h>
 #include <cutpro/core/model/ids.h>
+#include <cutpro/core/model/image_edit.h>
 #include <cutpro/core/time/rational_time.h>
 
 #include <array>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <vector>
 
 namespace cutpro::core {
@@ -138,5 +140,82 @@ struct ObjectFollow {
 
     [[nodiscard]] friend bool operator==(const ObjectFollow&, const ObjectFollow&) noexcept = default;
 };
+
+// ---- Object removal from video -----------------------------------------------------------------
+
+// What the user marked on one frame of the media (a box, brush strokes, or both), in stored
+// picture [0 .. 1] coordinates so trimming and speed changes keep the marks aligned.
+struct ObjectMarkKeyframe {
+    static constexpr std::size_t kMaxStrokes = 128;
+
+    RationalTime sourcePts{0, Rational{30, 1}};
+    std::optional<RectF> box;
+    std::vector<ImageStroke> strokes;
+
+    [[nodiscard]] bool empty() const noexcept {
+        return (!box.has_value() || box->width <= 0.0f || box->height <= 0.0f) && strokes.empty();
+    }
+
+    [[nodiscard]] friend bool operator==(const ObjectMarkKeyframe&,
+                                         const ObjectMarkKeyframe&) noexcept = default;
+};
+
+// Followed pose of the marked object at one frame of the media.
+struct ObjectTrackSample {
+    RationalTime sourcePts{0, Rational{30, 1}};
+    Vec2 center{0.5f, 0.5f}; // In stored picture [0 .. 1]
+    float scale = 1.0f;
+    float rotationDegrees = 0.0f;
+    float confidence = 1.0f;
+    bool cut = false; // First frame of a new scene
+
+    [[nodiscard]] friend bool operator==(const ObjectTrackSample&,
+                                         const ObjectTrackSample&) noexcept = default;
+};
+
+struct ObjectRemovalSettings {
+    static constexpr std::size_t kMaxKeyframes = 256;
+
+    bool enabled = false;
+    bool useLamaModel = false; // Uses installed `<appData>/models/images/*lama*.onnx` for unseen areas
+    float edgeBlend = 0.35f;   // [0 .. 1] boundary margin & feather softness
+    std::uint64_t sourceFileSizeSnapshot = 0;
+    std::int64_t sourceLastWriteTicksSnapshot = 0;
+    std::vector<ObjectMarkKeyframe> marks; // Sorted by `sourcePts`
+    std::vector<ObjectTrackSample> track;  // Sorted by `sourcePts`
+
+    [[nodiscard]] bool hasMarks() const noexcept {
+        for (const ObjectMarkKeyframe& m : marks) {
+            if (!m.empty()) return true;
+        }
+        return false;
+    }
+    [[nodiscard]] bool active() const noexcept { return enabled && hasMarks(); }
+
+    [[nodiscard]] ObjectRemovalSettings choicesOnly() const {
+        ObjectRemovalSettings out;
+        out.useLamaModel = useLamaModel;
+        out.edgeBlend = edgeBlend;
+        return out;
+    }
+
+    [[nodiscard]] friend bool operator==(const ObjectRemovalSettings&,
+                                         const ObjectRemovalSettings&) noexcept = default;
+};
+
+struct EvaluatedObjectMark {
+    bool valid = false;
+    std::optional<RectF> box;
+    std::vector<ImageStroke> strokes;
+    RectF bounds{0.0f, 0.0f, 0.0f, 0.0f}; // Tight [0 .. 1] bounding box of box + strokes
+    Vec2 center{0.5f, 0.5f};
+    bool atKeyframe = false;
+    std::size_t keyframeIndex = 0;
+};
+
+[[nodiscard]] std::optional<RectF> computeObjectMarkBounds(const ObjectMarkKeyframe& mark) noexcept;
+void sanitizeObjectRemovalSettings(ObjectRemovalSettings& settings);
+[[nodiscard]] EvaluatedObjectMark evaluateObjectMark(const ObjectRemovalSettings& settings,
+                                                     const RationalTime& sourcePts);
 
 } // namespace cutpro::core

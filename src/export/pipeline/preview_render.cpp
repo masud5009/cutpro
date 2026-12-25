@@ -164,6 +164,9 @@ core::Result<PreviewRender> renderPreview(const core::SequenceSnapshot& sequence
     settings.frameRate = fps;
     settings.forPreview = true;
     settings.previewFromProxies = fromProxies;
+    if (file.parent_path().filename() == "renders") {
+        settings.appDataRoot = file.parent_path().parent_path();
+    }
     settings.includeAudio = false;
     settings.audioCodec = AudioCodecPreference::None;
     settings.gopSize = 15; // Quick to jump into

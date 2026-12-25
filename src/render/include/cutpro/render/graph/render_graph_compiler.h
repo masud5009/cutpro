@@ -23,6 +23,11 @@ using MatteLookupCallback = std::function<std::shared_ptr<const R8MattePlane>(
     const core::MediaAsset& asset,
     const core::RationalTime& sourcePts)>;
 
+using ClipFramePatchCallback = std::function<std::shared_ptr<const media::VideoFrame>(
+    const core::Clip& clip,
+    const core::MediaAsset& asset,
+    std::shared_ptr<const media::VideoFrame> frame)>;
+
 // Evaluates an immutable `SequenceSnapshot` at `timelineTime` into a GPU `RenderFrameDescriptor`,
 // resolving `AnimatableProperty<T>` keyframes, `TimeRemap` clip-to-source timestamps,
 // `TextClipSource` (`TextAnimationEvaluator` + `TextRasterizer`), `StickerClipSource`
@@ -42,7 +47,8 @@ public:
         PreviewScale previewScale,
         const DirectionalFrameLookupCallback& frameLookup,
         core::ColorRGBA clearColor = core::ColorRGBA{0.0f, 0.0f, 0.0f, 1.0f},
-        const MatteLookupCallback& matteLookup = {});
+        const MatteLookupCallback& matteLookup = {},
+        const ClipFramePatchCallback& clipFramePatch = {});
 
     [[nodiscard]] static RenderFrameDescriptor compileForTargetSize(
         const core::SequenceSnapshot& snapshot,
@@ -59,7 +65,8 @@ public:
         std::uint32_t targetHeight,
         const DirectionalFrameLookupCallback& frameLookup,
         core::ColorRGBA clearColor = core::ColorRGBA{0.0f, 0.0f, 0.0f, 1.0f},
-        const MatteLookupCallback& matteLookup = {});
+        const MatteLookupCallback& matteLookup = {},
+        const ClipFramePatchCallback& clipFramePatch = {});
 };
 
 } // namespace cutpro::render

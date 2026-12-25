@@ -5,6 +5,7 @@
 #include "support/json_settings_file.h"
 #include "viewmodels/media_bin_model.h"
 
+#include <cutpro/ai/removal/object_removal_cache.h>
 #include <cutpro/ai/segmentation/alpha_matte_cache.h>
 #include <cutpro/core/jobs/memory_pressure.h>
 #include <cutpro/render/rhi/gpu_memory.h>
@@ -31,7 +32,9 @@ class PerformanceController : public QObject {
 
 public:
     PerformanceController(ProjectController& project, MediaBinModel& mediaBin, PlaybackController& playback,
-                          std::shared_ptr<ai::AlphaMatteCache> matteCache, QObject* parent = nullptr);
+                          std::shared_ptr<ai::AlphaMatteCache> matteCache,
+                          std::shared_ptr<ai::ObjectRemovalCache> objectRemovalCache = nullptr,
+                          QObject* parent = nullptr);
 
     [[nodiscard]] QString memoryText() const;
     [[nodiscard]] int memoryLevel() const noexcept { return static_cast<int>(governor_.level()); }
@@ -57,6 +60,8 @@ private:
     PlaybackController& playback_;
     std::shared_ptr<ai::AlphaMatteCache> matteCache_;
     std::size_t matteBytes_ = 0;
+    std::shared_ptr<ai::ObjectRemovalCache> objectRemovalCache_;
+    std::size_t objectRemovalBytes_ = 0;
     std::uint64_t ceilingBytes_ = 0;
     core::MemoryGovernor governor_;
     core::MemoryReading reading_;

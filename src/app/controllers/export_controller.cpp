@@ -350,6 +350,7 @@ bool ExportController::startExport() {
     }
     export_engine::ExportSettings settings = std::move(resolved.value());
     settings.outputPath = toFsPath(outputFilePath_);
+    settings.appDataRoot = projectController_.appDataRoot();
     if (useCustomRange_ && rangeOutSeconds_ > rangeInSeconds_) {
         const core::Rational fps = snapshot->frameRate();
         const auto inFrames =
@@ -475,6 +476,10 @@ void ExportController::setAlphaMatteCache(std::shared_ptr<ai::AlphaMatteCache> c
     alphaMatteCache_ = std::move(cache);
 }
 
+void ExportController::setObjectRemovalCache(std::shared_ptr<ai::ObjectRemovalCache> cache) {
+    objectRemovalCache_ = std::move(cache);
+}
+
 bool ExportController::setCoverFrameAtPlayhead() {
     return projectController_.setCoverFrameTime(playbackController_.currentTime());
 }
@@ -532,6 +537,8 @@ bool ExportController::exportCoverImage(const QString& outputPath) {
     export_engine::CoverExportOptions opts;
     opts.outputPath = toFsPath(outputPath.trimmed());
     opts.matteCache = alphaMatteCache_.get();
+    opts.objectRemovalCache = objectRemovalCache_.get();
+    opts.appDataRoot = projectController_.appDataRoot();
     if (!snapshot->coverFrameTimestamp().has_value()) {
         opts.timestampOverride = playbackController_.currentTime();
     }

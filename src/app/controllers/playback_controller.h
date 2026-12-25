@@ -3,6 +3,7 @@
 #include "controllers/project_controller.h"
 #include "viewmodels/media_bin_model.h"
 
+#include <cutpro/ai/removal/object_removal_cache.h>
 #include <cutpro/ai/segmentation/alpha_matte_cache.h>
 #include <cutpro/audio/engine/audio_output_device.h>
 #include <cutpro/audio/engine/audio_prefetch_worker.h>
@@ -193,6 +194,8 @@ public:
     void releaseRenderedFiles();
 
     void setAlphaMatteCache(std::shared_ptr<ai::AlphaMatteCache> cache);
+    void setObjectRemovalCache(std::shared_ptr<ai::ObjectRemovalCache> cache);
+    void setBypassObjectRemoval(bool bypass);
 
     // Activates or clears Dual-Up (`OUT | IN`) Trim Monitor mode off-thread on the shared QRhi.
     void setTrimMonitorState(const core::TrimMonitorState& state);
@@ -335,6 +338,10 @@ private:
 
     mutable std::mutex matteCacheMutex_;
     std::shared_ptr<ai::AlphaMatteCache> alphaMatteCache_;
+
+    mutable std::mutex objectRemovalCacheMutex_;
+    std::shared_ptr<ai::ObjectRemovalCache> objectRemovalCache_;
+    std::atomic<bool> bypassObjectRemoval_{false};
 
     double masterVolume_ = 1.0;
     bool masterMuted_ = false;

@@ -50,14 +50,20 @@ AppWorkspace::AppWorkspace(std::filesystem::path appDataRoot, QObject* parent)
       sourceController_(projectController_, mediaBinModel_, playbackController_, timelineController_),
       shortcutController_(projectController_.appDataRoot()),
       favoritesController_(projectController_.appDataRoot()),
-      performanceController_(projectController_, mediaBinModel_, playbackController_, bgRemovalController_.matteCache()),
+      performanceController_(projectController_,
+                             mediaBinModel_,
+                             playbackController_,
+                             bgRemovalController_.matteCache(),
+                             videoToolsController_.objectRemovalCache()),
       exportQueueController_(projectController_, playbackController_, exportController_, performanceController_),
       previewRenderController_(projectController_, playbackController_, timelineController_),
       mediaBrowserModel_(projectController_, mediaBinModel_),
       projectFilesController_(projectController_, mediaBinModel_, playbackController_, fontController_, imageStudioController_),
       timelineExchangeController_(projectController_, playbackController_, projectFilesController_) {
     playbackController_.setAlphaMatteCache(bgRemovalController_.matteCache());
+    playbackController_.setObjectRemovalCache(videoToolsController_.objectRemovalCache());
     exportController_.setAlphaMatteCache(bgRemovalController_.matteCache());
+    exportController_.setObjectRemovalCache(videoToolsController_.objectRemovalCache());
     exportController_.setPathReservedCheck(
         [this](const std::filesystem::path& p) { return exportQueueController_.hasReservedPath(p); });
     // One of them at a time gets the encoder and the memory

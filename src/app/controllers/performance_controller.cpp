@@ -19,12 +19,16 @@ constexpr int kCheckEveryMs = 1000;
 
 PerformanceController::PerformanceController(ProjectController& project, MediaBinModel& mediaBin,
                                              PlaybackController& playback,
-                                             std::shared_ptr<ai::AlphaMatteCache> matteCache, QObject* parent)
+                                             std::shared_ptr<ai::AlphaMatteCache> matteCache,
+                                             std::shared_ptr<ai::ObjectRemovalCache> objectRemovalCache,
+                                             QObject* parent)
     : QObject(parent),
       mediaBin_(mediaBin),
       playback_(playback),
       matteCache_(std::move(matteCache)),
       matteBytes_(matteCache_ ? matteCache_->maxMemoryBytes() : 0),
+      objectRemovalCache_(std::move(objectRemovalCache)),
+      objectRemovalBytes_(objectRemovalCache_ ? objectRemovalCache_->maxMemoryBytes() : 0),
       ceilingBytes_(project.memoryBudgetManager().currentBudgets().workingSetCeilingBytes),
       governor_(project.memoryBudgetManager().currentBudgets()),
       gpu_(render::createGpuMemoryMeter()),
@@ -84,9 +88,12 @@ void PerformanceController::applyLimits() {
     const core::MemoryLevel level = makingRoom_ ? core::MemoryLevel::Critical : governor_.level();
     const core::MemoryBudgets budgets = governor_.budgetsFor(level);
     playback_.setMemoryLimits(budgets.frameCacheMaxBytes, budgets.gpuTexturePoolMaxBytes);
+    const std::size_t divisor = level == core::MemoryLevel::Critical ? 4 : level == core::MemoryLevel::Tight ? 2 : 1;
     if (matteCache_) {
-        const std::size_t divisor = level == core::MemoryLevel::Critical ? 4 : level == core::MemoryLevel::Tight ? 2 : 1;
         matteCache_->setMaxMemoryBytes(matteBytes_ / divisor);
+    }
+    if (objectRemovalCache_) {
+        objectRemovalCache_->setMaxMemoryBytes(objectRemovalBytes_ / divisor);
     }
 }
 

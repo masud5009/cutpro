@@ -94,6 +94,7 @@ void appendSequenceLayers(const core::SequenceSnapshot& seq,
                           std::uint32_t targetHeight,
                           const DirectionalFrameLookupCallback& frameLookup,
                           const MatteLookupCallback& matteLookup,
+                          const ClipFramePatchCallback& clipFramePatch,
                           std::vector<LayerRenderItem>& outLayers,
                           int depth);
 
@@ -137,6 +138,7 @@ void compileSingleClipLayers(const core::SequenceSnapshot& seq,
                              core::BlendMode trackBlendMode,
                              const DirectionalFrameLookupCallback& frameLookup,
                              const MatteLookupCallback& matteLookup,
+                             const ClipFramePatchCallback& clipFramePatch,
                              std::vector<LayerRenderItem>& outLayers,
                              int depth,
                              bool allowHandleTime) {
@@ -373,7 +375,17 @@ void compileSingleClipLayers(const core::SequenceSnapshot& seq,
         if (wantsNeighbours && !reverseHint && sourcePts > oneFrame) {
             (void)frameLookup(*asset, sourcePts - oneFrame, reverseHint);
         }
-        auto decodedFrame = frameLookup(*asset, sourcePts, reverseHint);
+        auto patchIfNeeded = [&](std::shared_ptr<const media::VideoFrame> frame)
+            -> std::shared_ptr<const media::VideoFrame> {
+            if (frame != nullptr && clipFramePatch && clip.objectRemoval.active()) {
+                if (auto patched = clipFramePatch(clip, *asset, frame)) {
+                    return patched;
+                }
+            }
+            return frame;
+        };
+
+        auto decodedFrame = patchIfNeeded(frameLookup(*asset, sourcePts, reverseHint));
         if (!decodedFrame) {
             return;
         }
@@ -398,7 +410,7 @@ void compileSingleClipLayers(const core::SequenceSnapshot& seq,
                         item.videoFrame->pts + item.videoFrame->duration;
                     if (!asset->duration.isValid() || asset->duration.value() <= 0 ||
                         nextPts < asset->duration) {
-                        auto nextDecoded = frameLookup(*asset, nextPts, reverseHint);
+                        auto nextDecoded = patchIfNeeded(frameLookup(*asset, nextPts, reverseHint));
                         if (nextDecoded != nullptr &&
                             nextDecoded->pts != item.videoFrame->pts &&
                             nextDecoded->width == item.videoFrame->width &&
@@ -423,7 +435,7 @@ void compileSingleClipLayers(const core::SequenceSnapshot& seq,
                     return nullptr;
                 }
                 auto frame = frameLookup(*asset, at, reverseHint);
-                return frame != nullptr && frame->pts != pts ? frame : nullptr;
+                return frame != nullptr && frame->pts != pts ? patchIfNeeded(std::move(frame)) : nullptr;
             };
             const core::RationalTime length =
                 item.videoFrame->duration.value() > 0 ? item.videoFrame->duration : core::RationalTime{1, mediaRate};
@@ -608,6 +620,7 @@ void compileSingleClipLayers(const core::SequenceSnapshot& seq,
                              childH,
                              frameLookup,
                              matteLookup,
+                             clipFramePatch,
                              childDesc->layers,
                              depth + 1);
 
@@ -639,6 +652,7 @@ void appendSequenceLayers(const core::SequenceSnapshot& seq,
                           std::uint32_t targetHeight,
                           const DirectionalFrameLookupCallback& frameLookup,
                           const MatteLookupCallback& matteLookup,
+                          const ClipFramePatchCallback& clipFramePatch,
                           std::vector<LayerRenderItem>& outLayers,
                           int depth) {
     if (depth > kMaxRenderNestingDepth) {
@@ -702,6 +716,7 @@ void appendSequenceLayers(const core::SequenceSnapshot& seq,
                                             core::BlendMode::Normal,
                                             frameLookup,
                                             matteLookup,
+                                            clipFramePatch,
                                             sub->outgoingLayers,
                                             depth,
                                             /*allowHandleTime=*/true);
@@ -716,6 +731,7 @@ void appendSequenceLayers(const core::SequenceSnapshot& seq,
                                             core::BlendMode::Normal,
                                             frameLookup,
                                             matteLookup,
+                                            clipFramePatch,
                                             sub->incomingLayers,
                                             depth,
                                             /*allowHandleTime=*/true);
@@ -745,6 +761,7 @@ void appendSequenceLayers(const core::SequenceSnapshot& seq,
                                     track.blendMode(),
                                     frameLookup,
                                     matteLookup,
+                                    clipFramePatch,
                                     outLayers,
                                     depth,
                                     /*allowHandleTime=*/false);
@@ -774,11 +791,12 @@ RenderFrameDescriptor RenderGraphCompiler::compileWithHints(
     PreviewScale previewScale,
     const DirectionalFrameLookupCallback& frameLookup,
     core::ColorRGBA clearColor,
-    const MatteLookupCallback& matteLookup) {
+    const MatteLookupCallback& matteLookup,
+    const ClipFramePatchCallback& clipFramePatch) {
     const auto [targetW, targetH] =
         computePreviewTargetSize(snapshot.width(), snapshot.height(), previewScale);
     return compileForTargetSizeWithHints(
-        snapshot, timelineTime, targetW, targetH, frameLookup, clearColor, matteLookup);
+        snapshot, timelineTime, targetW, targetH, frameLookup, clearColor, matteLookup, clipFramePatch);
 }
 
 RenderFrameDescriptor RenderGraphCompiler::compileForTargetSize(
@@ -805,7 +823,8 @@ RenderFrameDescriptor RenderGraphCompiler::compileForTargetSizeWithHints(
     std::uint32_t targetHeight,
     const DirectionalFrameLookupCallback& frameLookup,
     core::ColorRGBA clearColor,
-    const MatteLookupCallback& matteLookup) {
+    const MatteLookupCallback& matteLookup,
+    const ClipFramePatchCallback& clipFramePatch) {
     RenderFrameDescriptor desc;
     desc.targetWidth = std::max<std::uint32_t>(2U, targetWidth);
     desc.targetHeight = std::max<std::uint32_t>(2U, targetHeight);
@@ -829,6 +848,7 @@ RenderFrameDescriptor RenderGraphCompiler::compileForTargetSizeWithHints(
                          desc.targetHeight,
                          frameLookup,
                          matteLookup,
+                         clipFramePatch,
                          desc.layers,
                          0);
 

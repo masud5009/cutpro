@@ -387,6 +387,7 @@ Result<TemplatePackage> exportProjectToTemplate(const Project& sourceProject,
                 c.stabilization.enabled = false;
                 c.reframe = c.reframe.choicesOnly();
                 c.cleanup = c.cleanup.choicesOnly();
+                c.objectRemoval = c.objectRemoval.choicesOnly();
                 c.follow.reset(); // The keyframes stay, the object they followed does not
                 if (c.colorGrade.lut.lutPath.is_absolute()) {
                     c.colorGrade.lut.lutPath.clear();

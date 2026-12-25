@@ -1236,9 +1236,14 @@ void ExportQueueController::tryStartNext() {
     hooks.queryAvailableBytes = freeSpaceReader_;
     hooks.throttleSleepMs = throttleSleepMs_;
 
+    export_engine::ExportSettings runSettings = entry.settings;
+    if (runSettings.appDataRoot.empty()) {
+        runSettings.appDataRoot = projectController_.appDataRoot();
+    }
+
     const bool started = session_->startAsync(
         entry.frozenSnapshot,
-        entry.settings,
+        std::move(runSettings),
         [self, entryId](const export_engine::ExportProgress& prog) {
             if (!self) {
                 return;

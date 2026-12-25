@@ -1270,13 +1270,173 @@ Rectangle {
                 }
             }
 
-            // Marks the object that a text, a sticker or the camera follows
+            // Painted brush strokes for Remove Object on the video canvas
+            Item {
+                id: objectBrushOverlay
+                x: canvasFrame.x
+                y: canvasFrame.y
+                width: canvasFrame.width
+                height: canvasFrame.height
+                visible: panel.workspace.videoTools.marking === 3 && !stageContainer.dualActive
+
+                Canvas {
+                    id: objectBrushCanvas
+                    anchors.fill: parent
+                    onWidthChanged: requestPaint()
+                    onHeightChanged: requestPaint()
+
+                    Connections {
+                        target: panel.workspace.videoTools
+                        function onObjectStrokesChanged() { objectBrushCanvas.requestPaint() }
+                        function onMarkingChanged() { objectBrushCanvas.requestPaint() }
+                    }
+
+                    onPaint: {
+                        var ctx = getContext("2d")
+                        ctx.reset()
+                        if (width < 8 || height < 8) return
+                        var strokes = panel.workspace.videoTools.canvasObjectStrokes(width, height)
+                        ctx.lineCap = "round"
+                        ctx.lineJoin = "round"
+                        for (var i = 0; i < strokes.length; ++i) {
+                            var s = strokes[i]
+                            var pts = s.points || []
+                            if (pts.length < 2) continue
+                            ctx.strokeStyle = s.live ? "rgba(239,68,68,0.58)" : "rgba(239,68,68,0.44)"
+                            ctx.lineWidth = Math.max(2, 2.0 * Number(s.radius || 4.0))
+                            ctx.beginPath()
+                            ctx.moveTo(pts[0], pts[1])
+                            ctx.lineTo(pts[0] + 0.01, pts[1])
+                            for (var k = 2; k + 1 < pts.length; k += 2) {
+                                ctx.lineTo(pts[k], pts[k + 1])
+                            }
+                            ctx.stroke()
+                        }
+                    }
+                }
+
+                MouseArea {
+                    id: objectBrushMouse
+                    anchors.fill: parent
+                    enabled: panel.workspace.videoTools.objectMarkTool === 1
+                    hoverEnabled: true
+                    cursorShape: Qt.CrossCursor
+                    property bool drawing: false
+
+                    onPressed: function(mouse) {
+                        if (width < 8 || height < 8) return
+                        drawing = panel.workspace.videoTools.objectStrokeBegin(
+                            mouse.x / width, mouse.y / height)
+                    }
+                    onPositionChanged: function(mouse) {
+                        if (!drawing || width < 8 || height < 8) return
+                        panel.workspace.videoTools.objectStrokeMove(
+                            mouse.x / width, mouse.y / height)
+                    }
+                    onReleased: {
+                        if (drawing) {
+                            drawing = false
+                            panel.workspace.videoTools.objectStrokeEnd()
+                        }
+                    }
+                    onCanceled: {
+                        if (drawing) {
+                            drawing = false
+                            panel.workspace.videoTools.objectStrokeCancel()
+                        }
+                    }
+                }
+
+                Rectangle {
+                    readonly property double r: panel.workspace.videoTools.objectMarkTool === 1 &&
+                                                objectBrushMouse.containsMouse
+                        ? panel.workspace.videoTools.objectBrushRadiusPx(objectBrushOverlay.width, objectBrushOverlay.height)
+                        : 0
+                    visible: r > 0
+                    x: objectBrushMouse.mouseX - r
+                    y: objectBrushMouse.mouseY - r
+                    width: 2 * r
+                    height: 2 * r
+                    radius: r
+                    color: "transparent"
+                    border.width: 1.5
+                    border.color: "#FFFFFF"
+                }
+
+                Rectangle {
+                    visible: panel.workspace.videoTools.objectMarkTool === 1
+                    anchors.horizontalCenter: parent.horizontalCenter
+                    y: 8
+                    width: brushHudRow.implicitWidth + 16
+                    height: brushHudRow.implicitHeight + 8
+                    radius: Theme.radiusControl
+                    color: "#EB12151C"
+                    border.color: Theme.danger
+
+                    MouseArea { anchors.fill: parent }
+
+                    RowLayout {
+                        id: brushHudRow
+                        anchors.centerIn: parent
+                        spacing: 6
+
+                        StudioButton {
+                            controlHeight: 22
+                            fontPixelSize: Theme.sizeMicro
+                            iconName: "rect-shape"
+                            iconSize: 11
+                            enabled: !panel.workspace.videoTools.busy
+                            text: "Box"
+                            onClicked: panel.workspace.videoTools.objectMarkTool = 0
+                        }
+                        StudioButton {
+                            controlHeight: 22
+                            fontPixelSize: Theme.sizeMicro
+                            iconName: "target"
+                            iconSize: 11
+                            enabled: !panel.workspace.videoTools.busy && panel.workspace.videoTools.hasObjectMarks
+                            text: "Follow"
+                            onClicked: panel.workspace.videoTools.followObjectMarks()
+                        }
+                        StudioButton {
+                            controlHeight: 22
+                            fontPixelSize: Theme.sizeMicro
+                            iconName: "play"
+                            iconSize: 11
+                            enabled: !panel.workspace.videoTools.busy && panel.workspace.videoTools.hasObjectMarks
+                            text: "Preview"
+                            onClicked: panel.workspace.videoTools.previewObjectRemoval(1.5)
+                        }
+                        StudioButton {
+                            controlHeight: 22
+                            fontPixelSize: Theme.sizeMicro
+                            primary: true
+                            enabled: !panel.workspace.videoTools.busy && panel.workspace.videoTools.hasObjectMarks
+                            text: "Remove"
+                            onClicked: panel.workspace.videoTools.startObjectRemoval()
+                        }
+                        StudioIconButton {
+                            iconName: "close"
+                            buttonSize: 20
+                            iconSize: 11
+                            tooltipText: "Done"
+                            onClicked: panel.workspace.videoTools.cancelMarking()
+                        }
+                    }
+                }
+            }
+
+            // Marks the object that a text, a sticker, the camera, or Remove Object uses
             MarkObjectOverlay {
                 x: canvasFrame.x
                 y: canvasFrame.y
                 width: canvasFrame.width
                 height: canvasFrame.height
-                visible: panel.workspace.videoTools.marking > 0 && !stageContainer.dualActive
+                visible: (panel.workspace.videoTools.marking === 1 ||
+                          panel.workspace.videoTools.marking === 2 ||
+                          (panel.workspace.videoTools.marking === 3 &&
+                           panel.workspace.videoTools.objectMarkTool === 0)) &&
+                         !stageContainer.dualActive
                 workspace: panel.workspace
             }
         }

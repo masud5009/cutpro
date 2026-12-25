@@ -123,6 +123,7 @@ struct Clip {
     StabilizationSettings stabilization{};
     ReframeSettings reframe{};
     VideoCleanupSettings cleanup{};
+    ObjectRemovalSettings objectRemoval{};
     std::optional<ObjectFollow> follow;
     ClipAnimationSettings animation{};
     std::optional<MulticamClipRef> multicam;

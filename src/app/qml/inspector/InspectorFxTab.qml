@@ -547,6 +547,8 @@ ColumnLayout {
         }
     }
 
+    InspectorObjectRemovalCard { workspace: tab.workspace }
+
     InspectorCleanupCard { workspace: tab.workspace }
 
     // 4. Video Stabilization & Scene Cut Detection

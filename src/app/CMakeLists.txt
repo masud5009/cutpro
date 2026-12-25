@@ -167,6 +167,7 @@ qt_add_qml_module(cutpro_app
         qml/inspector/InspectorColorPresets.qml
         qml/inspector/InspectorColorTab.qml
         qml/inspector/InspectorCleanupCard.qml
+        qml/inspector/InspectorObjectRemovalCard.qml
         qml/inspector/InspectorFollowCard.qml
         qml/inspector/InspectorFxTab.qml
         qml/inspector/InspectorReframeCard.qml

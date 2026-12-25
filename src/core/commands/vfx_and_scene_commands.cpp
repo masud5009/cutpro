@@ -204,6 +204,8 @@ SetClipSmartVideoCommand::SetClipSmartVideoCommand(SequenceId sequenceId,
     } else if (auto* cleanup = std::get_if<VideoCleanupSettings>(&next_)) {
         cleanup->noiseReduction = std::clamp(cleanup->noiseReduction, 0.0f, 1.0f);
         cleanup->deflickerStrength = std::clamp(cleanup->deflickerStrength, 0.0f, 1.0f);
+    } else if (auto* removal = std::get_if<ObjectRemovalSettings>(&next_)) {
+        sanitizeObjectRemovalSettings(*removal);
     }
 }
 
@@ -227,6 +229,9 @@ Result<void> SetClipSmartVideoCommand::apply(Project& project, const Settings& s
     } else if (const auto* cleanup = std::get_if<VideoCleanupSettings>(&settings)) {
         if (!previous_.has_value()) previous_ = clip.cleanup;
         clip.cleanup = *cleanup;
+    } else if (const auto* removal = std::get_if<ObjectRemovalSettings>(&settings)) {
+        if (!previous_.has_value()) previous_ = clip.objectRemoval;
+        clip.objectRemoval = *removal;
     }
     return Result<void>::ok();
 }

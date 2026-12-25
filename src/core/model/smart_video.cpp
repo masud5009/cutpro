@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <numbers>
 #include <utility>
 
 namespace cutpro::core {
@@ -173,6 +174,348 @@ FlickerGains evaluateFlickerGains(const VideoCleanupSettings& settings, const Ra
         gains[b] = static_cast<float>(std::exp(std::clamp(change * strength, -0.7, 0.7)));
     }
     return gains;
+}
+
+// ---- Object removal mark evaluation ------------------------------------------------------------
+
+std::optional<RectF> computeObjectMarkBounds(const ObjectMarkKeyframe& mark) noexcept {
+    float left = 1e9f;
+    float top = 1e9f;
+    float right = -1e9f;
+    float bottom = -1e9f;
+    bool any = false;
+
+    if (mark.box.has_value() && mark.box->width > 0.0f && mark.box->height > 0.0f) {
+        left = std::min(left, mark.box->x);
+        top = std::min(top, mark.box->y);
+        right = std::max(right, mark.box->x + mark.box->width);
+        bottom = std::max(bottom, mark.box->y + mark.box->height);
+        any = true;
+    }
+    for (const ImageStroke& s : mark.strokes) {
+        const float r = std::clamp(s.radius, ImageStroke::kMinRadius, ImageStroke::kMaxRadius);
+        for (const Vec2& p : s.points) {
+            left = std::min(left, p.x - r);
+            top = std::min(top, p.y - r);
+            right = std::max(right, p.x + r);
+            bottom = std::max(bottom, p.y + r);
+            any = true;
+        }
+    }
+    if (!any) {
+        return std::nullopt;
+    }
+    const float cl = std::clamp(left, 0.0f, 1.0f);
+    const float ct = std::clamp(top, 0.0f, 1.0f);
+    const float cr = std::clamp(right, cl, 1.0f);
+    const float cb = std::clamp(bottom, ct, 1.0f);
+    if (cr <= cl && cb <= ct) {
+        return std::nullopt;
+    }
+    return RectF{cl, ct, std::max(0.002f, cr - cl), std::max(0.002f, cb - ct)};
+}
+
+void sanitizeObjectRemovalSettings(ObjectRemovalSettings& settings) {
+    settings.edgeBlend = std::clamp(settings.edgeBlend, 0.0f, 1.0f);
+
+    for (ObjectMarkKeyframe& m : settings.marks) {
+        if (m.box.has_value()) {
+            const float x0 = m.box->x;
+            const float y0 = m.box->y;
+            const float w0 = m.box->width;
+            const float h0 = m.box->height;
+            if (x0 < 0.0f || x0 > 1.0f || x0 + w0 > 1.0f) {
+                const float right = std::clamp(x0 + w0, 0.0f, 1.0f);
+                m.box->x = std::clamp(x0, 0.0f, 1.0f);
+                m.box->width = right - m.box->x;
+            }
+            if (y0 < 0.0f || y0 > 1.0f || y0 + h0 > 1.0f) {
+                const float bottom = std::clamp(y0 + h0, 0.0f, 1.0f);
+                m.box->y = std::clamp(y0, 0.0f, 1.0f);
+                m.box->height = bottom - m.box->y;
+            }
+            if (m.box->width <= 1e-4f || m.box->height <= 1e-4f) {
+                m.box.reset();
+            }
+        }
+        if (m.strokes.size() > ObjectMarkKeyframe::kMaxStrokes) {
+            m.strokes.resize(ObjectMarkKeyframe::kMaxStrokes);
+        }
+        for (ImageStroke& s : m.strokes) {
+            s.radius = std::clamp(s.radius, ImageStroke::kMinRadius, ImageStroke::kMaxRadius);
+            if (s.points.size() > ImageStroke::kMaxPoints) {
+                s.points.resize(ImageStroke::kMaxPoints);
+            }
+            for (Vec2& p : s.points) {
+                p.x = std::clamp(p.x, 0.0f, 1.0f);
+                p.y = std::clamp(p.y, 0.0f, 1.0f);
+            }
+        }
+        std::erase_if(m.strokes, [](const ImageStroke& s) { return s.points.empty(); });
+    }
+    std::erase_if(settings.marks, [](const ObjectMarkKeyframe& m) { return m.empty(); });
+    std::stable_sort(settings.marks.begin(),
+                     settings.marks.end(),
+                     [](const ObjectMarkKeyframe& a, const ObjectMarkKeyframe& b) {
+                         return a.sourcePts < b.sourcePts;
+                     });
+    if (settings.marks.size() > ObjectRemovalSettings::kMaxKeyframes) {
+        settings.marks.resize(ObjectRemovalSettings::kMaxKeyframes);
+    }
+
+    for (ObjectTrackSample& t : settings.track) {
+        t.center.x = std::clamp(t.center.x, -0.5f, 1.5f);
+        t.center.y = std::clamp(t.center.y, -0.5f, 1.5f);
+        t.scale = std::clamp(t.scale, 0.2f, 5.0f);
+        t.rotationDegrees = std::clamp(t.rotationDegrees, -360.0f, 360.0f);
+        t.confidence = std::clamp(t.confidence, 0.0f, 1.0f);
+    }
+    std::stable_sort(settings.track.begin(),
+                     settings.track.end(),
+                     [](const ObjectTrackSample& a, const ObjectTrackSample& b) {
+                         return a.sourcePts < b.sourcePts;
+                     });
+    if (!settings.hasMarks()) {
+        settings.enabled = false;
+    }
+}
+
+namespace {
+
+struct InterpolatedPose {
+    Vec2 center{0.5f, 0.5f};
+    float scale = 1.0f;
+    float rotationDeg = 0.0f;
+    std::size_t sceneFirst = 0;
+};
+
+[[nodiscard]] InterpolatedPose sampleTrackPose(const std::vector<ObjectTrackSample>& track,
+                                               const RationalTime& pts) {
+    if (track.empty()) {
+        return {};
+    }
+    const auto [first, last] = sceneAt(track, pts);
+    const auto begin = track.begin() + static_cast<std::ptrdiff_t>(first);
+    const auto end = track.begin() + static_cast<std::ptrdiff_t>(last);
+    if (begin == end) {
+        return {};
+    }
+
+    const auto upper = std::upper_bound(
+        begin, end, pts, [](const RationalTime& t, const ObjectTrackSample& s) {
+            return t < s.sourcePts;
+        });
+    if (upper == begin) {
+        return {begin->center, begin->scale, begin->rotationDegrees, first};
+    }
+    if (upper == end) {
+        const auto prev = std::prev(end);
+        return {prev->center, prev->scale, prev->rotationDegrees, first};
+    }
+
+    const ObjectTrackSample& a = *std::prev(upper);
+    const ObjectTrackSample& b = *upper;
+    const double spanSec = (b.sourcePts - a.sourcePts).toSecondsDouble();
+    const double alpha =
+        spanSec > 1e-6 ? std::clamp((pts - a.sourcePts).toSecondsDouble() / spanSec, 0.0, 1.0)
+                       : 0.0;
+    return {
+        lerpValue(a.center, b.center, alpha),
+        lerpValue(a.scale, b.scale, alpha),
+        lerpValue(a.rotationDegrees, b.rotationDegrees, alpha),
+        first,
+    };
+}
+
+[[nodiscard]] ObjectMarkKeyframe transportMark(const ObjectMarkKeyframe& base,
+                                               const std::vector<ObjectTrackSample>& track,
+                                               const RationalTime& targetPts) {
+    ObjectMarkKeyframe out = base;
+    out.sourcePts = targetPts;
+    if (track.empty()) {
+        return out;
+    }
+    const auto boundsOpt = computeObjectMarkBounds(base);
+    if (!boundsOpt.has_value()) {
+        return out;
+    }
+    const Vec2 c0{boundsOpt->x + boundsOpt->width * 0.5f,
+                  boundsOpt->y + boundsOpt->height * 0.5f};
+
+    const InterpolatedPose p0 = sampleTrackPose(track, base.sourcePts);
+    const InterpolatedPose pt = sampleTrackPose(track, targetPts);
+    const float scaleRatio = std::clamp(pt.scale / std::max(0.1f, p0.scale), 0.25f, 4.0f);
+    const float dRotRad =
+        (pt.rotationDeg - p0.rotationDeg) * (std::numbers::pi_v<float> / 180.0f);
+    const float cosR = std::cos(dRotRad) * scaleRatio;
+    const float sinR = std::sin(dRotRad) * scaleRatio;
+    const Vec2 newCenter{
+        c0.x + (pt.center.x - p0.center.x),
+        c0.y + (pt.center.y - p0.center.y),
+    };
+
+    if (out.box.has_value()) {
+        const float bw = std::clamp(out.box->width * scaleRatio, 0.004f, 1.0f);
+        const float bh = std::clamp(out.box->height * scaleRatio, 0.004f, 1.0f);
+        out.box = RectF{
+            newCenter.x - bw * 0.5f,
+            newCenter.y - bh * 0.5f,
+            bw,
+            bh,
+        };
+    }
+    for (ImageStroke& s : out.strokes) {
+        s.radius = std::clamp(s.radius * scaleRatio,
+                              ImageStroke::kMinRadius,
+                              ImageStroke::kMaxRadius);
+        for (Vec2& p : s.points) {
+            const float dx = p.x - c0.x;
+            const float dy = p.y - c0.y;
+            p.x = newCenter.x + (cosR * dx - sinR * dy);
+            p.y = newCenter.y + (sinR * dx + cosR * dy);
+        }
+    }
+    return out;
+}
+
+void shiftMark(ObjectMarkKeyframe& mark, Vec2 delta) noexcept {
+    if (mark.box.has_value()) {
+        mark.box->x += delta.x;
+        mark.box->y += delta.y;
+    }
+    for (ImageStroke& s : mark.strokes) {
+        for (Vec2& p : s.points) {
+            p.x += delta.x;
+            p.y += delta.y;
+        }
+    }
+}
+
+} // namespace
+
+EvaluatedObjectMark evaluateObjectMark(const ObjectRemovalSettings& settings,
+                                       const RationalTime& sourcePts) {
+    EvaluatedObjectMark res;
+    if (settings.marks.empty()) {
+        return res;
+    }
+
+    const double targetSec = sourcePts.toSecondsDouble();
+    constexpr double kKeyframeSnapSec = 0.004; // Within ~4 ms counts as on that frame's keyframe
+
+    // Filter to marks belonging to the active scene when scene cuts were recorded in `track`
+    std::optional<std::size_t> activeScene;
+    if (!settings.track.empty()) {
+        activeScene = sampleTrackPose(settings.track, sourcePts).sceneFirst;
+    }
+
+    std::vector<std::size_t> validIndices;
+    validIndices.reserve(settings.marks.size());
+    for (std::size_t i = 0; i < settings.marks.size(); ++i) {
+        if (settings.marks[i].empty()) continue;
+        if (activeScene.has_value() &&
+            sampleTrackPose(settings.track, settings.marks[i].sourcePts).sceneFirst != *activeScene) {
+            continue;
+        }
+        validIndices.push_back(i);
+    }
+    if (validIndices.empty()) {
+        return res;
+    }
+
+    // Exact match on a user keyframe
+    for (const std::size_t idx : validIndices) {
+        if (std::abs(settings.marks[idx].sourcePts.toSecondsDouble() - targetSec) <= kKeyframeSnapSec) {
+            const ObjectMarkKeyframe& exact = settings.marks[idx];
+            const auto b = computeObjectMarkBounds(exact);
+            if (!b.has_value()) return res;
+            res.valid = true;
+            res.box = exact.box;
+            res.strokes = exact.strokes;
+            res.bounds = *b;
+            res.center = Vec2{b->x + b->width * 0.5f, b->y + b->height * 0.5f};
+            res.atKeyframe = true;
+            res.keyframeIndex = idx;
+            return res;
+        }
+    }
+
+    ObjectMarkKeyframe evaluated;
+    const std::size_t firstIdx = validIndices.front();
+    const std::size_t lastIdx = validIndices.back();
+
+    if (sourcePts <= settings.marks[firstIdx].sourcePts) {
+        evaluated = transportMark(settings.marks[firstIdx], settings.track, sourcePts);
+        res.keyframeIndex = firstIdx;
+    } else if (sourcePts >= settings.marks[lastIdx].sourcePts) {
+        evaluated = transportMark(settings.marks[lastIdx], settings.track, sourcePts);
+        res.keyframeIndex = lastIdx;
+    } else {
+        std::size_t leftPos = 0;
+        while (leftPos + 1 < validIndices.size() &&
+               settings.marks[validIndices[leftPos + 1]].sourcePts <= sourcePts) {
+            ++leftPos;
+        }
+        const std::size_t i0 = validIndices[leftPos];
+        const std::size_t i1 = validIndices[leftPos + 1];
+        const ObjectMarkKeyframe& k0 = settings.marks[i0];
+        const ObjectMarkKeyframe& k1 = settings.marks[i1];
+
+        const double spanSec =
+            std::max(1e-6, (k1.sourcePts - k0.sourcePts).toSecondsDouble());
+        const double alpha =
+            std::clamp((sourcePts - k0.sourcePts).toSecondsDouble() / spanSec, 0.0, 1.0);
+
+        ObjectMarkKeyframe fwd = transportMark(k0, settings.track, sourcePts);
+        ObjectMarkKeyframe bwd = transportMark(k1, settings.track, sourcePts);
+        const auto bFwd = computeObjectMarkBounds(fwd);
+        const auto bBwd = computeObjectMarkBounds(bwd);
+
+        if (bFwd.has_value() && bBwd.has_value()) {
+            const Vec2 cFwd{bFwd->x + bFwd->width * 0.5f, bFwd->y + bFwd->height * 0.5f};
+            const Vec2 cBwd{bBwd->x + bBwd->width * 0.5f, bBwd->y + bBwd->height * 0.5f};
+            const Vec2 cBlend = lerpValue(cFwd, cBwd, alpha);
+
+            evaluated = (alpha < 0.5) ? std::move(fwd) : std::move(bwd);
+            const Vec2 cChosen = (alpha < 0.5) ? cFwd : cBwd;
+            shiftMark(evaluated, Vec2{cBlend.x - cChosen.x, cBlend.y - cChosen.y});
+
+            if (k0.box.has_value() && k1.box.has_value() && fwd.box.has_value() && bwd.box.has_value()) {
+                const float bw = lerpValue(fwd.box->width, bwd.box->width, alpha);
+                const float bh = lerpValue(fwd.box->height, bwd.box->height, alpha);
+                evaluated.box = RectF{cBlend.x - bw * 0.5f, cBlend.y - bh * 0.5f, bw, bh};
+            }
+            res.keyframeIndex = (alpha < 0.5) ? i0 : i1;
+        } else {
+            evaluated = std::move(fwd);
+            res.keyframeIndex = i0;
+        }
+    }
+
+    // Clamp evaluated box/strokes that stay at least partially inside [0 .. 1]^2
+    if (evaluated.box.has_value()) {
+        const float r = std::clamp(evaluated.box->x + evaluated.box->width, 0.0f, 1.0f);
+        const float b = std::clamp(evaluated.box->y + evaluated.box->height, 0.0f, 1.0f);
+        const float l = std::clamp(evaluated.box->x, 0.0f, 1.0f);
+        const float t = std::clamp(evaluated.box->y, 0.0f, 1.0f);
+        if (r > l + 1e-4f && b > t + 1e-4f) {
+            evaluated.box = RectF{l, t, r - l, b - t};
+        } else {
+            evaluated.box.reset();
+        }
+    }
+    const auto boundsOpt = computeObjectMarkBounds(evaluated);
+    if (!boundsOpt.has_value()) {
+        return res;
+    }
+
+    res.valid = true;
+    res.box = std::move(evaluated.box);
+    res.strokes = std::move(evaluated.strokes);
+    res.bounds = *boundsOpt;
+    res.center = Vec2{boundsOpt->x + boundsOpt->width * 0.5f,
+                      boundsOpt->y + boundsOpt->height * 0.5f};
+    return res;
 }
 
 } // namespace cutpro::core

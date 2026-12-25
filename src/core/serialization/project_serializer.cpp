@@ -2533,6 +2533,9 @@ constexpr std::pair<ReframeTarget, std::string_view> kReframeTargetNames[] = {
     return out;
 }
 
+[[nodiscard]] Json toJson(const std::vector<ImageStroke>& strokes);
+[[nodiscard]] Result<void> readStrokes(const Json& parent, const char* key, std::vector<ImageStroke>& out);
+
 [[nodiscard]] Json toJson(const VideoCleanupSettings& c) {
     Json out{{"noiseReduction", c.noiseReduction},
              {"deflicker", c.deflicker},
@@ -2640,6 +2643,105 @@ template <typename Add>
     return rows;
 }
 
+[[nodiscard]] Json toJson(const ObjectRemovalSettings& r) {
+    Json marks = Json::array();
+    for (const ObjectMarkKeyframe& m : r.marks) {
+        Json mj{{"sourcePts", toJson(m.sourcePts)}};
+        if (m.box.has_value()) {
+            mj["box"] = Json::array({m.box->x, m.box->y, m.box->width, m.box->height});
+        }
+        if (!m.strokes.empty()) {
+            mj["strokes"] = toJson(m.strokes);
+        }
+        marks.push_back(std::move(mj));
+    }
+
+    Json out{
+        {"enabled", r.enabled},
+        {"useLamaModel", r.useLamaModel},
+        {"edgeBlend", r.edgeBlend},
+        {"fileSize", r.sourceFileSizeSnapshot},
+        {"fileTime", r.sourceLastWriteTicksSnapshot},
+        {"marks", std::move(marks)},
+    };
+
+    if (!r.track.empty()) {
+        const Rational rate = r.track.front().sourcePts.rate();
+        Json list = Json::array();
+        for (const ObjectTrackSample& s : r.track) {
+            list.push_back(Json::array({s.sourcePts.rescaledTo(rate).value(),
+                                        s.center.x,
+                                        s.center.y,
+                                        s.scale,
+                                        s.rotationDegrees,
+                                        s.confidence,
+                                        s.cut ? 1 : 0}));
+        }
+        out["rate"] = toJson(rate);
+        out["track"] = std::move(list);
+    }
+    return out;
+}
+
+[[nodiscard]] Result<void> readObjectRemoval(const Json& clip, ObjectRemovalSettings& out) {
+    const auto read = OptionalFieldReader(clip, "objectRemoval", "Clip.")
+                          .boolean("enabled", out.enabled)
+                          .boolean("useLamaModel", out.useLamaModel)
+                          .number("edgeBlend", 0.0f, 1.0f, out.edgeBlend)
+                          .result();
+    const auto it = clip.find("objectRemoval");
+    if (!read || it == clip.end() || it->is_null()) {
+        return read;
+    }
+    readFileSignature(*it, out.sourceFileSizeSnapshot, out.sourceLastWriteTicksSnapshot);
+
+    if (const auto mIt = it->find("marks"); mIt != it->end() && !mIt->is_null()) {
+        if (!mIt->is_array() || mIt->size() > ObjectRemovalSettings::kMaxKeyframes) {
+            return Err(ErrorCode::ParseError, "Clip.objectRemoval.marks must be an array");
+        }
+        for (const Json& mj : *mIt) {
+            if (!mj.is_object()) {
+                return Err(ErrorCode::ParseError, "Clip.objectRemoval.marks item must be an object");
+            }
+            const auto ptsField = requireField(mj, "sourcePts", "ObjectMarkKeyframe");
+            if (!ptsField) return Err(ptsField.error().code, ptsField.error().message);
+            const auto pts = rationalTimeFromJson(**ptsField);
+            if (!pts) return Err(pts.error().code, pts.error().message);
+
+            ObjectMarkKeyframe kf;
+            kf.sourcePts = pts.value();
+            if (const auto bIt = mj.find("box"); bIt != mj.end() && !bIt->is_null()) {
+                if (!bIt->is_array() || bIt->size() != 4 ||
+                    !std::all_of(bIt->begin(), bIt->end(), [](const Json& v) { return v.is_number(); })) {
+                    return Err(ErrorCode::ParseError, "ObjectMarkKeyframe.box must be 4 numbers");
+                }
+                kf.box = RectF{(*bIt)[0].get<float>(),
+                               (*bIt)[1].get<float>(),
+                               (*bIt)[2].get<float>(),
+                               (*bIt)[3].get<float>()};
+            }
+            if (const auto sr = readStrokes(mj, "strokes", kf.strokes); !sr) {
+                return Err(sr.error().code, sr.error().message);
+            }
+            out.marks.push_back(std::move(kf));
+        }
+    }
+
+    const auto rows = readSampleRows(*it, "track", 7, [&](const RationalTime& time, const Json& row) {
+        out.track.push_back(ObjectTrackSample{
+            time,
+            Vec2{row[1].get<float>(), row[2].get<float>()},
+            row[3].get<float>(),
+            row[4].get<float>(),
+            row[5].get<float>(),
+            row[6].get<float>() != 0.0f,
+        });
+    });
+    if (!rows) return rows;
+    sanitizeObjectRemovalSettings(out);
+    return Result<void>::ok();
+}
+
 [[nodiscard]] Json toJson(const Clip& clip) {
     Json masks = Json::array();
     for (const Mask& m : clip.masks) {
@@ -2728,6 +2830,9 @@ template <typename Add>
     }
     if (clip.cleanup != VideoCleanupSettings{}) {
         out["cleanup"] = toJson(clip.cleanup);
+    }
+    if (clip.objectRemoval != ObjectRemovalSettings{}) {
+        out["objectRemoval"] = toJson(clip.objectRemoval);
     }
     if (clip.follow.has_value()) {
         out["follow"] = Json{{"videoClip", clip.follow->videoClipId.value()},
@@ -3129,6 +3234,9 @@ template <typename Add>
     }
     if (const auto read = readReframe(j, clip.reframe); !read) return Err(read.error().code, read.error().message);
     if (const auto read = readCleanup(j, clip.cleanup); !read) return Err(read.error().code, read.error().message);
+    if (const auto read = readObjectRemoval(j, clip.objectRemoval); !read) {
+        return Err(read.error().code, read.error().message);
+    }
     if (const auto it = j.find("follow"); it != j.end() && !it->is_null()) {
         const auto video = requireString(*it, "videoClip", "Clip.follow");
         if (!video) return Err(video.error().code, video.error().message);

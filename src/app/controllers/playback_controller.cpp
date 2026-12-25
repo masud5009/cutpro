@@ -1,5 +1,6 @@
 #include "controllers/playback_controller.h"
 
+#include <cutpro/ai/imaging/image_pipeline.h>
 #include <cutpro/core/model/clip.h>
 #include <cutpro/core/timeline/multicam_ops.h>
 #include <cutpro/core/timeline/preview_detail.h>
@@ -85,6 +86,12 @@ PlaybackController::PlaybackController(ProjectController& projectController,
             std::lock_guard<std::mutex> lock(matteCacheMutex_);
             if (alphaMatteCache_) {
                 alphaMatteCache_->clearMemory();
+            }
+        }
+        {
+            std::lock_guard<std::mutex> lock(objectRemovalCacheMutex_);
+            if (objectRemovalCache_) {
+                objectRemovalCache_->clearMemory();
             }
         }
         seekTime(core::RationalTime::fromSamples(0, 48000));
@@ -705,6 +712,20 @@ void PlaybackController::setAlphaMatteCache(std::shared_ptr<ai::AlphaMatteCache>
     requestFrameRefresh();
 }
 
+void PlaybackController::setObjectRemovalCache(std::shared_ptr<ai::ObjectRemovalCache> cache) {
+    {
+        std::lock_guard<std::mutex> lock(objectRemovalCacheMutex_);
+        objectRemovalCache_ = std::move(cache);
+    }
+    requestFrameRefresh();
+}
+
+void PlaybackController::setBypassObjectRemoval(bool bypass) {
+    if (bypassObjectRemoval_.exchange(bypass, std::memory_order_acq_rel) != bypass) {
+        requestFrameRefresh();
+    }
+}
+
 void PlaybackController::ensureAudioOutputStarted() {
     if (!audioDevice_) {
         usingWallClockFallback_ = true;
@@ -1092,6 +1113,11 @@ void PlaybackController::videoDecodeWorkerLoop(std::stop_token stopToken) {
             std::lock_guard<std::mutex> lock(matteCacheMutex_);
             matteCache = alphaMatteCache_;
         }
+        std::shared_ptr<ai::ObjectRemovalCache> objRemovalCache;
+        {
+            std::lock_guard<std::mutex> lock(objectRemovalCacheMutex_);
+            objRemovalCache = objectRemovalCache_;
+        }
         std::optional<core::TrimMonitorState> activeTrim;
         {
             std::lock_guard<std::mutex> lock(trimMonitorMutex_);
@@ -1182,6 +1208,39 @@ void PlaybackController::videoDecodeWorkerLoop(std::stop_token stopToken) {
             return plane;
         };
 
+        const bool bypassObjRem = bypassObjectRemoval_.load(std::memory_order_acquire);
+        std::optional<std::filesystem::path> cachedLamaPath;
+        auto patchPreviewFrame =
+            [&](const core::Clip& clip,
+                const core::MediaAsset& asset,
+                std::shared_ptr<const media::VideoFrame> frame)
+            -> std::shared_ptr<const media::VideoFrame> {
+            if (bypassObjRem || !objRemovalCache || !frame || !clip.objectRemoval.active()) {
+                return frame;
+            }
+            const auto origResolved = sourceResolver_.resolve(
+                asset, media::ResolveMode::Export, /*proxiesEnabled=*/false);
+            if (origResolved.path.empty()) {
+                return frame;
+            }
+            if (clip.objectRemoval.useLamaModel && !cachedLamaPath.has_value()) {
+                cachedLamaPath = ai::findImageModels(
+                                     ai::imageModelsDirectory(projectController_.appDataRoot()))
+                                     .removal;
+            }
+            const std::filesystem::path emptyPath;
+            const std::filesystem::path& lamaRef =
+                (clip.objectRemoval.useLamaModel && cachedLamaPath.has_value())
+                    ? *cachedLamaPath
+                    : emptyPath;
+            return objRemovalCache->applyCachedRemovalToFrame(
+                clip.objectRemoval,
+                origResolved.path,
+                std::move(frame),
+                /*allowPreviewDraft=*/true,
+                lamaRef);
+        };
+
         if (activeTrim.has_value() && activeTrim->active) {
             // Dual-Up (`OUT | IN`) Trim Monitor decode pass (uses Half scale for ultra-responsive scrubbing)
             const render::PreviewScale dualPaneScale =
@@ -1202,7 +1261,8 @@ void PlaybackController::videoDecodeWorkerLoop(std::stop_token stopToken) {
                         dualPaneScale,
                         decodePreviewFrame,
                         core::ColorRGBA{0.0f, 0.0f, 0.0f, 1.0f},
-                        lookupPreviewMatte));
+                        lookupPreviewMatte,
+                        patchPreviewFrame));
             }
             if (!cancelledMidFrame && activeTrim->rightPane.hasFrame) {
                 dual->rightFrame = std::make_shared<render::RenderFrameDescriptor>(
@@ -1212,7 +1272,8 @@ void PlaybackController::videoDecodeWorkerLoop(std::stop_token stopToken) {
                         dualPaneScale,
                         decodePreviewFrame,
                         core::ColorRGBA{0.0f, 0.0f, 0.0f, 1.0f},
-                        lookupPreviewMatte));
+                        lookupPreviewMatte,
+                        patchPreviewFrame));
             }
 
             if (cancelledMidFrame || stopToken.stop_requested()) {
@@ -1237,7 +1298,8 @@ void PlaybackController::videoDecodeWorkerLoop(std::stop_token stopToken) {
                     refScale,
                     decodePreviewFrame,
                     core::ColorRGBA{0.0f, 0.0f, 0.0f, 1.0f},
-                    lookupPreviewMatte));
+                    lookupPreviewMatte,
+                    patchPreviewFrame));
 
             std::shared_ptr<render::RenderFrameDescriptor> rightDesc;
             if (!cancelledMidFrame) {
@@ -1259,7 +1321,8 @@ void PlaybackController::videoDecodeWorkerLoop(std::stop_token stopToken) {
                         prevScale,
                         decodePreviewFrame,
                         core::ColorRGBA{0.0f, 0.0f, 0.0f, 1.0f},
-                        lookupPreviewMatte));
+                        lookupPreviewMatte,
+                        patchPreviewFrame));
             }
 
             if (cancelledMidFrame || stopToken.stop_requested() || !rightDesc) {
@@ -1304,7 +1367,8 @@ void PlaybackController::videoDecodeWorkerLoop(std::stop_token stopToken) {
                     shown.height() > 720 ? std::max(scale, render::PreviewScale::Half) : scale,
                     decodePreviewFrame,
                     core::ColorRGBA{0.0f, 0.0f, 0.0f, 1.0f},
-                    lookupPreviewMatte));
+                    lookupPreviewMatte,
+                    patchPreviewFrame));
                 if (!cancelledMidFrame) {
                     half = {sides[i], at, serial, std::move(picture)};
                 }
@@ -1339,7 +1403,8 @@ void PlaybackController::videoDecodeWorkerLoop(std::stop_token stopToken) {
                                                                   paneScale,
                                                                   decodePreviewFrame,
                                                                   core::ColorRGBA{0.0f, 0.0f, 0.0f, 1.0f},
-                                                                  lookupPreviewMatte));
+                                                                  lookupPreviewMatte,
+                                                                  patchPreviewFrame));
             };
 
             auto dual = std::make_shared<render::DualRenderFrameDescriptor>();
@@ -1373,7 +1438,8 @@ void PlaybackController::videoDecodeWorkerLoop(std::stop_token stopToken) {
                         scale,
                         decodePreviewFrame,
                         core::ColorRGBA{0.0f, 0.0f, 0.0f, 1.0f}, // Opaque black: the canvas background of the sequence
-                        lookupPreviewMatte));
+                        lookupPreviewMatte,
+                        patchPreviewFrame));
             }
 
             if (cancelledMidFrame || stopToken.stop_requested()) {

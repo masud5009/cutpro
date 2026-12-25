@@ -10,6 +10,7 @@
 
 namespace cutpro::ai {
 class AlphaMatteCache;
+class ObjectRemovalCache;
 } // namespace cutpro::ai
 
 namespace cutpro::export_engine {
@@ -24,6 +25,8 @@ struct CoverExportOptions {
     int jpegQuality = 94;
     bool transparentBackground = false; // PNG only: the canvas stays clear where no layer is
     ai::AlphaMatteCache* matteCache = nullptr;
+    ai::ObjectRemovalCache* objectRemovalCache = nullptr;
+    std::filesystem::path appDataRoot;
 };
 
 struct CoverExportReport {

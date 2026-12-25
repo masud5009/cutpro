@@ -73,6 +73,7 @@ struct ExportSettings {
     bool fastStart = true; // Relocates MP4/MOV/M4A moov atom to front for instant web/player start
     bool allowOverwrite = true; // False refuses to replace an existing file on disk
     bool failOnMissingMedia = false; // True fails when a clip's original media file is missing on disk
+    std::filesystem::path appDataRoot; // Optional app-data root for object-removal cache and installed models
 
     [[nodiscard]] bool hasVideo() const noexcept {
         return (container == ExportContainer::Mp4 || container == ExportContainer::Mov) &&

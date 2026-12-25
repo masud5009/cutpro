@@ -20,6 +20,8 @@ add_library(cutpro_ai STATIC
     segmentation/alpha_matte_cache.cpp
     segmentation/matting_backend.cpp
     segmentation/video_background_remover.cpp
+    removal/object_removal_cache.cpp
+    removal/video_object_remover.cpp
     tracking/motion_tracker.cpp
     analysis/scene_detector.cpp
     analysis/video_stabilizer.cpp

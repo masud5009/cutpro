@@ -66,10 +66,10 @@ private:
     std::string description_;
 };
 
-// Sets the camera (auto reframe) or the flicker and noise clean-up of one clip.
+// Sets the camera (auto reframe), flicker and noise clean-up, or object removal of one clip.
 class SetClipSmartVideoCommand final : public ICommand {
 public:
-    using Settings = std::variant<ReframeSettings, VideoCleanupSettings>;
+    using Settings = std::variant<ReframeSettings, VideoCleanupSettings, ObjectRemovalSettings>;
 
     SetClipSmartVideoCommand(SequenceId sequenceId,
                              ClipId clipId,

@@ -7,6 +7,10 @@
 
 #include <cutpro/ai/analysis/smart_video_analyzer.h>
 #include <cutpro/ai/imaging/finders.h>
+#include <cutpro/ai/imaging/image_pipeline.h>
+#include <cutpro/ai/removal/object_removal_cache.h>
+#include <cutpro/ai/removal/video_object_remover.h>
+#include <cutpro/ai/runtime/ephemeral_model_manager.h>
 #include <cutpro/ai/tracking/motion_tracker.h>
 #include <cutpro/core/model/smart_video.h>
 #include <cutpro/core/timeline/follow_ops.h>
@@ -15,6 +19,8 @@
 #include <QObject>
 #include <QRectF>
 #include <QString>
+#include <QThreadPool>
+#include <QVariantList>
 
 #include <cstdint>
 #include <filesystem>
@@ -34,10 +40,13 @@ namespace cutpro::app {
 class VideoToolsController : public QObject {
     Q_OBJECT
 
-    // ---- The box over the preview that marks an object ----
-    // 0 = off, 1 = something to follow, 2 = something for the camera
+    // ---- The box or brush over the preview that marks an object ----
+    // 0 = off, 1 = something to follow, 2 = something for the camera, 3 = unwanted object to remove
     Q_PROPERTY(int marking READ marking NOTIFY markingChanged)
     Q_PROPERTY(QRectF markBox READ markBox WRITE setMarkBox NOTIFY markingChanged) // On the canvas, [0 .. 1]
+    // 0 = Box, 1 = Brush
+    Q_PROPERTY(int objectMarkTool READ objectMarkTool WRITE setObjectMarkTool NOTIFY markingChanged)
+    Q_PROPERTY(double objectBrushSize READ objectBrushSize WRITE setObjectBrushSize NOTIFY markingChanged)
 
     // ---- Following, for the selected text, sticker or overlay ----
     Q_PROPERTY(bool showFollow READ showFollow NOTIFY stateChanged)
@@ -67,10 +76,27 @@ class VideoToolsController : public QObject {
     Q_PROPERTY(double deflickerStrength READ deflickerStrength WRITE setDeflickerStrength NOTIFY stateChanged)
     Q_PROPERTY(double noiseReduction READ noiseReduction WRITE setNoiseReduction NOTIFY stateChanged)
 
-    // `job`: "" when idle, else "follow", "camera", "flicker" or "face"
+    // ---- Remove unwanted object, for the selected video ----
+    Q_PROPERTY(bool hasObjectMarks READ hasObjectMarks NOTIFY stateChanged)
+    Q_PROPERTY(int objectMarkCount READ objectMarkCount NOTIFY stateChanged)
+    Q_PROPERTY(bool atObjectMarkKeyframe READ atObjectMarkKeyframe NOTIFY stateChanged)
+    Q_PROPERTY(bool hasPrevObjectMark READ hasPrevObjectMark NOTIFY stateChanged)
+    Q_PROPERTY(bool hasNextObjectMark READ hasNextObjectMark NOTIFY stateChanged)
+    Q_PROPERTY(bool objectTracked READ objectTracked NOTIFY stateChanged)
+    Q_PROPERTY(bool objectRemovalOn READ objectRemovalOn WRITE setObjectRemovalOn NOTIFY stateChanged)
+    Q_PROPERTY(double objectEdgeBlend READ objectEdgeBlend WRITE setObjectEdgeBlend NOTIFY stateChanged)
+    Q_PROPERTY(bool lamaAvailable READ lamaAvailable NOTIFY stateChanged)
+    Q_PROPERTY(bool useLamaModel READ useLamaModel WRITE setUseLamaModel NOTIFY stateChanged)
+    Q_PROPERTY(bool hasObjectCache READ hasObjectCache NOTIFY stateChanged)
+    Q_PROPERTY(bool hasPreviewObjectCache READ hasPreviewObjectCache NOTIFY stateChanged)
+    Q_PROPERTY(bool hasPartialObjectCache READ hasPartialObjectCache NOTIFY stateChanged)
+    Q_PROPERTY(bool objectCacheMissing READ objectCacheMissing NOTIFY stateChanged)
+
+    // `job`: "" when idle, else "follow", "camera", "flicker", "face", "remove-track", "remove-preview" or "remove"
     Q_PROPERTY(QString job READ job NOTIFY statusChanged)
     Q_PROPERTY(bool busy READ busy NOTIFY statusChanged)
     Q_PROPERTY(double progress READ progress NOTIFY statusChanged)
+    Q_PROPERTY(QString remainingTimeText READ remainingTimeText NOTIFY statusChanged)
     Q_PROPERTY(QString statusText READ statusText NOTIFY statusChanged)
     Q_PROPERTY(QString statusFor READ statusFor NOTIFY statusChanged) // The job the text is about
     Q_PROPERTY(bool statusIsError READ statusIsError NOTIFY statusChanged)
@@ -86,6 +112,10 @@ public:
     [[nodiscard]] int marking() const noexcept { return marking_; }
     [[nodiscard]] QRectF markBox() const { return markBox_; }
     void setMarkBox(const QRectF& box);
+    [[nodiscard]] int objectMarkTool() const noexcept { return objectMarkTool_; }
+    void setObjectMarkTool(int tool);
+    [[nodiscard]] double objectBrushSize() const noexcept { return objectBrushSize_; }
+    void setObjectBrushSize(double size);
 
     [[nodiscard]] bool showFollow() const;
     [[nodiscard]] bool canFollow() const;
@@ -123,9 +153,31 @@ public:
     [[nodiscard]] double noiseReduction() const;
     void setNoiseReduction(double value);
 
+    [[nodiscard]] std::shared_ptr<ai::ObjectRemovalCache> objectRemovalCache() const noexcept {
+        return objectRemovalCache_;
+    }
+    [[nodiscard]] bool hasObjectMarks() const;
+    [[nodiscard]] int objectMarkCount() const;
+    [[nodiscard]] bool atObjectMarkKeyframe() const;
+    [[nodiscard]] bool hasPrevObjectMark() const;
+    [[nodiscard]] bool hasNextObjectMark() const;
+    [[nodiscard]] bool objectTracked() const;
+    [[nodiscard]] bool objectRemovalOn() const;
+    void setObjectRemovalOn(bool on);
+    [[nodiscard]] double objectEdgeBlend() const;
+    void setObjectEdgeBlend(double value);
+    [[nodiscard]] bool lamaAvailable() const noexcept { return lamaAvailable_; }
+    [[nodiscard]] bool useLamaModel() const;
+    void setUseLamaModel(bool on);
+    [[nodiscard]] bool hasObjectCache() const;
+    [[nodiscard]] bool hasPreviewObjectCache() const;
+    [[nodiscard]] bool hasPartialObjectCache() const;
+    [[nodiscard]] bool objectCacheMissing() const;
+
     [[nodiscard]] QString job() const { return job_; }
     [[nodiscard]] bool busy() const { return !job_.isEmpty(); }
     [[nodiscard]] double progress() const noexcept { return progress_; }
+    [[nodiscard]] QString remainingTimeText() const { return remainingTimeText_; }
     [[nodiscard]] QString statusText() const { return statusText_; }
     [[nodiscard]] QString statusFor() const { return statusFor_; }
     [[nodiscard]] bool statusIsError() const noexcept { return statusIsError_; }
@@ -145,17 +197,40 @@ public:
     Q_INVOKABLE bool startCameraOnAll();
     Q_INVOKABLE bool removeCamera();
 
+    // Remove unwanted object workflow (Box or Brush mark, frame correction, preview, resumable full run)
+    Q_INVOKABLE bool startMarkingObject(int tool = -1);
+    Q_INVOKABLE bool commitObjectBoxMark();
+    Q_INVOKABLE bool setObjectBoxAtPlayhead(const QRectF& canvasBox);
+    Q_INVOKABLE double objectBrushRadiusPx(double canvasW, double canvasH) const;
+    Q_INVOKABLE bool objectStrokeBegin(double normCanvasX, double normCanvasY);
+    Q_INVOKABLE void objectStrokeMove(double normCanvasX, double normCanvasY);
+    Q_INVOKABLE bool objectStrokeEnd();
+    Q_INVOKABLE void objectStrokeCancel();
+    Q_INVOKABLE QVariantList canvasObjectStrokes(double canvasW, double canvasH) const;
+    Q_INVOKABLE void seekPrevObjectMark();
+    Q_INVOKABLE void seekNextObjectMark();
+    Q_INVOKABLE bool removeObjectMarkAtPlayhead();
+    Q_INVOKABLE bool followObjectMarks();
+    Q_INVOKABLE bool previewObjectRemoval(double windowSeconds = 1.5);
+    Q_INVOKABLE bool startObjectRemoval();
+    Q_INVOKABLE bool clearObjectRemoval();
+
     // A slider is about to move: what follows is a new undo step
     Q_INVOKABLE void beginAdjust() { ++adjustSerial_; }
     Q_INVOKABLE void cancel();
 
     using FaceFinderFactory = std::function<std::unique_ptr<ai::IFaceFinder>()>;
     void setFaceFinderForTesting(FaceFinderFactory factory) { makeFaceFinder_ = std::move(factory); }
+    void setObjectPieceFramesForTesting(std::size_t pieceFrames) noexcept {
+        objectPieceFrames_ = pieceFrames > 0 ? pieceFrames : 8U;
+    }
+    void waitForCacheChecksForTesting();
     void shutdown();
 
 Q_SIGNALS:
     void stateChanged();
     void markingChanged();
+    void objectStrokesChanged();
     void statusChanged();
 
 private:
@@ -204,6 +279,13 @@ private:
 
     bool changeCamera(const char* what, const char* mergeKey, const std::function<void(core::ReframeSettings&)>& change);
     bool changeCleanup(const char* what, const char* mergeKey, const std::function<void(core::VideoCleanupSettings&)>& change);
+    bool changeObjectRemoval(const char* what,
+                             const char* mergeKey,
+                             const std::function<void(core::ObjectRemovalSettings&)>& change);
+    void syncObjectMarkOverlay();
+    void scheduleObjectCacheCheck();
+    bool runObjectRemovalInternal(bool previewOnly, double previewWindowSec);
+    void reportRemovalProgress(const ai::ObjectRemovalProgress& prog);
     bool applyFollow(LastFollow follow);
     void reapplyFollow();
     void setMarking(int mode);
@@ -228,6 +310,23 @@ private:
 
     int marking_ = 0;
     QRectF markBox_{0.38, 0.32, 0.24, 0.36};
+    int objectMarkTool_ = 0; // 0 = Box, 1 = Brush
+    double objectBrushSize_ = 0.035;
+    std::optional<core::ImageStroke> liveObjectStroke_;
+    bool syncingObjectMarkBox_ = false;
+    std::size_t objectPieceFrames_ = 8;
+
+    struct CachedObjectStatus {
+        core::ClipId clipId;
+        bool fullReady = false;
+        bool partialReady = false;
+        bool previewReady = false;
+    } cachedObjectStatus_;
+    std::uint64_t cacheCheckGeneration_ = 0;
+    bool lamaAvailable_ = false;
+    std::filesystem::path installedLamaPath_;
+    QThreadPool cacheProbePool_;
+
     core::FollowOptions followOptions_;
     std::optional<LastFollow> lastFollow_;
     std::optional<FoundFaces> faces_;
@@ -238,6 +337,7 @@ private:
     QString job_;
     QString jobText_;
     double progress_ = 0.0;
+    QString remainingTimeText_;
     QString statusText_;
     QString statusFor_;
     bool statusIsError_ = false;
@@ -245,6 +345,9 @@ private:
     bool shutDown_ = false;
 
     FaceFinderFactory makeFaceFinder_;
+    ai::EphemeralModelManager modelManager_;
+    std::shared_ptr<ai::ObjectRemovalCache> objectRemovalCache_;
+    ai::VideoObjectRemover objectRemover_;
     ai::SmartVideoAnalyzer analyzer_;
     ai::MotionTrackWorker tracker_{1};
     std::jthread worker_;

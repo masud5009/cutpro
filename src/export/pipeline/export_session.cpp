@@ -1,5 +1,8 @@
 #include <cutpro/export/pipeline/export_session.h>
 
+#include <cutpro/ai/imaging/image_pipeline.h>
+#include <cutpro/ai/removal/object_removal_cache.h>
+#include <cutpro/ai/removal/video_object_remover.h>
 #include <cutpro/ai/segmentation/alpha_matte_cache.h>
 #include <cutpro/audio/mixer/multi_track_mixer.h>
 #include <cutpro/core/model/clip.h>
@@ -373,6 +376,19 @@ core::Result<ExportResult> ExportSession::runOnce(const core::SequenceSnapshot& 
     std::unique_ptr<media::DecoderPool> decoderPool;
     std::unique_ptr<media::FrameCache> exportFrameCache;
     std::unique_ptr<ai::AlphaMatteCache> exportMatteCache;
+    std::shared_ptr<ai::ObjectRemovalCache> exportObjectRemovalCache;
+    std::filesystem::path installedLamaPath;
+    std::unordered_map<std::string, core::ObjectRemovalSettings> preparedObjectRemovals;
+
+    struct EphemeralDirGuard {
+        std::filesystem::path dir;
+        ~EphemeralDirGuard() {
+            if (!dir.empty()) {
+                std::error_code ec;
+                std::filesystem::remove_all(dir, ec);
+            }
+        }
+    } ephemeralObjDir;
 
     ExportSettings normalizedSettings = settings;
     normalizedSettings.width = outW;
@@ -449,6 +465,194 @@ core::Result<ExportResult> ExportSession::runOnce(const core::SequenceSnapshot& 
         exportFrameCache = std::make_unique<media::FrameCache>(cacheBytes);
         exportMatteCache = std::make_unique<ai::AlphaMatteCache>(
             std::filesystem::path{}, 32ULL * 1024ULL * 1024ULL, 0ULL);
+
+        std::filesystem::path effectiveAppDataRoot = settings.appDataRoot;
+        if (effectiveAppDataRoot.empty() && settings.forPreview &&
+            settings.outputPath.parent_path().filename() == "renders") {
+            effectiveAppDataRoot = settings.outputPath.parent_path().parent_path();
+        }
+        std::filesystem::path objCacheDir;
+        if (!effectiveAppDataRoot.empty()) {
+            objCacheDir = effectiveAppDataRoot / "cache" / "object_removal";
+            installedLamaPath =
+                ai::findImageModels(ai::imageModelsDirectory(effectiveAppDataRoot)).removal;
+        } else {
+            static std::atomic<std::uint64_t> sEphemeralSeq{1};
+            std::error_code tmpEc;
+            const auto tmpBase = std::filesystem::temp_directory_path(tmpEc);
+            objCacheDir =
+                (tmpEc ? settings.outputPath.parent_path() : tmpBase) /
+                ("cutpro_export_obj_" +
+                 std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()) + "_" +
+                 std::to_string(sEphemeralSeq.fetch_add(1, std::memory_order_relaxed)));
+            ephemeralObjDir.dir = objCacheDir;
+        }
+        exportObjectRemovalCache = std::make_shared<ai::ObjectRemovalCache>(
+            objCacheDir, 32ULL * 1024ULL * 1024ULL, 512ULL * 1024ULL * 1024ULL);
+
+        // Ensure full-resolution (`maxWorkingHeight = 0`) object removal patches exist on original media!
+        if (!settings.forPreview) {
+            struct RemovalTarget {
+                std::string mapKey;
+                core::Clip clip;
+                std::filesystem::path origPath;
+                core::TimeRange reqSpan;
+            };
+            std::vector<RemovalTarget> targets;
+            std::set<core::SequenceId> visitedSeqs;
+            const auto exportRangeOpt = core::TimeRange::make(exportStart, exportDuration);
+
+            auto collectTargets = [&](auto& self,
+                                      const core::SequenceSnapshot& seq,
+                                      const std::optional<core::TimeRange>& activeSpan) -> void {
+                if (!visitedSeqs.insert(seq.id()).second) {
+                    return;
+                }
+                for (const core::TrackSnapshot& track : seq.tracks()) {
+                    if (track.type() == core::TrackType::Audio || !track.visible() || track.muted()) {
+                        continue;
+                    }
+                    auto inspectClip = [&](const core::Clip& clip) {
+                        if (!clip.enabled) {
+                            return;
+                        }
+                        if (const auto* mediaSrc = std::get_if<core::MediaClipSource>(&clip.source)) {
+                            if (!clip.objectRemoval.active()) {
+                                return;
+                            }
+                            const core::MediaAsset* asset = seq.findAsset(mediaSrc->assetId);
+                            if (asset == nullptr || asset->kind == core::MediaKind::Image ||
+                                !asset->video.has_value()) {
+                                return;
+                            }
+                            const std::filesystem::path origPath = resolveOriginalMediaPath(*asset);
+                            std::error_code ec;
+                            if (origPath.empty() || !std::filesystem::exists(origPath, ec) || ec) {
+                                return;
+                            }
+
+                            core::TimeRange reqSpan = core::computeRequiredMatteSourceSpan(clip);
+                            core::RationalTime handlePad{0, reqSpan.start().rate()};
+                            for (const core::Transition& tr : track.transitions()) {
+                                if (tr.fromClipId == clip.id || tr.toClipId == clip.id) {
+                                    const core::RationalTime d =
+                                        tr.duration.rescaledTo(reqSpan.start().rate(), core::RoundingMode::Ceil);
+                                    if (d > handlePad) {
+                                        handlePad = d;
+                                    }
+                                }
+                            }
+                            const core::Rational spanRate = reqSpan.start().rate();
+                            const core::RationalTime zeroT{0, spanRate};
+                            core::RationalTime sStart =
+                                (reqSpan.start() > handlePad) ? (reqSpan.start() - handlePad) : zeroT;
+                            core::RationalTime sEnd = reqSpan.end() + handlePad;
+                            if (asset->duration.isValid() && asset->duration.value() > 0) {
+                                const core::RationalTime maxEnd =
+                                    asset->duration.rescaledTo(spanRate, core::RoundingMode::Floor);
+                                if (maxEnd > zeroT && sEnd > maxEnd) {
+                                    sEnd = maxEnd;
+                                }
+                                if (sStart >= sEnd) {
+                                    sStart = (sEnd > core::RationalTime{1, spanRate})
+                                                 ? (sEnd - core::RationalTime{1, spanRate})
+                                                 : zeroT;
+                                }
+                            }
+                            const core::RationalTime sDur =
+                                (sEnd > sStart) ? (sEnd - sStart) : core::RationalTime{1, spanRate};
+                            targets.push_back(RemovalTarget{
+                                seq.id().value() + ":" + clip.id.value(),
+                                clip,
+                                origPath,
+                                core::TimeRange{sStart, sDur},
+                            });
+                        } else if (const auto* seqSrc =
+                                       std::get_if<core::SequenceClipSource>(&clip.source)) {
+                            if (const auto nested = seq.findNestedSequence(seqSrc->sequenceId)) {
+                                self(self, *nested, std::nullopt);
+                            }
+                        }
+                    };
+
+                    if (activeSpan.has_value()) {
+                        for (const core::Clip* clip : track.activeClipsInRange(*activeSpan)) {
+                            inspectClip(*clip);
+                        }
+                    } else {
+                        for (const core::Clip& clip : track.clips()) {
+                            inspectClip(clip);
+                        }
+                    }
+                }
+            };
+
+            collectTargets(
+                collectTargets,
+                snapshot,
+                exportRangeOpt.hasValue() ? std::optional<core::TimeRange>(exportRangeOpt.value())
+                                          : std::nullopt);
+
+            if (!targets.empty()) {
+                ai::EphemeralModelManager modelManager;
+                ai::VideoObjectRemover remover(modelManager, exportObjectRemovalCache);
+                for (RemovalTarget& tgt : targets) {
+                    if (stopToken.stop_requested()) {
+                        return core::Err(core::ErrorCode::InvalidState, "Export cancelled");
+                    }
+                    const auto [srcSize, srcTicks] = core::captureMediaFileSignature(tgt.origPath);
+                    const std::filesystem::path emptyPath;
+                    const std::filesystem::path& lamaRef =
+                        tgt.clip.objectRemoval.useLamaModel ? installedLamaPath : emptyPath;
+
+                    core::ObjectRemovalSettings effective = tgt.clip.objectRemoval;
+                    core::sanitizeObjectRemovalSettings(effective);
+
+                    bool needsBuild = effective.track.empty() && tgt.reqSpan.duration().toSecondsDouble() > 0.08;
+                    if (!needsBuild) {
+                        const std::string fullKey = ai::ObjectRemovalCache::computeCacheKey(
+                            tgt.origPath, srcSize, srcTicks, effective, /*maxWorkingHeight=*/0, lamaRef);
+                        const auto cov =
+                            exportObjectRemovalCache->inspectCoverage(fullKey, srcSize, srcTicks, tgt.reqSpan);
+                        needsBuild = !cov.coversRange;
+                    }
+
+                    if (needsBuild) {
+                        ai::ObjectRemovalJobRequest remReq;
+                        remReq.sourceMediaPath = tgt.origPath;
+                        remReq.sourceRange = tgt.reqSpan;
+                        remReq.settings = effective;
+                        remReq.lamaModelPath = lamaRef;
+                        remReq.maxWorkingHeight = 0; // Mandatory full original resolution!
+                        remReq.pieceFrameCount = 8;
+
+                        auto remRes = remover.run(
+                            remReq,
+                            [&](const ai::ObjectRemovalProgress&) {
+                                remover.setPlaybackActive(hooks.shouldThrottle && hooks.shouldThrottle());
+                                if (onProgress) {
+                                    onProgress(ExportProgress{
+                                        ExportPhase::Initializing,
+                                        0.0,
+                                        0,
+                                        static_cast<std::uint64_t>(totalVideoFrames),
+                                        elapsedSecNow()});
+                                }
+                            },
+                            stopToken);
+                        if (!remRes) {
+                            if (stopToken.stop_requested() ||
+                                remRes.error().code == core::ErrorCode::Cancelled) {
+                                return core::Err(core::ErrorCode::InvalidState, "Export cancelled");
+                            }
+                            return core::Err(remRes.error().code, remRes.error().message);
+                        }
+                        effective.track = std::move(remRes->resolvedTrack);
+                    }
+                    preparedObjectRemovals.emplace(tgt.mapKey, std::move(effective));
+                }
+            }
+        }
     }
 
     // Optional audio encoder & bounded-chunk offline mixer setup
@@ -703,6 +907,36 @@ core::Result<ExportResult> ExportSession::runOnce(const core::SequenceSnapshot& 
             return plane;
         };
 
+        auto patchExportVideoFrame =
+            [&](const core::Clip& clip,
+                const core::MediaAsset& asset,
+                std::shared_ptr<const media::VideoFrame> frame)
+            -> std::shared_ptr<const media::VideoFrame> {
+            if (!exportObjectRemovalCache || !frame || !clip.objectRemoval.active()) {
+                return frame;
+            }
+            const std::filesystem::path origPath = resolveOriginalMediaPath(asset);
+            if (origPath.empty()) {
+                return frame;
+            }
+            const core::ObjectRemovalSettings* settingsPtr = &clip.objectRemoval;
+            for (const auto& [mapKey, prep] : preparedObjectRemovals) {
+                if (mapKey.ends_with(":" + clip.id.value())) {
+                    settingsPtr = &prep;
+                    break;
+                }
+            }
+            const std::filesystem::path emptyPath;
+            const std::filesystem::path& lamaRef =
+                settingsPtr->useLamaModel ? installedLamaPath : emptyPath;
+            return exportObjectRemovalCache->applyCachedRemovalToFrame(
+                *settingsPtr,
+                origPath,
+                std::move(frame),
+                /*allowPreviewDraft=*/settings.forPreview,
+                lamaRef);
+        };
+
         for (std::int64_t frameIdx = 0; frameIdx < totalVideoFrames; ++frameIdx) {
             if (stopToken.stop_requested()) {
                 return core::Err(core::ErrorCode::InvalidState, "Export cancelled");
@@ -723,7 +957,8 @@ core::Result<ExportResult> ExportSession::runOnce(const core::SequenceSnapshot& 
                     outH,
                     lookupFullResVideoFrame,
                     core::ColorRGBA{0.0f, 0.0f, 0.0f, 1.0f},
-                    lookupAlphaMatte);
+                    lookupAlphaMatte,
+                    patchExportVideoFrame);
             renderDesc.outputColorSpace = settings.colorSpace;
 
             auto rgbaRes = compositor->renderToRgba8(renderDesc);

@@ -41,6 +41,7 @@ add_executable(cutpro_core_tests
     core/source_edit_test.cpp
     core/media_library_test.cpp
     core/timeline_interchange_test.cpp
+    core/object_removal_core_test.cpp
 )
 
 target_link_libraries(cutpro_core_tests
@@ -168,6 +169,7 @@ add_executable(cutpro_ai_tests
     ai/motion_tracker_test.cpp
     ai/scene_and_stabilizer_ai_test.cpp
     ai/smart_video_ai_test.cpp
+    ai/video_object_remover_test.cpp
 )
 
 target_include_directories(cutpro_ai_tests
@@ -253,6 +255,7 @@ add_executable(cutpro_app_tests
     app/source_monitor_app_test.cpp
     app/project_files_app_test.cpp
     app/timeline_exchange_app_test.cpp
+    app/object_removal_app_test.cpp
 )
 
 target_include_directories(cutpro_app_tests

@@ -961,6 +961,11 @@ void auditSequenceFeatures(const Project& project,
                               "Cleanup",
                               "Video denoise / deflicker on clip '" + cname + "' at " + atTc + " is not carried.");
             }
+            if (clip.objectRemoval.active()) {
+                addReportItem(report,
+                              "Object Removal",
+                              "Object removal on clip '" + cname + "' at " + atTc + " is not carried.");
+            }
             if (clip.follow.has_value()) {
                 addReportItem(report,
                               "Object Follow",
