@@ -41,10 +41,11 @@ Project makeOneClipProject() {
 
 TEST(RelightCoreTest, DefaultsSanitizeAndKeyframeEvaluation) {
     VideoRelightSettings r;
-    EXPECT_TRUE(r.enabled);
+    EXPECT_FALSE(r.enabled);
     EXPECT_TRUE(r.isIdentity());
     EXPECT_FALSE(r.active());
 
+    r.enabled = true;
     r.strength.upsertKeyframe({RationalTime{0, kRate30}, 0.0f, InterpolationMode::Linear});
     r.strength.upsertKeyframe({RationalTime{30, kRate30}, 1.0f, InterpolationMode::Linear});
     r.position.upsertKeyframe({RationalTime{0, kRate30}, Vec2{0.1f, 0.2f}, InterpolationMode::Linear});

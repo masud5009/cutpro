@@ -150,6 +150,7 @@ TEST_F(RelightRenderTest, StrengthZeroAndDisabledAreBitIdentical) {
 
 TEST_F(RelightRenderTest, LightPositionProducesExpectedBrightnessDistribution) {
     core::VideoRelightSettings leftLight;
+    leftLight.enabled = true;
     leftLight.strength.setStaticValue(1.0f);
     leftLight.position.setStaticValue({0.15f, 0.50f});
     leftLight.color = {1.0f, 1.0f, 1.0f, 1.0f};
@@ -173,6 +174,7 @@ TEST_F(RelightRenderTest, LightPositionProducesExpectedBrightnessDistribution) {
 TEST_F(RelightRenderTest, MatteFocusesLightOnSubjectMoreThanBackground) {
     // Centered light: left half has matte=255 (person), right half has matte=64 (background)
     core::VideoRelightSettings rl;
+    rl.enabled = true;
     rl.strength.setStaticValue(1.0f);
     rl.position.setStaticValue({0.50f, 0.50f});
     rl.color = {1.0f, 1.0f, 1.0f, 1.0f};
@@ -190,6 +192,7 @@ TEST_F(RelightRenderTest, MatteFocusesLightOnSubjectMoreThanBackground) {
 
 TEST_F(RelightRenderTest, KeyframedLightMovesSmoothlyAndMatchesAcrossPasses) {
     core::VideoRelightSettings rl;
+    rl.enabled = true;
     rl.strength.upsertKeyframe({core::RationalTime{0, kFps}, 1.0f, core::InterpolationMode::Linear});
     rl.position.upsertKeyframe({core::RationalTime{0, kFps}, core::Vec2{0.15f, 0.5f}, core::InterpolationMode::Linear});
     rl.position.upsertKeyframe({core::RationalTime{30, kFps}, core::Vec2{0.85f, 0.5f}, core::InterpolationMode::Linear});

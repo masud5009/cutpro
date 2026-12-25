@@ -346,7 +346,7 @@ void sanitizeVideoBeautySettings(VideoBeautySettings& settings);
 // ---- GPU Relighting (movable key light with optional face dome normals & cutout matte) ---------
 
 struct VideoRelightSettings {
-    bool enabled = true;                                    // Before / after switch
+    bool enabled = false;                                   // Off by default; before / after switch
     AnimatableProperty<Vec2> position{Vec2{0.50f, 0.30f}};  // Upright normalized [0..1]^2 (allows [-0.5..1.5])
     AnimatableProperty<float> strength{0.0f};               // [0 .. 1]; 0 = exact identity
     ColorRGBA color{1.0f, 0.94f, 0.85f, 1.0f};              // Light tint (warm key default)

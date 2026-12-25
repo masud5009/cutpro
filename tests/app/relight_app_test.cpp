@@ -66,9 +66,12 @@ TEST(RelightAppTest, ControlsKeyframesUndoSaveAndReopen) {
 
     VideoToolsController* tools = ws->videoTools();
     ASSERT_TRUE(tools->isVideo());
+    EXPECT_FALSE(tools->relightEnabled());
     EXPECT_TRUE(tools->relightIsIdentity());
 
-    // Set initial keyframe at t = 0
+    // Turn on and set initial keyframe at t = 0
+    tools->setRelightEnabled(true);
+    EXPECT_TRUE(tools->relightEnabled());
     ws->playback()->seekSeconds(0.0);
     tools->beginAdjust();
     tools->setRelightStrength(0.30);

@@ -431,6 +431,7 @@ struct Compositor::Impl {
         layoutTemplateSrb.reset();
         beautyLayoutTemplateSrb.reset();
         relightLayoutTemplateSrb.reset();
+        relightFragShader = QShader{};
         dummyTexMatte.reset();
         dummyTexUV.reset();
         dummyTexY.reset();
@@ -530,10 +531,6 @@ struct Compositor::Impl {
             if (!beautyFsRes) {
                 return core::Err(beautyFsRes.error().code, beautyFsRes.error().message);
             }
-            auto relightFsRes = loadEmbeddedShader(":/cutpro/shaders/relight.frag.qsb");
-            if (!relightFsRes) {
-                return core::Err(relightFsRes.error().code, relightFsRes.error().message);
-            }
             auto vfxStylizeFsRes =
                 loadEmbeddedShader(":/cutpro/shaders/video_fx_stylize.frag.qsb");
             if (!vfxStylizeFsRes) {
@@ -559,7 +556,6 @@ struct Compositor::Impl {
             opticalFlowBlendFragShader = std::move(optFlowFsRes.value());
             videoCleanupFragShader = std::move(cleanupFsRes.value());
             beautyFragShader = std::move(beautyFsRes.value());
-            relightFragShader = std::move(relightFsRes.value());
             videoFxStylizeFragShader = std::move(vfxStylizeFsRes.value());
             videoFxOverlaysFragShader = std::move(vfxOverlaysFsRes.value());
 
@@ -645,30 +641,6 @@ struct Compositor::Impl {
                 return core::Err(core::ErrorCode::InvalidState, "Failed to create beauty template SRB");
             }
 
-            std::unique_ptr<QRhiBuffer> dummyRelightUbo(rhi->newBuffer(
-                QRhiBuffer::Dynamic, QRhiBuffer::UniformBuffer, sizeof(RelightUniformBlock)));
-            relightLayoutTemplateSrb.reset(rhi->newShaderResourceBindings());
-            relightLayoutTemplateSrb->setBindings({
-                QRhiShaderResourceBinding::uniformBuffer(
-                    0,
-                    QRhiShaderResourceBinding::VertexStage |
-                        QRhiShaderResourceBinding::FragmentStage,
-                    dummyRelightUbo.get()),
-                QRhiShaderResourceBinding::sampledTexture(
-                    1,
-                    QRhiShaderResourceBinding::FragmentStage,
-                    dummyTexY.get(),
-                    linearSampler.get()),
-                QRhiShaderResourceBinding::sampledTexture(
-                    2,
-                    QRhiShaderResourceBinding::FragmentStage,
-                    dummyTexMatte.get(),
-                    linearSampler.get()),
-            });
-            if (!dummyRelightUbo->create() || !relightLayoutTemplateSrb->create()) {
-                return core::Err(core::ErrorCode::InvalidState, "Failed to create relight template SRB");
-            }
-
             std::unique_ptr<QRhiTexture> probeTex(rhi->newTexture(
                 QRhiTexture::RGBA8,
                 QSize(16, 16),
@@ -735,28 +707,6 @@ struct Compositor::Impl {
                     offscreenBeautyPipeline = std::move(pipe);
                 }
             }
-            {
-                auto pipe = std::unique_ptr<QRhiGraphicsPipeline>(rhi->newGraphicsPipeline());
-                pipe->setTopology(QRhiGraphicsPipeline::TriangleStrip);
-                pipe->setCullMode(QRhiGraphicsPipeline::None);
-                pipe->setShaderStages({
-                    QRhiShaderStage(QRhiShaderStage::Vertex, vertShader),
-                    QRhiShaderStage(QRhiShaderStage::Fragment, relightFragShader),
-                });
-                QRhiVertexInputLayout vLayout;
-                vLayout.setBindings({QRhiVertexInputBinding(2 * sizeof(float))});
-                vLayout.setAttributes(
-                    {QRhiVertexInputAttribute(0, 0, QRhiVertexInputAttribute::Float2, 0)});
-                pipe->setVertexInputLayout(vLayout);
-                QRhiGraphicsPipeline::TargetBlend targetBlend;
-                targetBlend.enable = false;
-                pipe->setTargetBlends({targetBlend});
-                pipe->setShaderResourceBindings(relightLayoutTemplateSrb.get());
-                pipe->setRenderPassDescriptor(offscreenPassDesc.get());
-                if (pipe->create()) {
-                    offscreenRelightPipeline = std::move(pipe);
-                }
-            }
             offscreenVideoFxStylizePipeline =
                 buildLayerPipeline(rhi, videoFxStylizeFragShader, offscreenPassDesc.get(), false);
             offscreenVideoFxOverlaysPipeline =
@@ -769,7 +719,6 @@ struct Compositor::Impl {
                 !offscreenBlurBackdropPipeline || !offscreenChromaKeyPipeline ||
                 !offscreenMotionBlurPipeline || !offscreenOpticalFlowPipeline ||
                 !offscreenVideoCleanupPipeline || !offscreenBeautyPipeline ||
-                !offscreenRelightPipeline ||
                 !offscreenVideoFxStylizePipeline || !offscreenVideoFxOverlaysPipeline) {
                 return core::Err(core::ErrorCode::InvalidState,
                                  "Failed to create offscreen compositor graphics pipelines");
@@ -1026,6 +975,70 @@ struct Compositor::Impl {
         QRhiTexture* out = tex->get();
         outTransientTextures.push_back(std::move(tex.value()));
         return out;
+    }
+
+    // Lazily loads `relight.frag.qsb`, template SRB, and graphics pipeline on first active use
+    // so projects without Relight pay zero startup, shader, UBO, or GPU memory overhead.
+    [[nodiscard]] core::Result<void> ensureRelightPipeline(QRhi* rhi) {
+        if (offscreenRelightPipeline) {
+            return core::Result<void>::ok();
+        }
+        auto relightFsRes = loadEmbeddedShader(":/cutpro/shaders/relight.frag.qsb");
+        if (!relightFsRes) {
+            return core::Err(relightFsRes.error().code, relightFsRes.error().message);
+        }
+        relightFragShader = std::move(relightFsRes.value());
+
+        std::unique_ptr<QRhiBuffer> dummyRelightUbo(rhi->newBuffer(
+            QRhiBuffer::Dynamic, QRhiBuffer::UniformBuffer, sizeof(RelightUniformBlock)));
+        relightLayoutTemplateSrb.reset(rhi->newShaderResourceBindings());
+        relightLayoutTemplateSrb->setBindings({
+            QRhiShaderResourceBinding::uniformBuffer(
+                0,
+                QRhiShaderResourceBinding::VertexStage |
+                    QRhiShaderResourceBinding::FragmentStage,
+                dummyRelightUbo.get()),
+            QRhiShaderResourceBinding::sampledTexture(
+                1,
+                QRhiShaderResourceBinding::FragmentStage,
+                dummyTexY.get(),
+                linearSampler.get()),
+            QRhiShaderResourceBinding::sampledTexture(
+                2,
+                QRhiShaderResourceBinding::FragmentStage,
+                dummyTexMatte.get(),
+                linearSampler.get()),
+        });
+        if (!dummyRelightUbo || !dummyRelightUbo->create() || !relightLayoutTemplateSrb->create()) {
+            relightLayoutTemplateSrb.reset();
+            relightFragShader = QShader{};
+            return core::Err(core::ErrorCode::InvalidState, "Failed to create relight template SRB");
+        }
+
+        auto pipe = std::unique_ptr<QRhiGraphicsPipeline>(rhi->newGraphicsPipeline());
+        pipe->setTopology(QRhiGraphicsPipeline::TriangleStrip);
+        pipe->setCullMode(QRhiGraphicsPipeline::None);
+        pipe->setShaderStages({
+            QRhiShaderStage(QRhiShaderStage::Vertex, vertShader),
+            QRhiShaderStage(QRhiShaderStage::Fragment, relightFragShader),
+        });
+        QRhiVertexInputLayout vLayout;
+        vLayout.setBindings({QRhiVertexInputBinding(2 * sizeof(float))});
+        vLayout.setAttributes(
+            {QRhiVertexInputAttribute(0, 0, QRhiVertexInputAttribute::Float2, 0)});
+        pipe->setVertexInputLayout(vLayout);
+        QRhiGraphicsPipeline::TargetBlend targetBlend;
+        targetBlend.enable = false;
+        pipe->setTargetBlends({targetBlend});
+        pipe->setShaderResourceBindings(relightLayoutTemplateSrb.get());
+        pipe->setRenderPassDescriptor(offscreenPassDesc.get());
+        if (!pipe->create()) {
+            relightLayoutTemplateSrb.reset();
+            relightFragShader = QShader{};
+            return core::Err(core::ErrorCode::InvalidState, "Failed to create relight graphics pipeline");
+        }
+        offscreenRelightPipeline = std::move(pipe);
+        return core::Result<void>::ok();
     }
 
     // Cleans up a video frame (`video_cleanup.frag`) and/or blends it with the next one
@@ -1286,6 +1299,9 @@ struct Compositor::Impl {
         const bool hasAiMattePlane =
             (layer.alphaMatte != nullptr && layer.alphaMatte->byteSize() > 0 && layer.matteParams.has_value());
         if (layer.relight.has_value() && layer.relight->strength > 1e-4f) {
+            if (const auto ok = ensureRelightPipeline(rhi); !ok) {
+                return core::Err(ok.error().code, ok.error().message);
+            }
             if (hasAiMattePlane) {
                 auto cut = sourceFrame(layer.videoFrame, true);
                 if (!cut) return core::Err(cut.error().code, cut.error().message);

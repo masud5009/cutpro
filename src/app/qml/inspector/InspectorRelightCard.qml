@@ -97,7 +97,7 @@ StudioSectionCard {
 
         MouseArea {
             anchors.fill: parent
-            enabled: card.tools.canEditVideo
+            enabled: card.tools.canEditVideo && card.tools.relightEnabled
             cursorShape: Qt.CrossCursor
             function updateFromMouse(mx, my) {
                 const nx = Math.max(0.0, Math.min(1.0, mx / Math.max(1.0, lightPad.width)))
@@ -119,7 +119,7 @@ StudioSectionCard {
     RowLayout {
         Layout.fillWidth: true
         spacing: 4
-        enabled: card.tools.canEditVideo
+        enabled: card.tools.canEditVideo && card.tools.relightEnabled
 
         StudioSlider {
             Layout.fillWidth: true
@@ -149,7 +149,7 @@ StudioSectionCard {
     RowLayout {
         Layout.fillWidth: true
         spacing: 6
-        enabled: card.tools.canEditVideo
+        enabled: card.tools.canEditVideo && card.tools.relightEnabled
 
         StudioSlider {
             Layout.fillWidth: true
@@ -188,7 +188,7 @@ StudioSectionCard {
     RowLayout {
         Layout.fillWidth: true
         spacing: 6
-        enabled: card.tools.canEditVideo
+        enabled: card.tools.canEditVideo && card.tools.relightEnabled
 
         Rectangle {
             width: 24
@@ -239,7 +239,7 @@ StudioSectionCard {
         columns: 2
         columnSpacing: 8
         rowSpacing: 6
-        enabled: card.tools.canEditVideo
+        enabled: card.tools.canEditVideo && card.tools.relightEnabled
 
         StudioSlider {
             label: "Size"
