@@ -326,9 +326,16 @@ int PlaybackController::playingScaleIndex() const noexcept {
 }
 
 void PlaybackController::setQualityChoice(int choice) {
-    choice = std::clamp(choice, 0, 3);
-    setPreviewScaleIndex(std::max(0, choice - 1));
-    setAutoQuality(choice == 0);
+    const bool fast = choice == 4;
+    const bool changed = fastPreview_.exchange(fast) != fast;
+    const bool automatic = fast || choice <= 0;
+    setPreviewScaleIndex(automatic ? 0 : std::min(choice, 3) - 1);
+    if (autoQuality_ != automatic) {
+        setAutoQuality(automatic);
+    } else if (changed) {
+        Q_EMIT previewScaleChanged();
+        requestFrameRefresh();
+    }
 }
 
 void PlaybackController::setMemoryLimits(std::size_t frameCacheBytes, std::size_t gpuTextureBytes) {
@@ -424,6 +431,9 @@ std::shared_ptr<const render::RenderFrameDescriptor> PlaybackController::rendere
 void PlaybackController::setAutoQuality(bool enabled) {
     if (autoQuality_ == enabled) {
         return;
+    }
+    if (!enabled) {
+        fastPreview_.store(false);
     }
     autoQuality_ = enabled;
     adaptiveQuality_.forget();
@@ -1079,6 +1089,7 @@ void PlaybackController::videoDecodeWorkerLoop(std::stop_token stopToken) {
         std::shared_ptr<const core::SequenceSnapshot> of;
         core::RationalTime at;
         std::uint64_t serial = 0;
+        render::PreviewEffects effects = render::PreviewEffects::Full;
         std::shared_ptr<const render::RenderFrameDescriptor> picture;
     };
     std::array<Half, 2> halves;
@@ -1113,7 +1124,10 @@ void PlaybackController::videoDecodeWorkerLoop(std::stop_token stopToken) {
         if (!snapshot || (ofSource && !source)) {
             continue;
         }
-        const bool backwards = clock_.isPlaying() && clock_.rate() < 0;
+        const bool playingNow = clock_.isPlaying();
+        const bool backwards = playingNow && clock_.rate() < 0;
+        const auto effects = playingNow && fastPreview_.load()
+                                 ? render::PreviewEffects::Fast : render::PreviewEffects::Full;
         const std::uint64_t serial = refreshSerial_.load(std::memory_order_acquire);
 
         const render::PreviewScale scale = effectivePreviewScale();
@@ -1367,7 +1381,9 @@ void PlaybackController::videoDecodeWorkerLoop(std::stop_token stopToken) {
                                  : core::RationalTime::fromSamples(parkedSample_.load(std::memory_order_acquire),
                                                                    static_cast<std::int64_t>(clock_.sampleRate()));
                 Half& half = halves[i];
-                if (i != playing && half.picture != nullptr && half.of == sides[i] && half.at == at && half.serial == serial) {
+                const auto paneEffects = i == playing ? effects : render::PreviewEffects::Full;
+                if (i != playing && half.picture && half.of == sides[i] && half.at == at &&
+                    half.serial == serial && half.effects == paneEffects) {
                     continue;
                 }
                 shrinkFor(sides[i]);
@@ -1378,9 +1394,9 @@ void PlaybackController::videoDecodeWorkerLoop(std::stop_token stopToken) {
                     decodePreviewFrame,
                     core::ColorRGBA{0.0f, 0.0f, 0.0f, 1.0f},
                     lookupPreviewMatte,
-                    patchPreviewFrame));
+                    patchPreviewFrame, paneEffects));
                 if (!cancelledMidFrame) {
-                    half = {sides[i], at, serial, std::move(picture)};
+                    half = {sides[i], at, serial, paneEffects, std::move(picture)};
                 }
             }
             if (cancelledMidFrame || stopToken.stop_requested()) {
@@ -1414,7 +1430,7 @@ void PlaybackController::videoDecodeWorkerLoop(std::stop_token stopToken) {
                                                                   decodePreviewFrame,
                                                                   core::ColorRGBA{0.0f, 0.0f, 0.0f, 1.0f},
                                                                   lookupPreviewMatte,
-                                                                  patchPreviewFrame));
+                                                                  patchPreviewFrame, effects));
             };
 
             auto dual = std::make_shared<render::DualRenderFrameDescriptor>();
@@ -1439,7 +1455,7 @@ void PlaybackController::videoDecodeWorkerLoop(std::stop_token stopToken) {
             shrinkFor(shown);
             halves = {};
             std::shared_ptr<const render::RenderFrameDescriptor> desc =
-                clock_.isPlaying() && !ofSource ? renderedFrame(*snapshot, req, scale) : nullptr;
+                playingNow && !ofSource ? renderedFrame(*snapshot, req, scale) : nullptr;
             if (desc == nullptr) {
                 desc = std::make_shared<render::RenderFrameDescriptor>(
                     render::RenderGraphCompiler::compileWithHints(
@@ -1449,7 +1465,7 @@ void PlaybackController::videoDecodeWorkerLoop(std::stop_token stopToken) {
                         decodePreviewFrame,
                         core::ColorRGBA{0.0f, 0.0f, 0.0f, 1.0f}, // Opaque black: the canvas background of the sequence
                         lookupPreviewMatte,
-                        patchPreviewFrame));
+                        patchPreviewFrame, effects));
             }
 
             if (cancelledMidFrame || stopToken.stop_requested()) {

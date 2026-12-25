@@ -118,7 +118,9 @@ public:
 
     [[nodiscard]] bool autoQuality() const noexcept { return autoQuality_; }
     void setAutoQuality(bool enabled);
-    [[nodiscard]] int qualityChoice() const noexcept { return autoQuality_ ? 0 : previewScaleIndex() + 1; }
+    [[nodiscard]] int qualityChoice() const noexcept {
+        return autoQuality_ ? (fastPreview_.load() ? 4 : 0) : previewScaleIndex() + 1;
+    }
     void setQualityChoice(int choice);
     // What playback uses now: 0 full, 1 half, 2 quarter
     [[nodiscard]] int playingScaleIndex() const noexcept;
@@ -304,6 +306,7 @@ private:
     std::atomic<render::PreviewScale> previewScale_{render::PreviewScale::Full};
     std::atomic<bool> sharpenOnPause_{true};
     bool autoQuality_ = true;
+    std::atomic<bool> fastPreview_{false};
     core::AdaptiveQuality adaptiveQuality_;
     std::atomic<int> adaptiveLevel_{0};
 

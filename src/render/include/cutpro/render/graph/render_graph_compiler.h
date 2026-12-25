@@ -9,6 +9,9 @@
 
 namespace cutpro::render {
 
+// Fast is only requested by live preview. Offline renders always default to Full.
+enum class PreviewEffects { Full, Fast };
+
 using FrameLookupCallback = std::function<std::shared_ptr<const media::VideoFrame>(
     const core::MediaAsset& asset,
     const core::RationalTime& sourcePts)>;
@@ -48,7 +51,8 @@ public:
         const DirectionalFrameLookupCallback& frameLookup,
         core::ColorRGBA clearColor = core::ColorRGBA{0.0f, 0.0f, 0.0f, 1.0f},
         const MatteLookupCallback& matteLookup = {},
-        const ClipFramePatchCallback& clipFramePatch = {});
+        const ClipFramePatchCallback& clipFramePatch = {},
+        PreviewEffects effects = PreviewEffects::Full);
 
     [[nodiscard]] static RenderFrameDescriptor compileForTargetSize(
         const core::SequenceSnapshot& snapshot,
@@ -66,7 +70,8 @@ public:
         const DirectionalFrameLookupCallback& frameLookup,
         core::ColorRGBA clearColor = core::ColorRGBA{0.0f, 0.0f, 0.0f, 1.0f},
         const MatteLookupCallback& matteLookup = {},
-        const ClipFramePatchCallback& clipFramePatch = {});
+        const ClipFramePatchCallback& clipFramePatch = {},
+        PreviewEffects effects = PreviewEffects::Full);
 };
 
 } // namespace cutpro::render

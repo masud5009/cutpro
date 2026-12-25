@@ -79,6 +79,41 @@ protected:
     std::unique_ptr<AppWorkspace> w_;
 };
 
+TEST_F(LowMemoryAppTest, FastPreviewOnlyBypassesLiveEffectsAndIsRemembered) {
+    import(clip("fast.mkv", 320, 180, 150));
+    const auto id = QString::fromStdString(asset("fast.mkv").id.value());
+    ASSERT_TRUE(w_->timeline()->addAssetToTimeline(id, QString(), 0.0));
+    ASSERT_TRUE(pump([&] { return w_->videoTools()->isVideo(); }, 3000));
+    w_->videoTools()->setRelightEnabled(true);
+    w_->videoTools()->setRelightStrength(0.6);
+    auto* playback = w_->playback();
+    const auto hasLighting = [&](bool expected) {
+        const auto frame = playback->latestFrameDescriptor();
+        return frame && frame->layers.size() == 1 && frame->layers.front().videoFrame &&
+               frame->layers.front().relight.has_value() == expected;
+    };
+    ASSERT_EQ(playback->qualityChoice(), 0);
+    playback->setQualityChoice(4);
+    EXPECT_TRUE(playback->autoQuality());
+    ASSERT_TRUE(pump([&] { return hasLighting(true); }, 3000));
+    playback->play();
+    ASSERT_TRUE(pump([&] { return playback->isPlaying() && hasLighting(false); }, 3000));
+    EXPECT_TRUE(w_->videoTools()->relightEnabled());
+    playback->setQualityChoice(0);
+    ASSERT_TRUE(pump([&] { return playback->isPlaying() && hasLighting(true); }, 3000));
+    playback->setQualityChoice(4);
+    ASSERT_TRUE(pump([&] { return playback->isPlaying() && hasLighting(false); }, 3000));
+    playback->pause();
+    ASSERT_TRUE(pump([&] { return hasLighting(true); }, 3000));
+    close();
+    open();
+    ASSERT_TRUE(pump([&] { return w_->playback()->qualityChoice() == 4; }, 3000));
+    w_->playback()->setQualityChoice(2);
+    EXPECT_EQ(w_->playback()->qualityChoice(), 2);
+    w_->playback()->setQualityChoice(0);
+    EXPECT_EQ(w_->playback()->qualityChoice(), 0);
+}
+
 TEST_F(LowMemoryAppTest, IdlePreviewReleasesFramesAndResumesOnSeek) {
     import(clip("idle.mkv", 640, 360, 60));
     const auto id = QString::fromStdString(asset("idle.mkv").id.value());

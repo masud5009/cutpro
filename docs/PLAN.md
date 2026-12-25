@@ -353,6 +353,10 @@ We build **one step at a time**. Every step must compile cleanly under Visual St
   - After 30 seconds without a preview request while paused, release idle video decoders and decoded frame cache entries on the decode worker. Keep the displayed picture available.
   - **Test Gate** Verify timeout, cancellation, paused picture retention and decoding after a seek.
 
+- **Step 5.1b — Smart Effect Bypass**
+  - Offer Fast adaptive preview for live playback. Skip motion blur, video cleanup, retouching and relighting before evaluating their passes. Preserve finished preview renders.
+  - **Test Gate** Verify fewer frame lookups, restored effects on pause, saved preferences and full effects by default in offline rendering.
+
 - **Step 5.2 — Windows Release Packaging (CMake/CPack + Inno Setup) & Commercial/Cross-Platform Audit**
   - Configure CMake `install`/CPack portable bundle (`CutPro.exe` + dynamically linked Qt/FFmpeg LGPL `.dll`s + `THIRD_PARTY_LICENSES.md` + starter assets) AND an **Inno Setup (`installer/CutPro.iss` / `ISCC`)** Windows desktop installer; complete the pre-commercial **H.264/HEVC/AAC patent & LGPL dynamic-linking audit** and verify clean OS-abstraction headers for future macOS/Linux backends.
   - **Test Gate**: Automated deployment check verifying standalone folder launch, Inno Setup installer build (when `iscc` is present), dynamic DLL layout, and zero GPL binaries in distribution.

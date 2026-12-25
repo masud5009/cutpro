@@ -150,7 +150,8 @@ protected:
         frame_ = makeSyntheticPortrait();
     }
 
-    [[nodiscard]] RenderFrameDescriptor compile(const core::VideoBeautySettings& beauty) const {
+    [[nodiscard]] RenderFrameDescriptor compile(const core::VideoBeautySettings& beauty,
+                                                PreviewEffects effects = PreviewEffects::Full) const {
         core::Project p;
         core::MediaAsset a;
         a.id = core::AssetId("a");
@@ -178,7 +179,7 @@ protected:
         EXPECT_TRUE(snap.hasValue());
         return RenderGraphCompiler::compileForTargetSizeWithHints(
             *snap.value(), core::RationalTime{0, kFps}, kW, kH,
-            [&](const core::MediaAsset&, const core::RationalTime&, bool) { return frame_; });
+            [&](const core::MediaAsset&, const core::RationalTime&, bool) { return frame_; }, {}, {}, {}, effects);
     }
 
     [[nodiscard]] std::vector<std::uint8_t> render(const core::VideoBeautySettings& beauty) {
@@ -217,6 +218,19 @@ TEST_F(BeautyRenderTest, ZeroSettingsAndZeroConfidenceAreBitIdentical) {
     disabled.face.smooth = 0.9f;
     disabled.tracks = {syntheticFaceTrack(1.0f)};
     EXPECT_EQ(render(disabled), base);
+}
+
+TEST_F(BeautyRenderTest, FastPreviewOmitsRetouchWithoutChangingTheFullGraph) {
+    core::VideoBeautySettings beauty;
+    beauty.tracks = {syntheticFaceTrack(1.0f)};
+    beauty.face.smooth = 0.75f;
+    const auto fast = compile(beauty, PreviewEffects::Fast);
+    const auto full = compile(beauty);
+    ASSERT_EQ(fast.layers.size(), 1U);
+    ASSERT_EQ(full.layers.size(), 1U);
+    EXPECT_FALSE(fast.layers.front().beauty);
+    EXPECT_TRUE(full.layers.front().beauty);
+    EXPECT_EQ(fast.layers.front().videoFrame, full.layers.front().videoFrame);
 }
 
 TEST_F(BeautyRenderTest, RetouchMakeupAndWarpAffectOnlyIntendedRegions) {

@@ -95,6 +95,7 @@ void appendSequenceLayers(const core::SequenceSnapshot& seq,
                           const DirectionalFrameLookupCallback& frameLookup,
                           const MatteLookupCallback& matteLookup,
                           const ClipFramePatchCallback& clipFramePatch,
+                          PreviewEffects previewEffects,
                           std::vector<LayerRenderItem>& outLayers,
                           int depth);
 
@@ -139,6 +140,7 @@ void compileSingleClipLayers(const core::SequenceSnapshot& seq,
                              const DirectionalFrameLookupCallback& frameLookup,
                              const MatteLookupCallback& matteLookup,
                              const ClipFramePatchCallback& clipFramePatch,
+                             PreviewEffects previewEffects,
                              std::vector<LayerRenderItem>& outLayers,
                              int depth,
                              bool allowHandleTime) {
@@ -202,8 +204,9 @@ void compileSingleClipLayers(const core::SequenceSnapshot& seq,
     }
 
     std::optional<MotionBlurRenderParams> evalMotionBlur;
-    if (const auto optMb = core::VfxEffectCatalog::evaluateMotionBlur(clip, clampedLocalTime);
-        optMb.has_value() && optMb->enabled && optMb->shutterAngleDegrees > 0.1f) {
+    const bool fullEffects = previewEffects == PreviewEffects::Full;
+    const auto optMb = fullEffects ? core::VfxEffectCatalog::evaluateMotionBlur(clip, clampedLocalTime) : std::nullopt;
+    if (optMb.has_value() && optMb->enabled && optMb->shutterAngleDegrees > 0.1f) {
         const core::MotionBlurVelocity2D vel = core::VfxEffectCatalog::computeClipMotionVelocity(
             clip, clampedLocalTime, seq.frameRate(), optMb->shutterAngleDegrees);
         if (vel.hasNonZeroMotion()) {
@@ -367,7 +370,7 @@ void compileSingleClipLayers(const core::SequenceSnapshot& seq,
         // Noise reduction also looks at the frames around. The one before is asked for first, so a
         // file that is read forwards is not wound back.
         const bool isStill = asset->kind == core::MediaKind::Image;
-        const bool wantsNeighbours = clip.cleanup.noiseReduction > 0.001f && !isStill;
+        const bool wantsNeighbours = fullEffects && clip.cleanup.noiseReduction > 0.001f && !isStill;
         const core::Rational mediaRate = asset->video.has_value() && asset->video->nominalFps.num > 0
                                              ? asset->video->nominalFps
                                              : seq.frameRate();
@@ -426,7 +429,7 @@ void compileSingleClipLayers(const core::SequenceSnapshot& seq,
             }
         }
 
-        if (clip.cleanup.active() && !isStill) {
+        if (fullEffects && clip.cleanup.active() && !isStill) {
             VideoCleanupRenderParams cleanup;
             cleanup.noiseReduction = clip.cleanup.noiseReduction;
             const core::RationalTime pts = item.videoFrame->pts;
@@ -459,7 +462,7 @@ void compileSingleClipLayers(const core::SequenceSnapshot& seq,
             item.cleanup = std::move(cleanup);
         }
 
-        if (clip.beauty.active() && !isStill) {
+        if (fullEffects && clip.beauty.active() && !isStill) {
             auto activeFaces = core::evaluateVideoFaces(clip.beauty, item.videoFrame->pts);
             if (!activeFaces.empty()) {
                 BeautyRenderParams bp;
@@ -474,7 +477,7 @@ void compileSingleClipLayers(const core::SequenceSnapshot& seq,
             }
         }
 
-        if (clip.relight.active() && !isStill) {
+        if (fullEffects && clip.relight.active() && !isStill) {
             const float relStr = std::clamp(clip.relight.strength.evaluate(clampedLocalTime), 0.0f, 1.0f);
             if (relStr > 1e-4f) {
                 RelightRenderParams rp;
@@ -654,6 +657,7 @@ void compileSingleClipLayers(const core::SequenceSnapshot& seq,
                              frameLookup,
                              matteLookup,
                              clipFramePatch,
+                             previewEffects,
                              childDesc->layers,
                              depth + 1);
 
@@ -686,6 +690,7 @@ void appendSequenceLayers(const core::SequenceSnapshot& seq,
                           const DirectionalFrameLookupCallback& frameLookup,
                           const MatteLookupCallback& matteLookup,
                           const ClipFramePatchCallback& clipFramePatch,
+                          PreviewEffects previewEffects,
                           std::vector<LayerRenderItem>& outLayers,
                           int depth) {
     if (depth > kMaxRenderNestingDepth) {
@@ -750,6 +755,7 @@ void appendSequenceLayers(const core::SequenceSnapshot& seq,
                                             frameLookup,
                                             matteLookup,
                                             clipFramePatch,
+                                            previewEffects,
                                             sub->outgoingLayers,
                                             depth,
                                             /*allowHandleTime=*/true);
@@ -765,6 +771,7 @@ void appendSequenceLayers(const core::SequenceSnapshot& seq,
                                             frameLookup,
                                             matteLookup,
                                             clipFramePatch,
+                                            previewEffects,
                                             sub->incomingLayers,
                                             depth,
                                             /*allowHandleTime=*/true);
@@ -795,6 +802,7 @@ void appendSequenceLayers(const core::SequenceSnapshot& seq,
                                     frameLookup,
                                     matteLookup,
                                     clipFramePatch,
+                                    previewEffects,
                                     outLayers,
                                     depth,
                                     /*allowHandleTime=*/false);
@@ -825,11 +833,12 @@ RenderFrameDescriptor RenderGraphCompiler::compileWithHints(
     const DirectionalFrameLookupCallback& frameLookup,
     core::ColorRGBA clearColor,
     const MatteLookupCallback& matteLookup,
-    const ClipFramePatchCallback& clipFramePatch) {
+    const ClipFramePatchCallback& clipFramePatch,
+    PreviewEffects previewEffects) {
     const auto [targetW, targetH] =
         computePreviewTargetSize(snapshot.width(), snapshot.height(), previewScale);
     return compileForTargetSizeWithHints(
-        snapshot, timelineTime, targetW, targetH, frameLookup, clearColor, matteLookup, clipFramePatch);
+        snapshot, timelineTime, targetW, targetH, frameLookup, clearColor, matteLookup, clipFramePatch, previewEffects);
 }
 
 RenderFrameDescriptor RenderGraphCompiler::compileForTargetSize(
@@ -857,7 +866,8 @@ RenderFrameDescriptor RenderGraphCompiler::compileForTargetSizeWithHints(
     const DirectionalFrameLookupCallback& frameLookup,
     core::ColorRGBA clearColor,
     const MatteLookupCallback& matteLookup,
-    const ClipFramePatchCallback& clipFramePatch) {
+    const ClipFramePatchCallback& clipFramePatch,
+    PreviewEffects previewEffects) {
     RenderFrameDescriptor desc;
     desc.targetWidth = std::max<std::uint32_t>(2U, targetWidth);
     desc.targetHeight = std::max<std::uint32_t>(2U, targetHeight);
@@ -882,6 +892,7 @@ RenderFrameDescriptor RenderGraphCompiler::compileForTargetSizeWithHints(
                          frameLookup,
                          matteLookup,
                          clipFramePatch,
+                         previewEffects,
                          desc.layers,
                          0);
 

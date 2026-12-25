@@ -1,3 +1,4 @@
+#include <cutpro/core/model/vfx_effects.h>
 #include <cutpro/core/model/clip_placement.h>
 #include <cutpro/core/model/project.h>
 #include <cutpro/core/timeline/sequence_snapshot.h>
@@ -71,7 +72,8 @@ protected:
 
     // Draws the clip at `frame` on a canvas of this size and returns the green channel
     [[nodiscard]] std::vector<int> draw(int frame, std::uint32_t w, std::uint32_t h, const Paint& paint,
-                                        const MatteLookupCallback& matte = {}) {
+                                        const MatteLookupCallback& matte = {},
+                                        PreviewEffects effects = PreviewEffects::Full) {
         core::Project p;
         core::MediaAsset a;
         a.id = core::AssetId("a");
@@ -100,7 +102,7 @@ protected:
                 lookups_.push_back(index);
                 return grayFrame(index, paint);
             },
-            core::ColorRGBA{0.0f, 0.0f, 0.0f, 1.0f}, matte);
+            core::ColorRGBA{0.0f, 0.0f, 0.0f, 1.0f}, matte, {}, effects);
         auto image = compositor_->renderToRgba8(desc);
         EXPECT_TRUE(image.hasValue()) << (image.hasValue() ? "" : image.error().message);
         std::vector<int> out(static_cast<std::size_t>(w) * h);
@@ -187,6 +189,25 @@ TEST_F(SmartVideoRenderTest, ASmallerReframedClipIsACanvasShapedPicture) {
     int lit = 0;
     for (const int v : px) lit += v > 100 ? 1 : 0;
     EXPECT_NEAR(static_cast<double>(lit) / static_cast<double>(px.size()), 0.25, 0.01);
+}
+
+TEST_F(SmartVideoRenderTest, FastPreviewSkipsNeighbourDecodesAndMotionBlurButKeepsTransform) {
+    const auto edge = [](int, int x, int) { return x > 110 ? 190 : 60; };
+    clip_.transform.positionX.upsertKeyframe(
+        core::Keyframe<float>{core::RationalTime{0, kFps}, -0.4f, core::InterpolationMode::Linear});
+    clip_.transform.positionX.upsertKeyframe(
+        core::Keyframe<float>{core::RationalTime{30, kFps}, 0.4f, core::InterpolationMode::Linear});
+    const auto reference = draw(20, kW, kH, edge);
+    core::MotionBlurSettings blur;
+    blur.enabled = true;
+    blur.shutterAngleDegrees = 270.0f;
+    core::VfxEffectCatalog::setOrUpdateMotionBlur(clip_, blur);
+    EXPECT_NE(draw(20, kW, kH, edge), reference);
+    clip_.cleanup.noiseReduction = 0.8f;
+    EXPECT_EQ(draw(20, kW, kH, edge, {}, PreviewEffects::Fast), reference);
+    EXPECT_EQ(lookups_, std::vector<int>{20});
+    EXPECT_NE(draw(20, kW, kH, edge), reference);
+    EXPECT_GT(lookups_.size(), 1U);
 }
 
 TEST_F(SmartVideoRenderTest, NoiseGoesAndEdgesStay) {

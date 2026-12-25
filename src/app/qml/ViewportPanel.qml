@@ -1574,7 +1574,7 @@ Rectangle {
                         implicitWidth: panel.roomy ? 100 : 72
                         implicitHeight: 24
                         font.pixelSize: Theme.sizeSection
-                        model: ["Auto", "Full", "1/2", "1/4"]
+                        model: ["Auto", "Full", "1/2", "1/4", "Fast"]
                         displayText: {
                             var now = panel.workspace.playback.playingScaleIndex
                             return currentIndex === 0 && now > 0 ? (now === 1 ? "Auto 1/2" : "Auto 1/4") : currentText
@@ -1584,7 +1584,7 @@ Rectangle {
                             panel.workspace.playback.qualityChoice = idx
                         }
                         ToolTip.visible: hovered && !popup.visible
-                        ToolTip.text: "How fine the picture is while it plays. Auto lowers it when playback falls behind. Always sharp on pause."
+                        ToolTip.text: "Auto lowers resolution when playback falls behind.\nFast also skips live motion blur, retouching, relighting and video cleanup.\nPause or export for full effects."
                     }
 
                     StudioIconButton {
