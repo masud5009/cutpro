@@ -86,6 +86,37 @@ static_assert(offsetof(BeautyUniformBlock, perspective3D) == 304,
               "std140 BeautyUniformBlock perspective3D offset mismatch");
 static_assert(sizeof(BeautyUniformBlock) == 720, "std140 BeautyUniformBlock size mismatch");
 
+struct alignas(16) RelightUniformBlock {
+    // Matches `compositor.vert` `LayerUniforms` through offset 320 (`perspective3D`).
+    float clipSpaceCorr[16]{};
+    float canvasAndBase[4]{};
+    float posAndScale[4]{};
+    float anchorAndRot[4]{};
+    float cropRect[4]{};
+    float colorParams[4]{};
+    float opacityAndOrient[4]{};
+    float solidColor[4]{};
+    float extraParams0[4]{};
+    float extraParams1[4]{};
+    float gradeWheelLift[4]{};
+    float gradeWheelGamma[4]{};
+    float gradeWheelGain[4]{};
+    float gradeWheelOffset[4]{};
+    float gradeLutMin[4]{};
+    float gradeLutMax[4]{};
+    float perspective3D[4]{};
+    float frameInfo[4]{};     // texelX, texelY, faceCount, sourceRotQuad
+    float lightPosAndSize[4]{}; // posX, posY, size, softness
+    float lightColorStr[4]{}; // r, g, b, strength
+    float lightOptions[4]{};  // ambient, subjectBoost, hasMatte, uprightAspect
+    BeautyGpuFace faces[4]{};
+};
+static_assert(offsetof(RelightUniformBlock, opacityAndOrient) == 144,
+              "std140 RelightUniformBlock opacityAndOrient offset mismatch");
+static_assert(offsetof(RelightUniformBlock, perspective3D) == 304,
+              "std140 RelightUniformBlock perspective3D offset mismatch");
+static_assert(sizeof(RelightUniformBlock) == 640, "std140 RelightUniformBlock size mismatch");
+
 [[nodiscard]] int normalizeRotationQuadrant(int degrees) noexcept {
     int norm = degrees % 360;
     if (norm < 0) {
@@ -238,6 +269,13 @@ struct Compositor::Impl {
         QRhiTexture* boundTex = nullptr;
     };
 
+    struct RelightSlot {
+        std::unique_ptr<QRhiBuffer> ubo;
+        std::unique_ptr<QRhiShaderResourceBindings> srb;
+        QRhiTexture* boundTexFrame = nullptr;
+        QRhiTexture* boundTexMatte = nullptr;
+    };
+
     struct PreparedDraw {
         QRhiGraphicsPipeline* pipeline = nullptr;
         QRhiShaderResourceBindings* srb = nullptr;
@@ -282,6 +320,7 @@ struct Compositor::Impl {
     QShader opticalFlowBlendFragShader;
     QShader videoCleanupFragShader;
     QShader beautyFragShader;
+    QShader relightFragShader;
     QShader videoFxStylizeFragShader;
     QShader videoFxOverlaysFragShader;
 
@@ -292,6 +331,7 @@ struct Compositor::Impl {
     std::unique_ptr<QRhiTexture> dummyTexMatte;
     std::unique_ptr<QRhiShaderResourceBindings> layoutTemplateSrb;
     std::unique_ptr<QRhiShaderResourceBindings> beautyLayoutTemplateSrb;
+    std::unique_ptr<QRhiShaderResourceBindings> relightLayoutTemplateSrb;
     std::unique_ptr<QRhiRenderPassDescriptor> offscreenPassDesc;
 
     // Pipelines targeting `offscreenPassDesc` (for sub-passes & headless `renderOffscreen`)
@@ -309,6 +349,7 @@ struct Compositor::Impl {
     std::unique_ptr<QRhiGraphicsPipeline> offscreenOpticalFlowPipeline;
     std::unique_ptr<QRhiGraphicsPipeline> offscreenVideoCleanupPipeline;
     std::unique_ptr<QRhiGraphicsPipeline> offscreenBeautyPipeline;
+    std::unique_ptr<QRhiGraphicsPipeline> offscreenRelightPipeline;
     std::unique_ptr<QRhiGraphicsPipeline> offscreenVideoFxStylizePipeline;
     std::unique_ptr<QRhiGraphicsPipeline> offscreenVideoFxOverlaysPipeline;
 
@@ -320,6 +361,8 @@ struct Compositor::Impl {
     std::vector<LayerSlot> layerSlots;
     std::vector<BeautySlot> beautySlots;
     std::size_t beautySlotCursor = 0;
+    std::vector<RelightSlot> relightSlots;
+    std::size_t relightSlotCursor = 0;
     std::vector<CachedDeviceLut3D> cachedLut3dTextures;
     std::uint64_t lutCacheTick = 1;
     // Transition wipe mattes kept on the GPU across frames (the plane pointer keeps the key unique)
@@ -363,6 +406,7 @@ struct Compositor::Impl {
         cachedLumaMattes.clear();
         layerSlots.clear();
         beautySlots.clear();
+        relightSlots.clear();
         externalRgbaReplacePipeline.reset();
         externalRgbaPipeline.reset();
         externalYuvPipeline.reset();
@@ -370,6 +414,7 @@ struct Compositor::Impl {
         offscreenVideoFxStylizePipeline.reset();
         offscreenOpticalFlowPipeline.reset();
         offscreenBeautyPipeline.reset();
+        offscreenRelightPipeline.reset();
         offscreenVideoCleanupPipeline.reset();
         offscreenMotionBlurPipeline.reset();
         offscreenChromaKeyPipeline.reset();
@@ -385,6 +430,7 @@ struct Compositor::Impl {
         offscreenPassDesc.reset();
         layoutTemplateSrb.reset();
         beautyLayoutTemplateSrb.reset();
+        relightLayoutTemplateSrb.reset();
         dummyTexMatte.reset();
         dummyTexUV.reset();
         dummyTexY.reset();
@@ -484,6 +530,10 @@ struct Compositor::Impl {
             if (!beautyFsRes) {
                 return core::Err(beautyFsRes.error().code, beautyFsRes.error().message);
             }
+            auto relightFsRes = loadEmbeddedShader(":/cutpro/shaders/relight.frag.qsb");
+            if (!relightFsRes) {
+                return core::Err(relightFsRes.error().code, relightFsRes.error().message);
+            }
             auto vfxStylizeFsRes =
                 loadEmbeddedShader(":/cutpro/shaders/video_fx_stylize.frag.qsb");
             if (!vfxStylizeFsRes) {
@@ -509,6 +559,7 @@ struct Compositor::Impl {
             opticalFlowBlendFragShader = std::move(optFlowFsRes.value());
             videoCleanupFragShader = std::move(cleanupFsRes.value());
             beautyFragShader = std::move(beautyFsRes.value());
+            relightFragShader = std::move(relightFsRes.value());
             videoFxStylizeFragShader = std::move(vfxStylizeFsRes.value());
             videoFxOverlaysFragShader = std::move(vfxOverlaysFsRes.value());
 
@@ -594,6 +645,30 @@ struct Compositor::Impl {
                 return core::Err(core::ErrorCode::InvalidState, "Failed to create beauty template SRB");
             }
 
+            std::unique_ptr<QRhiBuffer> dummyRelightUbo(rhi->newBuffer(
+                QRhiBuffer::Dynamic, QRhiBuffer::UniformBuffer, sizeof(RelightUniformBlock)));
+            relightLayoutTemplateSrb.reset(rhi->newShaderResourceBindings());
+            relightLayoutTemplateSrb->setBindings({
+                QRhiShaderResourceBinding::uniformBuffer(
+                    0,
+                    QRhiShaderResourceBinding::VertexStage |
+                        QRhiShaderResourceBinding::FragmentStage,
+                    dummyRelightUbo.get()),
+                QRhiShaderResourceBinding::sampledTexture(
+                    1,
+                    QRhiShaderResourceBinding::FragmentStage,
+                    dummyTexY.get(),
+                    linearSampler.get()),
+                QRhiShaderResourceBinding::sampledTexture(
+                    2,
+                    QRhiShaderResourceBinding::FragmentStage,
+                    dummyTexMatte.get(),
+                    linearSampler.get()),
+            });
+            if (!dummyRelightUbo->create() || !relightLayoutTemplateSrb->create()) {
+                return core::Err(core::ErrorCode::InvalidState, "Failed to create relight template SRB");
+            }
+
             std::unique_ptr<QRhiTexture> probeTex(rhi->newTexture(
                 QRhiTexture::RGBA8,
                 QSize(16, 16),
@@ -660,6 +735,28 @@ struct Compositor::Impl {
                     offscreenBeautyPipeline = std::move(pipe);
                 }
             }
+            {
+                auto pipe = std::unique_ptr<QRhiGraphicsPipeline>(rhi->newGraphicsPipeline());
+                pipe->setTopology(QRhiGraphicsPipeline::TriangleStrip);
+                pipe->setCullMode(QRhiGraphicsPipeline::None);
+                pipe->setShaderStages({
+                    QRhiShaderStage(QRhiShaderStage::Vertex, vertShader),
+                    QRhiShaderStage(QRhiShaderStage::Fragment, relightFragShader),
+                });
+                QRhiVertexInputLayout vLayout;
+                vLayout.setBindings({QRhiVertexInputBinding(2 * sizeof(float))});
+                vLayout.setAttributes(
+                    {QRhiVertexInputAttribute(0, 0, QRhiVertexInputAttribute::Float2, 0)});
+                pipe->setVertexInputLayout(vLayout);
+                QRhiGraphicsPipeline::TargetBlend targetBlend;
+                targetBlend.enable = false;
+                pipe->setTargetBlends({targetBlend});
+                pipe->setShaderResourceBindings(relightLayoutTemplateSrb.get());
+                pipe->setRenderPassDescriptor(offscreenPassDesc.get());
+                if (pipe->create()) {
+                    offscreenRelightPipeline = std::move(pipe);
+                }
+            }
             offscreenVideoFxStylizePipeline =
                 buildLayerPipeline(rhi, videoFxStylizeFragShader, offscreenPassDesc.get(), false);
             offscreenVideoFxOverlaysPipeline =
@@ -672,6 +769,7 @@ struct Compositor::Impl {
                 !offscreenBlurBackdropPipeline || !offscreenChromaKeyPipeline ||
                 !offscreenMotionBlurPipeline || !offscreenOpticalFlowPipeline ||
                 !offscreenVideoCleanupPipeline || !offscreenBeautyPipeline ||
+                !offscreenRelightPipeline ||
                 !offscreenVideoFxStylizePipeline || !offscreenVideoFxOverlaysPipeline) {
                 return core::Err(core::ErrorCode::InvalidState,
                                  "Failed to create offscreen compositor graphics pipelines");
@@ -1184,10 +1282,131 @@ struct Compositor::Impl {
             if (!bTex) return core::Err(bTex.error().code, bTex.error().message);
             picture = bTex.value();
         }
-        if (layer.alphaMatte != nullptr && layer.alphaMatte->byteSize() > 0 && layer.matteParams.has_value()) {
-            auto cut = sourceFrame(layer.videoFrame, true);
-            if (!cut) return core::Err(cut.error().code, cut.error().message);
-            auto tex = fullPass(offscreenVideoCleanupPipeline.get(), picture, cut.value(), nullptr,
+        QRhiTexture* cachedMatteCut = nullptr;
+        const bool hasAiMattePlane =
+            (layer.alphaMatte != nullptr && layer.alphaMatte->byteSize() > 0 && layer.matteParams.has_value());
+        if (layer.relight.has_value() && layer.relight->strength > 1e-4f) {
+            if (hasAiMattePlane) {
+                auto cut = sourceFrame(layer.videoFrame, true);
+                if (!cut) return core::Err(cut.error().code, cut.error().message);
+                cachedMatteCut = cut.value();
+            }
+            const RelightRenderParams& rp = *layer.relight;
+            QRhiTexture* matteTex = cachedMatteCut != nullptr ? cachedMatteCut : dummyTexMatte.get();
+            auto rTex = recordTexturePass(
+                srcW, srcH, outSubPasses, outTransientTextures,
+                [&]() -> core::Result<std::optional<PreparedDraw>> {
+                    RelightUniformBlock ubo{};
+                    const QMatrix4x4 clipCorr = rhi->clipSpaceCorrMatrix();
+                    std::memcpy(ubo.clipSpaceCorr, clipCorr.constData(), sizeof(ubo.clipSpaceCorr));
+                    ubo.canvasAndBase[0] = static_cast<float>(srcW);
+                    ubo.canvasAndBase[1] = static_cast<float>(srcH);
+                    ubo.canvasAndBase[2] = static_cast<float>(srcW);
+                    ubo.canvasAndBase[3] = static_cast<float>(srcH);
+                    ubo.posAndScale[2] = 1.0f;
+                    ubo.posAndScale[3] = 1.0f;
+                    ubo.anchorAndRot[0] = 0.5f;
+                    ubo.anchorAndRot[1] = 0.5f;
+                    ubo.anchorAndRot[2] = 1.0f;
+                    ubo.opacityAndOrient[0] = 1.0f;
+                    ubo.opacityAndOrient[2] = rhi->isYUpInFramebuffer() ? 1.0f : 0.0f;
+
+                    const int rotQuad = normalizeRotationQuadrant(layer.sourceRotationDegrees);
+                    const bool sideways = (rotQuad == 1 || rotQuad == 3);
+                    const float upW = static_cast<float>(sideways ? srcH : srcW);
+                    const float upH = static_cast<float>(sideways ? srcW : srcH);
+                    const std::size_t faceCount =
+                        std::min<std::size_t>(rp.faces.size(), core::VideoBeautySettings::kMaxGpuFaces);
+
+                    ubo.frameInfo[0] = 1.0f / static_cast<float>(srcW);
+                    ubo.frameInfo[1] = 1.0f / static_cast<float>(srcH);
+                    ubo.frameInfo[2] = static_cast<float>(faceCount);
+                    ubo.frameInfo[3] = static_cast<float>(rotQuad);
+
+                    ubo.lightPosAndSize[0] = rp.position.x;
+                    ubo.lightPosAndSize[1] = rp.position.y;
+                    ubo.lightPosAndSize[2] = std::clamp(rp.size, 0.05f, 2.0f);
+                    ubo.lightPosAndSize[3] = std::clamp(rp.softness, 0.0f, 1.0f);
+
+                    ubo.lightColorStr[0] = std::clamp(rp.color.r, 0.0f, 1.0f);
+                    ubo.lightColorStr[1] = std::clamp(rp.color.g, 0.0f, 1.0f);
+                    ubo.lightColorStr[2] = std::clamp(rp.color.b, 0.0f, 1.0f);
+                    ubo.lightColorStr[3] = std::clamp(rp.strength, 0.0f, 1.0f);
+
+                    ubo.lightOptions[0] = std::clamp(rp.ambient, 0.0f, 1.5f);
+                    ubo.lightOptions[1] = std::clamp(rp.subjectBoost, 0.0f, 1.0f);
+                    ubo.lightOptions[2] = hasAiMattePlane ? 1.0f : 0.0f;
+                    ubo.lightOptions[3] = upW / std::max(1.0f, upH);
+
+                    for (std::size_t fi = 0; fi < faceCount; ++fi) {
+                        const core::EvaluatedVideoFace& ev = rp.faces[fi];
+                        ubo.faces[fi].box[0] = ev.box.x;
+                        ubo.faces[fi].box[1] = ev.box.y;
+                        ubo.faces[fi].box[2] = ev.box.width;
+                        ubo.faces[fi].box[3] = ev.box.height;
+                        ubo.faces[fi].eyes[0] = ev.leftEye.x;
+                        ubo.faces[fi].eyes[1] = ev.leftEye.y;
+                        ubo.faces[fi].eyes[2] = ev.rightEye.x;
+                        ubo.faces[fi].eyes[3] = ev.rightEye.y;
+                        ubo.faces[fi].mouth[0] = ev.mouth.x;
+                        ubo.faces[fi].mouth[1] = ev.mouth.y;
+                        ubo.faces[fi].mouth[2] = ev.confidence;
+                        ubo.faces[fi].mouth[3] = ev.headTiltRad;
+                    }
+
+                    const std::size_t rSlotIdx = relightSlotCursor++;
+                    while (relightSlots.size() <= rSlotIdx) {
+                        RelightSlot rs;
+                        rs.ubo.reset(rhi->newBuffer(
+                            QRhiBuffer::Dynamic, QRhiBuffer::UniformBuffer, sizeof(RelightUniformBlock)));
+                        if (!rs.ubo || !rs.ubo->create()) {
+                            return core::Err(core::ErrorCode::InvalidState,
+                                             "Failed to allocate relight uniform buffer");
+                        }
+                        rs.srb.reset(rhi->newShaderResourceBindings());
+                        relightSlots.push_back(std::move(rs));
+                    }
+                    RelightSlot& slot = relightSlots[rSlotIdx];
+                    if (slot.boundTexFrame != picture || slot.boundTexMatte != matteTex) {
+                        slot.srb->setBindings({
+                            QRhiShaderResourceBinding::uniformBuffer(
+                                0,
+                                QRhiShaderResourceBinding::VertexStage |
+                                    QRhiShaderResourceBinding::FragmentStage,
+                                slot.ubo.get()),
+                            QRhiShaderResourceBinding::sampledTexture(
+                                1,
+                                QRhiShaderResourceBinding::FragmentStage,
+                                picture,
+                                linearSampler.get()),
+                            QRhiShaderResourceBinding::sampledTexture(
+                                2,
+                                QRhiShaderResourceBinding::FragmentStage,
+                                matteTex,
+                                linearSampler.get()),
+                        });
+                        if (!slot.srb->create()) {
+                            return core::Err(core::ErrorCode::InvalidState,
+                                             "Failed to create relight SRB");
+                        }
+                        slot.boundTexFrame = picture;
+                        slot.boundTexMatte = matteTex;
+                    }
+                    batch->updateDynamicBuffer(slot.ubo.get(), 0, sizeof(RelightUniformBlock), &ubo);
+                    return std::optional<PreparedDraw>{
+                        PreparedDraw{offscreenRelightPipeline.get(), slot.srb.get()}};
+                });
+            if (!rTex) return core::Err(rTex.error().code, rTex.error().message);
+            picture = rTex.value();
+        }
+        if (hasAiMattePlane) {
+            QRhiTexture* cutTex = cachedMatteCut;
+            if (cutTex == nullptr) {
+                auto cut = sourceFrame(layer.videoFrame, true);
+                if (!cut) return core::Err(cut.error().code, cut.error().message);
+                cutTex = cut.value();
+            }
+            auto tex = fullPass(offscreenVideoCleanupPipeline.get(), picture, cutTex, nullptr,
                                 [](LayerUniformBlock& ubo) { ubo.colorParams[1] = 1.0f; });
             if (!tex) return core::Err(tex.error().code, tex.error().message);
             picture = tex.value();
@@ -1269,7 +1488,8 @@ struct Compositor::Impl {
         const bool blendsFrames = hasVideo && layer.subframeBlend.has_value() &&
                                   layer.subframeBlend->nextVideoFrame != nullptr &&
                                   layer.subframeBlend->nextVideoFrame->byteSize() > 0;
-        if (hasVideo && (blendsFrames || layer.cleanup.has_value() || layer.beauty.has_value()) &&
+        if (hasVideo && (blendsFrames || layer.cleanup.has_value() || layer.beauty.has_value() ||
+                         layer.relight.has_value()) &&
             layer.videoFrame->width >= 2U && layer.videoFrame->height >= 2U) {
             return prepareSourceSpaceDraw(layer, blendsFrames, targetW, targetH, clampedOpacity, targetRgbaPipe,
                                           batch, ioSlotIdx, outSubPasses, outTransientTextures, nestingDepth);
@@ -2825,6 +3045,7 @@ core::Result<void> Compositor::recordCompositePass(
     std::vector<Impl::PreparedDraw> mainDraws;
     std::size_t slotIdx = 0;
     impl_->beautySlotCursor = 0;
+    impl_->relightSlotCursor = 0;
 
     if (!needsBackdropAccumulation(desc.layers)) {
         // Fast-path: `BlendMode::Normal` with no Adjustment Layers skips backdrop copy completely!
@@ -3040,6 +3261,7 @@ core::Result<void> Compositor::recordDualCompositePass(
     std::vector<Impl::RecordedSubPass> subPasses;
     std::size_t slotIdx = 0;
     impl_->beautySlotCursor = 0;
+    impl_->relightSlotCursor = 0;
 
     auto computePaneViewport = [&](float boxX,
                                    float boxW,

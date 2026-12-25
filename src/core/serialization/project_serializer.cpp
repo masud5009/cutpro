@@ -3008,6 +3008,18 @@ template <typename Add>
     if (clip.beauty != VideoBeautySettings{}) {
         out["beauty"] = toJson(clip.beauty);
     }
+    if (clip.relight != VideoRelightSettings{}) {
+        out["relight"] = Json{
+            {"enabled", clip.relight.enabled},
+            {"position", animatableToJson(clip.relight.position)},
+            {"strength", animatableToJson(clip.relight.strength)},
+            {"color", Json::array({clip.relight.color.r, clip.relight.color.g, clip.relight.color.b, 1.0f})},
+            {"size", clip.relight.size},
+            {"softness", clip.relight.softness},
+            {"ambient", clip.relight.ambient},
+            {"subjectBoost", clip.relight.subjectBoost},
+        };
+    }
     if (clip.follow.has_value()) {
         out["follow"] = Json{{"videoClip", clip.follow->videoClipId.value()},
                              {"size", clip.follow->size},
@@ -3413,6 +3425,38 @@ template <typename Add>
     }
     if (const auto read = readVideoBeauty(j, clip.beauty); !read) {
         return Err(read.error().code, read.error().message);
+    }
+    if (const auto rlIt = j.find("relight"); rlIt != j.end() && !rlIt->is_null()) {
+        if (!rlIt->is_object()) {
+            return Err(ErrorCode::ParseError, "Clip.relight must be an object");
+        }
+        const auto readRl = OptionalFieldReader(j, "relight", "Clip.")
+                                .boolean("enabled", clip.relight.enabled)
+                                .number("size", 0.05f, 2.0f, clip.relight.size)
+                                .number("softness", 0.0f, 1.0f, clip.relight.softness)
+                                .number("ambient", 0.0f, 1.5f, clip.relight.ambient)
+                                .number("subjectBoost", 0.0f, 1.0f, clip.relight.subjectBoost)
+                                .result();
+        if (!readRl) return Err(readRl.error().code, readRl.error().message);
+        if (const auto pIt = rlIt->find("position"); pIt != rlIt->end() && pIt->is_object()) {
+            auto pRes = animatableFromJson<Vec2>(*pIt);
+            if (!pRes) return Err(pRes.error().code, pRes.error().message);
+            clip.relight.position = std::move(pRes.value());
+        }
+        if (const auto sIt = rlIt->find("strength"); sIt != rlIt->end() && sIt->is_object()) {
+            auto sRes = animatableFromJson<float>(*sIt);
+            if (!sRes) return Err(sRes.error().code, sRes.error().message);
+            clip.relight.strength = std::move(sRes.value());
+        }
+        if (const auto cIt = rlIt->find("color");
+            cIt != rlIt->end() && cIt->is_array() && cIt->size() >= 3 &&
+            std::all_of(cIt->begin(), cIt->end(), [](const Json& v) { return v.is_number(); })) {
+            clip.relight.color.r = (*cIt)[0].get<float>();
+            clip.relight.color.g = (*cIt)[1].get<float>();
+            clip.relight.color.b = (*cIt)[2].get<float>();
+            clip.relight.color.a = 1.0f;
+        }
+        sanitizeVideoRelightSettings(clip.relight);
     }
     if (const auto it = j.find("follow"); it != j.end() && !it->is_null()) {
         const auto video = requireString(*it, "videoClip", "Clip.follow");

@@ -971,6 +971,11 @@ void auditSequenceFeatures(const Project& project,
                               "Retouch & Makeup",
                               "Face retouch, body retouch, and makeup on clip '" + cname + "' at " + atTc + " is not carried.");
             }
+            if (clip.relight.active()) {
+                addReportItem(report,
+                              "Relight",
+                              "Virtual relighting on clip '" + cname + "' at " + atTc + " is not carried.");
+            }
             if (clip.follow.has_value()) {
                 addReportItem(report,
                               "Object Follow",

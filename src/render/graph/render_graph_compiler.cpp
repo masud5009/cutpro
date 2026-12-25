@@ -474,6 +474,24 @@ void compileSingleClipLayers(const core::SequenceSnapshot& seq,
             }
         }
 
+        if (clip.relight.active() && !isStill) {
+            const float relStr = std::clamp(clip.relight.strength.evaluate(clampedLocalTime), 0.0f, 1.0f);
+            if (relStr > 1e-4f) {
+                RelightRenderParams rp;
+                rp.position = clip.relight.position.evaluate(clampedLocalTime);
+                rp.strength = relStr;
+                rp.color = clip.relight.color;
+                rp.size = clip.relight.size;
+                rp.softness = clip.relight.softness;
+                rp.ambient = clip.relight.ambient;
+                rp.subjectBoost = clip.relight.subjectBoost;
+                if (clip.beauty.hasTracks()) {
+                    rp.faces = core::evaluateVideoFaces(clip.beauty, item.videoFrame->pts);
+                }
+                item.relight = std::move(rp);
+            }
+        }
+
         // Video Stabilization (`PlanarPointMotionTracker` 4-DOF trajectory + auto-zoom padding)
         EvaluatedTransform2D effectiveXf = evalTransform;
         const bool reframed = clip.reframe.active() && asset->video.has_value();

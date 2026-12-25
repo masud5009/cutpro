@@ -61,6 +61,7 @@ double clipCost(const SequenceSnapshot& sequence, const Clip& clip, const Ration
     cost += clip.backgroundRemoval.enabled ? 3.0 : 0.0;
     cost += clip.objectRemoval.active() ? 2.5 : 0.0;
     cost += clip.beauty.active() ? 1.5 : 0.0;
+    cost += clip.relight.active() ? 0.5 : 0.0;
     cost += clip.masks.empty() ? 0.0 : 2.0;
     return cost;
 }

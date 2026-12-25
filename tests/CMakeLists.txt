@@ -43,6 +43,7 @@ add_executable(cutpro_core_tests
     core/timeline_interchange_test.cpp
     core/object_removal_core_test.cpp
     core/video_beauty_core_test.cpp
+    core/relight_core_test.cpp
 )
 
 target_link_libraries(cutpro_core_tests
@@ -106,6 +107,7 @@ add_executable(cutpro_render_tests
     render/vfx_render_test.cpp
     render/smart_video_render_test.cpp
     render/beauty_render_test.cpp
+    render/relight_render_test.cpp
     render/video_fx_render_test.cpp
     render/clip_animation_3d_render_test.cpp
     render/stock_render_test.cpp
@@ -260,6 +262,7 @@ add_executable(cutpro_app_tests
     app/timeline_exchange_app_test.cpp
     app/object_removal_app_test.cpp
     app/video_beauty_app_test.cpp
+    app/relight_app_test.cpp
 )
 
 target_include_directories(cutpro_app_tests

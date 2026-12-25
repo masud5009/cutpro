@@ -2423,6 +2423,266 @@ bool VideoToolsController::clearBeautyTracks() {
     });
 }
 
+// ---- GPU Relighting -----------------------------------------------------------------------------
+
+namespace {
+
+constexpr double kRelightKfSnapSec = 0.005;
+
+template <typename T>
+[[nodiscard]] bool hasKeyframeNear(const core::AnimatableProperty<T>& prop,
+                                   const core::RationalTime& localTime) {
+    const double target = localTime.toSecondsDouble();
+    for (const auto& kf : prop.keyframes()) {
+        if (std::abs(kf.time.toSecondsDouble() - target) <= kRelightKfSnapSec) {
+            return true;
+        }
+    }
+    return false;
+}
+
+template <typename T>
+void setAnimatableValueAt(core::AnimatableProperty<T>& prop,
+                          const core::RationalTime& localTime,
+                          T value) {
+    if (!prop.isAnimated()) {
+        prop.setStaticValue(std::move(value));
+        return;
+    }
+    const double target = localTime.toSecondsDouble();
+    std::vector<core::Keyframe<T>> kfs = prop.keyframes();
+    for (auto& kf : kfs) {
+        if (std::abs(kf.time.toSecondsDouble() - target) <= kRelightKfSnapSec) {
+            kf.value = std::move(value);
+            prop.setKeyframes(std::move(kfs));
+            return;
+        }
+    }
+    core::Keyframe<T> created;
+    created.time = localTime;
+    created.value = std::move(value);
+    created.interpolation = core::InterpolationMode::Linear;
+    prop.upsertKeyframe(std::move(created));
+}
+
+template <typename T>
+void toggleKeyframeAt(core::AnimatableProperty<T>& prop,
+                      const core::RationalTime& localTime) {
+    const double target = localTime.toSecondsDouble();
+    std::vector<core::Keyframe<T>> kfs = prop.keyframes();
+    const auto it = std::find_if(kfs.begin(), kfs.end(), [&](const auto& kf) {
+        return std::abs(kf.time.toSecondsDouble() - target) <= kRelightKfSnapSec;
+    });
+    if (it != kfs.end()) {
+        const T fallback = it->value;
+        kfs.erase(it);
+        prop.setKeyframes(std::move(kfs));
+        if (!prop.isAnimated()) {
+            prop.setStaticValue(fallback);
+        }
+        return;
+    }
+    core::Keyframe<T> created;
+    created.time = localTime;
+    created.value = prop.evaluate(localTime);
+    created.interpolation = core::InterpolationMode::Linear;
+    prop.upsertKeyframe(std::move(created));
+}
+
+} // namespace
+
+bool VideoToolsController::changeRelight(
+    const char* what,
+    const char* mergeKey,
+    const std::function<void(core::VideoRelightSettings&, const core::RationalTime&)>& change) {
+    const At at = selectedVideo();
+    if (at.clip == nullptr || at.track->locked) {
+        return false;
+    }
+    const core::RationalTime local = playheadIn(*at.clip).value_or(core::RationalTime{0, at.clip->duration.rate()});
+    core::VideoRelightSettings next = at.clip->relight;
+    change(next, local);
+    core::sanitizeVideoRelightSettings(next);
+    if (next == at.clip->relight) {
+        return false;
+    }
+    const std::string key = (mergeKey != nullptr && mergeKey[0] != '\0')
+                                ? std::string(mergeKey) + "." + std::to_string(adjustSerial_)
+                                : std::string();
+    const bool ok = projectController_.executeCommand(
+        std::make_unique<core::SetClipSmartVideoCommand>(
+            at.sequence->id, at.clip->id, std::move(next), key, what));
+    if (ok) {
+        playbackController_.requestFrameRefresh();
+    }
+    return ok;
+}
+
+bool VideoToolsController::relightEnabled() const {
+    const At at = selectedVideo();
+    return at.clip != nullptr && at.clip->relight.enabled;
+}
+void VideoToolsController::setRelightEnabled(bool on) {
+    (void)changeRelight(on ? "Enable Relight" : "Disable Relight", "", [on](auto& r, const auto&) {
+        r.enabled = on;
+    });
+}
+
+bool VideoToolsController::relightIsIdentity() const {
+    const At at = selectedVideo();
+    return at.clip == nullptr || at.clip->relight.isIdentity();
+}
+
+bool VideoToolsController::relightHasMatte() const {
+    const At at = selectedVideo();
+    return at.clip != nullptr && at.clip->backgroundRemoval.enabled &&
+           !at.clip->backgroundRemoval.matteCacheKey.empty();
+}
+
+double VideoToolsController::relightStrength() const {
+    const At at = selectedVideo();
+    if (at.clip == nullptr) return 0.0;
+    const core::RationalTime local = playheadIn(*at.clip).value_or(core::RationalTime{0, at.clip->duration.rate()});
+    return at.clip->relight.strength.evaluate(local);
+}
+void VideoToolsController::setRelightStrength(double value) {
+    const auto v = static_cast<float>(std::clamp(value, 0.0, 1.0));
+    (void)changeRelight("Relight Strength", "relight.strength", [v](auto& r, const auto& t) {
+        setAnimatableValueAt(r.strength, t, v);
+    });
+}
+bool VideoToolsController::relightHasStrengthKeyframes() const {
+    const At at = selectedVideo();
+    return at.clip != nullptr && at.clip->relight.strength.isAnimated();
+}
+bool VideoToolsController::relightAtStrengthKeyframe() const {
+    const At at = selectedVideo();
+    if (at.clip == nullptr) return false;
+    const auto local = playheadIn(*at.clip);
+    return local.has_value() && hasKeyframeNear(at.clip->relight.strength, *local);
+}
+bool VideoToolsController::toggleRelightStrengthKeyframe() {
+    return changeRelight("Toggle Relight Strength Keyframe", "", [](auto& r, const auto& t) {
+        toggleKeyframeAt(r.strength, t);
+    });
+}
+
+double VideoToolsController::relightPosX() const {
+    const At at = selectedVideo();
+    if (at.clip == nullptr) return 0.5;
+    const core::RationalTime local = playheadIn(*at.clip).value_or(core::RationalTime{0, at.clip->duration.rate()});
+    return at.clip->relight.position.evaluate(local).x;
+}
+void VideoToolsController::setRelightPosX(double value) {
+    const auto x = static_cast<float>(std::clamp(value, -0.5, 1.5));
+    (void)changeRelight("Relight Position", "relight.pos", [x](auto& r, const auto& t) {
+        core::Vec2 cur = r.position.evaluate(t);
+        cur.x = x;
+        setAnimatableValueAt(r.position, t, cur);
+    });
+}
+double VideoToolsController::relightPosY() const {
+    const At at = selectedVideo();
+    if (at.clip == nullptr) return 0.3;
+    const core::RationalTime local = playheadIn(*at.clip).value_or(core::RationalTime{0, at.clip->duration.rate()});
+    return at.clip->relight.position.evaluate(local).y;
+}
+void VideoToolsController::setRelightPosY(double value) {
+    const auto y = static_cast<float>(std::clamp(value, -0.5, 1.5));
+    (void)changeRelight("Relight Position", "relight.pos", [y](auto& r, const auto& t) {
+        core::Vec2 cur = r.position.evaluate(t);
+        cur.y = y;
+        setAnimatableValueAt(r.position, t, cur);
+    });
+}
+void VideoToolsController::setRelightPosition(double x, double y) {
+    const core::Vec2 p{
+        static_cast<float>(std::clamp(x, -0.5, 1.5)),
+        static_cast<float>(std::clamp(y, -0.5, 1.5)),
+    };
+    (void)changeRelight("Relight Position", "relight.pos", [p](auto& r, const auto& t) {
+        setAnimatableValueAt(r.position, t, p);
+    });
+}
+bool VideoToolsController::relightHasPositionKeyframes() const {
+    const At at = selectedVideo();
+    return at.clip != nullptr && at.clip->relight.position.isAnimated();
+}
+bool VideoToolsController::relightAtPositionKeyframe() const {
+    const At at = selectedVideo();
+    if (at.clip == nullptr) return false;
+    const auto local = playheadIn(*at.clip);
+    return local.has_value() && hasKeyframeNear(at.clip->relight.position, *local);
+}
+bool VideoToolsController::toggleRelightPositionKeyframe() {
+    return changeRelight("Toggle Relight Position Keyframe", "", [](auto& r, const auto& t) {
+        toggleKeyframeAt(r.position, t);
+    });
+}
+
+QString VideoToolsController::relightColor() const {
+    const At at = selectedVideo();
+    return colorToHex(at.clip != nullptr ? at.clip->relight.color
+                                         : core::VideoRelightSettings{}.color);
+}
+void VideoToolsController::setRelightColor(const QString& hex) {
+    const auto c = hexToColor(hex);
+    if (!c) return;
+    (void)changeRelight("Relight Color", "relight.color", [c](auto& r, const auto&) {
+        r.color = *c;
+    });
+}
+
+double VideoToolsController::relightSize() const {
+    const At at = selectedVideo();
+    return at.clip != nullptr ? at.clip->relight.size : 0.45;
+}
+void VideoToolsController::setRelightSize(double value) {
+    const auto v = static_cast<float>(std::clamp(value, 0.05, 2.0));
+    (void)changeRelight("Relight Size", "relight.size", [v](auto& r, const auto&) {
+        r.size = v;
+    });
+}
+
+double VideoToolsController::relightSoftness() const {
+    const At at = selectedVideo();
+    return at.clip != nullptr ? at.clip->relight.softness : 0.65;
+}
+void VideoToolsController::setRelightSoftness(double value) {
+    const auto v = static_cast<float>(std::clamp(value, 0.0, 1.0));
+    (void)changeRelight("Relight Softness", "relight.softness", [v](auto& r, const auto&) {
+        r.softness = v;
+    });
+}
+
+double VideoToolsController::relightAmbient() const {
+    const At at = selectedVideo();
+    return at.clip != nullptr ? at.clip->relight.ambient : 0.65;
+}
+void VideoToolsController::setRelightAmbient(double value) {
+    const auto v = static_cast<float>(std::clamp(value, 0.0, 1.5));
+    (void)changeRelight("Relight Ambient", "relight.ambient", [v](auto& r, const auto&) {
+        r.ambient = v;
+    });
+}
+
+double VideoToolsController::relightSubjectBoost() const {
+    const At at = selectedVideo();
+    return at.clip != nullptr ? at.clip->relight.subjectBoost : 0.70;
+}
+void VideoToolsController::setRelightSubjectBoost(double value) {
+    const auto v = static_cast<float>(std::clamp(value, 0.0, 1.0));
+    (void)changeRelight("Relight Subject Priority", "relight.subjectBoost", [v](auto& r, const auto&) {
+        r.subjectBoost = v;
+    });
+}
+
+bool VideoToolsController::resetRelight() {
+    return changeRelight("Reset Relight", "", [](auto& r, const auto&) {
+        r = core::VideoRelightSettings{};
+    });
+}
+
 // ---- The worker ---------------------------------------------------------------------------------
 
 bool VideoToolsController::runJob(const QString& name, const QString& text, std::function<Finish(std::stop_token)> work) {

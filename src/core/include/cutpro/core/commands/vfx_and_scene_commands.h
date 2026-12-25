@@ -69,8 +69,11 @@ private:
 // Sets the camera (auto reframe), flicker and noise clean-up, or object removal of one clip.
 class SetClipSmartVideoCommand final : public ICommand {
 public:
-    using Settings =
-        std::variant<ReframeSettings, VideoCleanupSettings, ObjectRemovalSettings, VideoBeautySettings>;
+    using Settings = std::variant<ReframeSettings,
+                                  VideoCleanupSettings,
+                                  ObjectRemovalSettings,
+                                  VideoBeautySettings,
+                                  VideoRelightSettings>;
 
     SetClipSmartVideoCommand(SequenceId sequenceId,
                              ClipId clipId,

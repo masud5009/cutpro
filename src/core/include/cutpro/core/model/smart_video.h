@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cutpro/core/math/vec.h>
+#include <cutpro/core/model/animatable.h>
 #include <cutpro/core/model/ids.h>
 #include <cutpro/core/model/image_edit.h>
 #include <cutpro/core/time/rational_time.h>
@@ -341,5 +342,33 @@ void sanitizeVideoBeautySettings(VideoBeautySettings& settings);
 [[nodiscard]] std::vector<EvaluatedVideoFace> evaluateVideoFaces(
     const VideoBeautySettings& settings,
     const RationalTime& sourcePts);
+
+// ---- GPU Relighting (movable key light with optional face dome normals & cutout matte) ---------
+
+struct VideoRelightSettings {
+    bool enabled = true;                                    // Before / after switch
+    AnimatableProperty<Vec2> position{Vec2{0.50f, 0.30f}};  // Upright normalized [0..1]^2 (allows [-0.5..1.5])
+    AnimatableProperty<float> strength{0.0f};               // [0 .. 1]; 0 = exact identity
+    ColorRGBA color{1.0f, 0.94f, 0.85f, 1.0f};              // Light tint (warm key default)
+    float size = 0.45f;                                     // [0.05 .. 2.0] falloff radius
+    float softness = 0.65f;                                 // [0 .. 1] edge softness
+    float ambient = 0.65f;                                  // [0 .. 1.5] unlit/background level
+    float subjectBoost = 0.70f;                             // [0 .. 1] person vs background weight with matte
+
+    [[nodiscard]] bool hasActiveStrength() const noexcept {
+        if (strength.staticValue() > 1e-4f) return true;
+        for (const auto& kf : strength.keyframes()) {
+            if (kf.value > 1e-4f) return true;
+        }
+        return false;
+    }
+    [[nodiscard]] bool isIdentity() const noexcept { return !hasActiveStrength(); }
+    [[nodiscard]] bool active() const noexcept { return enabled && hasActiveStrength(); }
+
+    [[nodiscard]] friend bool operator==(const VideoRelightSettings&,
+                                         const VideoRelightSettings&) noexcept = default;
+};
+
+void sanitizeVideoRelightSettings(VideoRelightSettings& settings);
 
 } // namespace cutpro::core

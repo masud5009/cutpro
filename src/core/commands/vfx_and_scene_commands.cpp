@@ -208,6 +208,8 @@ SetClipSmartVideoCommand::SetClipSmartVideoCommand(SequenceId sequenceId,
         sanitizeObjectRemovalSettings(*removal);
     } else if (auto* beauty = std::get_if<VideoBeautySettings>(&next_)) {
         sanitizeVideoBeautySettings(*beauty);
+    } else if (auto* relight = std::get_if<VideoRelightSettings>(&next_)) {
+        sanitizeVideoRelightSettings(*relight);
     }
 }
 
@@ -237,6 +239,9 @@ Result<void> SetClipSmartVideoCommand::apply(Project& project, const Settings& s
     } else if (const auto* beauty = std::get_if<VideoBeautySettings>(&settings)) {
         if (!previous_.has_value()) previous_ = clip.beauty;
         clip.beauty = *beauty;
+    } else if (const auto* relight = std::get_if<VideoRelightSettings>(&settings)) {
+        if (!previous_.has_value()) previous_ = clip.relight;
+        clip.relight = *relight;
     }
     return Result<void>::ok();
 }

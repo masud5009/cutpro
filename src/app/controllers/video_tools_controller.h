@@ -128,6 +128,23 @@ class VideoToolsController : public QObject {
     Q_PROPERTY(double bodyLegs READ bodyLegs WRITE setBodyLegs NOTIFY stateChanged)
     Q_PROPERTY(double bodyShoulders READ bodyShoulders WRITE setBodyShoulders NOTIFY stateChanged)
 
+    // ---- GPU Relighting (movable key light with optional keyframes & cutout matte) ----
+    Q_PROPERTY(bool relightEnabled READ relightEnabled WRITE setRelightEnabled NOTIFY stateChanged)
+    Q_PROPERTY(bool relightIsIdentity READ relightIsIdentity NOTIFY stateChanged)
+    Q_PROPERTY(bool relightHasMatte READ relightHasMatte NOTIFY stateChanged)
+    Q_PROPERTY(double relightStrength READ relightStrength WRITE setRelightStrength NOTIFY stateChanged)
+    Q_PROPERTY(bool relightHasStrengthKeyframes READ relightHasStrengthKeyframes NOTIFY stateChanged)
+    Q_PROPERTY(bool relightAtStrengthKeyframe READ relightAtStrengthKeyframe NOTIFY stateChanged)
+    Q_PROPERTY(double relightPosX READ relightPosX WRITE setRelightPosX NOTIFY stateChanged)
+    Q_PROPERTY(double relightPosY READ relightPosY WRITE setRelightPosY NOTIFY stateChanged)
+    Q_PROPERTY(bool relightHasPositionKeyframes READ relightHasPositionKeyframes NOTIFY stateChanged)
+    Q_PROPERTY(bool relightAtPositionKeyframe READ relightAtPositionKeyframe NOTIFY stateChanged)
+    Q_PROPERTY(QString relightColor READ relightColor WRITE setRelightColor NOTIFY stateChanged)
+    Q_PROPERTY(double relightSize READ relightSize WRITE setRelightSize NOTIFY stateChanged)
+    Q_PROPERTY(double relightSoftness READ relightSoftness WRITE setRelightSoftness NOTIFY stateChanged)
+    Q_PROPERTY(double relightAmbient READ relightAmbient WRITE setRelightAmbient NOTIFY stateChanged)
+    Q_PROPERTY(double relightSubjectBoost READ relightSubjectBoost WRITE setRelightSubjectBoost NOTIFY stateChanged)
+
     // `job`: "" when idle, else "follow", "camera", "flicker", "face", "beauty", "remove-track", "remove-preview" or "remove"
     Q_PROPERTY(QString job READ job NOTIFY statusChanged)
     Q_PROPERTY(bool busy READ busy NOTIFY statusChanged)
@@ -268,6 +285,32 @@ public:
     [[nodiscard]] double bodyShoulders() const;
     void setBodyShoulders(double value);
 
+    // GPU Relighting getters/setters
+    [[nodiscard]] bool relightEnabled() const;
+    void setRelightEnabled(bool on);
+    [[nodiscard]] bool relightIsIdentity() const;
+    [[nodiscard]] bool relightHasMatte() const;
+    [[nodiscard]] double relightStrength() const;
+    void setRelightStrength(double value);
+    [[nodiscard]] bool relightHasStrengthKeyframes() const;
+    [[nodiscard]] bool relightAtStrengthKeyframe() const;
+    [[nodiscard]] double relightPosX() const;
+    void setRelightPosX(double value);
+    [[nodiscard]] double relightPosY() const;
+    void setRelightPosY(double value);
+    [[nodiscard]] bool relightHasPositionKeyframes() const;
+    [[nodiscard]] bool relightAtPositionKeyframe() const;
+    [[nodiscard]] QString relightColor() const;
+    void setRelightColor(const QString& hex);
+    [[nodiscard]] double relightSize() const;
+    void setRelightSize(double value);
+    [[nodiscard]] double relightSoftness() const;
+    void setRelightSoftness(double value);
+    [[nodiscard]] double relightAmbient() const;
+    void setRelightAmbient(double value);
+    [[nodiscard]] double relightSubjectBoost() const;
+    void setRelightSubjectBoost(double value);
+
     [[nodiscard]] QString job() const { return job_; }
     [[nodiscard]] bool busy() const { return !job_.isEmpty(); }
     [[nodiscard]] double progress() const noexcept { return progress_; }
@@ -314,6 +357,12 @@ public:
     Q_INVOKABLE bool applyMakeupPreset(const QString& presetId);
     Q_INVOKABLE bool resetBeauty();
     Q_INVOKABLE bool clearBeautyTracks();
+
+    // GPU Relighting actions
+    Q_INVOKABLE void setRelightPosition(double x, double y);
+    Q_INVOKABLE bool toggleRelightStrengthKeyframe();
+    Q_INVOKABLE bool toggleRelightPositionKeyframe();
+    Q_INVOKABLE bool resetRelight();
 
     // A slider is about to move: what follows is a new undo step
     Q_INVOKABLE void beginAdjust() { ++adjustSerial_; }
@@ -385,6 +434,9 @@ private:
     bool changeBeauty(const char* what,
                       const char* mergeKey,
                       const std::function<void(core::VideoBeautySettings&)>& change);
+    bool changeRelight(const char* what,
+                       const char* mergeKey,
+                       const std::function<void(core::VideoRelightSettings&, const core::RationalTime&)>& change);
     void syncObjectMarkOverlay();
     void scheduleObjectCacheCheck();
     bool runObjectRemovalInternal(bool previewOnly, double previewWindowSec);

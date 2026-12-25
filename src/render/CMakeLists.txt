@@ -56,6 +56,7 @@ cutpro_add_rhi_shaders(cutpro_render "cutpro_render_shaders"
         shaders/optical_flow_blend.frag
         shaders/video_cleanup.frag
         shaders/beauty_retouch.frag
+        shaders/relight.frag
         shaders/video_fx_stylize.frag
         shaders/video_fx_overlays.frag
         shaders/stock/stock_quad.vert

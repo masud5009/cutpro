@@ -733,4 +733,35 @@ std::vector<EvaluatedVideoFace> evaluateVideoFaces(const VideoBeautySettings& se
     return out;
 }
 
+// ---- GPU Relighting ----------------------------------------------------------------------------
+
+void sanitizeVideoRelightSettings(VideoRelightSettings& settings) {
+    auto clampPos = [](Vec2 p) noexcept {
+        return Vec2{std::clamp(p.x, -0.5f, 1.5f), std::clamp(p.y, -0.5f, 1.5f)};
+    };
+    settings.position.setStaticValue(clampPos(settings.position.staticValue()));
+    if (settings.position.isAnimated()) {
+        std::vector<Keyframe<Vec2>> kfs = settings.position.keyframes();
+        for (auto& kf : kfs) {
+            kf.value = clampPos(kf.value);
+        }
+        settings.position.setKeyframes(std::move(kfs));
+    }
+
+    settings.strength.setStaticValue(std::clamp(settings.strength.staticValue(), 0.0f, 1.0f));
+    if (settings.strength.isAnimated()) {
+        std::vector<Keyframe<float>> kfs = settings.strength.keyframes();
+        for (auto& kf : kfs) {
+            kf.value = std::clamp(kf.value, 0.0f, 1.0f);
+        }
+        settings.strength.setKeyframes(std::move(kfs));
+    }
+
+    clampColorRgb01(settings.color);
+    settings.size = std::clamp(settings.size, 0.05f, 2.0f);
+    settings.softness = std::clamp(settings.softness, 0.0f, 1.0f);
+    settings.ambient = std::clamp(settings.ambient, 0.0f, 1.5f);
+    settings.subjectBoost = std::clamp(settings.subjectBoost, 0.0f, 1.0f);
+}
+
 } // namespace cutpro::core
