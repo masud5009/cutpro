@@ -16,8 +16,6 @@ Popup {
 
     modal: true
     focus: true
-    Accessible.role: Accessible.Dialog
-    Accessible.name: "Import Timeline Window"
     closePolicy: dlg.exchange.isBusy ? Popup.NoAutoClose : (Popup.CloseOnEscape | Popup.CloseOnPressOutside)
     width: 680
     height: Math.min(580, (parent ? parent.height : 580) - 24)
@@ -55,6 +53,8 @@ Popup {
     }
 
     contentItem: ColumnLayout {
+        Accessible.role: Accessible.Dialog
+        Accessible.name: "Import Timeline Window"
         spacing: 12
 
         // Header
@@ -336,7 +336,7 @@ Popup {
                 iconName: "insert"
                 primary: !dlg.exchange.importSucceeded
                 controlHeight: 30
-                enabled: dlg.exchange.importFilePath.trimmed().length > 0
+                enabled: dlg.exchange.importFilePath.trim().length > 0
                 onClicked: dlg.exchange.startImport()
             }
         }

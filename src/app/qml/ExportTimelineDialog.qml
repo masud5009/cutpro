@@ -15,8 +15,6 @@ Popup {
 
     modal: true
     focus: true
-    Accessible.role: Accessible.Dialog
-    Accessible.name: "Export Timeline Window"
     closePolicy: dlg.exchange.isBusy ? Popup.NoAutoClose : (Popup.CloseOnEscape | Popup.CloseOnPressOutside)
     width: 680
     height: Math.min(600, (parent ? parent.height : 600) - 24)
@@ -51,6 +49,8 @@ Popup {
     }
 
     contentItem: ColumnLayout {
+        Accessible.role: Accessible.Dialog
+        Accessible.name: "Export Timeline Window"
         spacing: 12
 
         // Header

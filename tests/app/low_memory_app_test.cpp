@@ -79,6 +79,25 @@ protected:
     std::unique_ptr<AppWorkspace> w_;
 };
 
+TEST_F(LowMemoryAppTest, IdlePreviewReleasesFramesAndResumesOnSeek) {
+    import(clip("idle.mkv", 640, 360, 60));
+    const auto id = QString::fromStdString(asset("idle.mkv").id.value());
+    ASSERT_TRUE(w_->timeline()->addAssetToTimeline(id, QString(), 0.0));
+    auto* playback = w_->playback();
+    playback->seekSeconds(0.5);
+    ASSERT_TRUE(pump([&] { return playback->cachedFrameCount() > 0 && playback->latestFrameDescriptor(); }));
+    pump([] { return false; }, 500);
+    const auto paused = playback->latestFrameDescriptor();
+    ASSERT_TRUE(paused);
+    ASSERT_GT(playback->cachedFrameCount(), 0U);
+    ASSERT_TRUE(pump([&] { return playback->cachedFrameCount() == 0; }, 40000));
+    EXPECT_EQ(playback->latestFrameDescriptor(), paused);
+    playback->seekSeconds(1.0);
+    EXPECT_TRUE(pump([&] {
+        return playback->cachedFrameCount() > 0 && playback->latestFrameDescriptor() != paused;
+    }, 5000));
+}
+
 TEST_F(LowMemoryAppTest, HeavyClipsGetASmallCopyByThemselves) {
     EXPECT_EQ(w_->mediaBin()->proxyMode(), 1);
     import(clip("large.mkv", 2560, 1440, 6));

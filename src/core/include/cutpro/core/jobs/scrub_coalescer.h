@@ -4,6 +4,7 @@
 #include <cutpro/core/time/rational_time.h>
 
 #include <atomic>
+#include <chrono>
 #include <condition_variable>
 #include <cstdint>
 #include <memory>
@@ -33,8 +34,10 @@ public:
     // Non-blocking claim of the latest unstarted scrub request (returns std::nullopt if none pending).
     [[nodiscard]] std::optional<ScrubRequest> tryPopLatest();
 
-    // Blocks until an unstarted scrub request is available or `workerStopToken` requests stop.
-    [[nodiscard]] std::optional<ScrubRequest> waitForLatest(std::stop_token workerStopToken);
+    // Blocks until an unstarted scrub request is available or returns nullopt on stop or timeout.
+    [[nodiscard]] std::optional<ScrubRequest> waitForLatest(
+        std::stop_token workerStopToken,
+        std::optional<std::chrono::milliseconds> timeout = std::nullopt);
 
     // True iff `generation` is still the newest submitted scrub request and has not been cancelled.
     [[nodiscard]] bool isCurrent(std::uint64_t generation) const noexcept {

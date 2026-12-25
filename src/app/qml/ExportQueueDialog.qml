@@ -14,8 +14,6 @@ Popup {
 
     modal: true
     focus: true
-    Accessible.role: Accessible.Dialog
-    Accessible.name: "Export Queue Window"
     closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
     width: 820
     height: Math.min(640, (parent ? parent.height : 640) - 24)
@@ -40,6 +38,8 @@ Popup {
     }
 
     contentItem: ColumnLayout {
+        Accessible.role: Accessible.Dialog
+        Accessible.name: "Export Queue Window"
         spacing: 12
 
         // Header

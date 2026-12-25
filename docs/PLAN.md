@@ -349,6 +349,10 @@ We build **one step at a time**. Every step must compile cleanly under Visual St
   - Run automated soak benchmarks (long multi-track timelines, rapid scrubbing storms, simultaneous proxy/export stress), tune cache watermarks, verify `< 1.5 GB` 8 GB profile ceiling, and harden crash-journal autosave recovery.
   - **Test Gate**: Automated memory-budget enforcement & long-run leak/soak tests pass with zero unbounded growth.
 
+- **Step 5.1a — Idle preview memory reclamation**
+  - After 30 seconds without a preview request while paused, release idle video decoders and decoded frame cache entries on the decode worker. Keep the displayed picture available.
+  - **Test Gate** Verify timeout, cancellation, paused picture retention and decoding after a seek.
+
 - **Step 5.2 — Windows Release Packaging (CMake/CPack + Inno Setup) & Commercial/Cross-Platform Audit**
   - Configure CMake `install`/CPack portable bundle (`CutPro.exe` + dynamically linked Qt/FFmpeg LGPL `.dll`s + `THIRD_PARTY_LICENSES.md` + starter assets) AND an **Inno Setup (`installer/CutPro.iss` / `ISCC`)** Windows desktop installer; complete the pre-commercial **H.264/HEVC/AAC patent & LGPL dynamic-linking audit** and verify clean OS-abstraction headers for future macOS/Linux backends.
   - **Test Gate**: Automated deployment check verifying standalone folder launch, Inno Setup installer build (when `iscc` is present), dynamic DLL layout, and zero GPL binaries in distribution.

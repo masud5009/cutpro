@@ -1084,7 +1084,17 @@ void PlaybackController::videoDecodeWorkerLoop(std::stop_token stopToken) {
     std::array<Half, 2> halves;
 
     while (!stopToken.stop_requested()) {
-        auto optReq = scrubCoalescer_.waitForLatest(stopToken);
+        // The published descriptor owns the paused picture independently of the decode cache.
+        // Reclaim once on this worker, then sleep until the next request without polling.
+        auto optReq = scrubCoalescer_.waitForLatest(stopToken, std::chrono::seconds(30));
+        if (!optReq && !stopToken.stop_requested()) {
+            if (clock_.isPlaying()) {
+                continue;
+            }
+            decoderPool_.closeUnusedFor(std::chrono::milliseconds(0));
+            frameCache_.clear();
+            optReq = scrubCoalescer_.waitForLatest(stopToken);
+        }
         if (!optReq.has_value() || stopToken.stop_requested()) {
             break;
         }

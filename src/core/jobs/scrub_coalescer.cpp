@@ -35,9 +35,15 @@ std::optional<ScrubRequest> ScrubCoalescer::tryPopLatest() {
     return claimed;
 }
 
-std::optional<ScrubRequest> ScrubCoalescer::waitForLatest(std::stop_token workerStopToken) {
+std::optional<ScrubRequest> ScrubCoalescer::waitForLatest(
+    std::stop_token workerStopToken, std::optional<std::chrono::milliseconds> timeout) {
     std::unique_lock lock(mutex_);
-    cv_.wait(lock, workerStopToken, [this]() { return pending_.has_value(); });
+    const auto ready = [this]() { return pending_.has_value(); };
+    if (timeout) {
+        cv_.wait_for(lock, workerStopToken, *timeout, ready);
+    } else {
+        cv_.wait(lock, workerStopToken, ready);
+    }
     if (!pending_.has_value() || workerStopToken.stop_requested()) {
         return std::nullopt;
     }

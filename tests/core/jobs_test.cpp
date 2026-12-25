@@ -45,6 +45,23 @@ TEST(MemoryBudgetManagerTest, AdaptiveProfilesAndCustomOverrides) {
     EXPECT_EQ(mgr.currentBudgets().profile, MemoryProfile::Standard16GBPlus);
 }
 
+TEST(ScrubCoalescerTest, TimeoutPreservesGenerationAndStopLeavesPendingWork) {
+    ScrubCoalescer queue;
+    const auto first = queue.submit(SequenceId{"idle"}, RationalTime{0, kRate30});
+    const auto active = queue.waitForLatest({}, std::chrono::milliseconds(0));
+    ASSERT_TRUE(active);
+    EXPECT_FALSE(queue.waitForLatest({}, std::chrono::milliseconds(2)));
+    EXPECT_TRUE(queue.isCurrent(first));
+    EXPECT_FALSE(active->stopToken.stop_requested());
+    const auto next = queue.submit(SequenceId{"idle"}, RationalTime{1, kRate30});
+    std::stop_source stop;
+    stop.request_stop();
+    EXPECT_FALSE(queue.waitForLatest(stop.get_token(), std::chrono::seconds(1)));
+    const auto resumed = queue.waitForLatest({}, std::chrono::milliseconds(0));
+    ASSERT_TRUE(resumed);
+    EXPECT_EQ(resumed->generation, next);
+}
+
 TEST(ScrubCoalescerTest, SupersedesIntermediateRequestsAndCancelsStaleTokens) {
     ScrubCoalescer coalescer;
     const SequenceId seqId{"seq_scrub"};
