@@ -252,6 +252,31 @@ QVariant MediaBinModel::data(const QModelIndex& index, int role) const {
             return QString::fromStdString(asset.folderId.value());
         case MissingRole:
             return isMissing(id);
+        case InputColorProfileRole:
+            return QString::fromUtf8(core::toString(asset.inputColorProfile).data(),
+                                     static_cast<qsizetype>(
+                                         core::toString(asset.inputColorProfile).size()));
+        case InputColorLabelRole: {
+            if (asset.inputColorProfile == core::InputColorProfile::Auto) {
+                const core::InputColorProfile resolved = core::resolveAssetInputColorProfile(asset);
+                const auto& info = core::inputColorProfileInfo(resolved);
+                return QStringLiteral("Automatic (%1)")
+                    .arg(QString::fromUtf8(info.displayName.data(),
+                                           static_cast<qsizetype>(info.displayName.size())));
+            }
+            const auto& info = core::inputColorProfileInfo(asset.inputColorProfile);
+            return QString::fromUtf8(info.displayName.data(),
+                                     static_cast<qsizetype>(info.displayName.size()));
+        }
+        case InputColorBadgeRole: {
+            if (!asset.video.has_value()) {
+                return QString();
+            }
+            const core::InputColorProfile resolved = core::resolveAssetInputColorProfile(asset);
+            const auto& info = core::inputColorProfileInfo(resolved);
+            return QString::fromUtf8(info.shortBadge.data(),
+                                     static_cast<qsizetype>(info.shortBadge.size()));
+        }
         default:
             return {};
     }
@@ -275,6 +300,9 @@ QHash<int, QByteArray> MediaBinModel::roleNames() const {
         {WaveformPeaksRole, "waveformPeaks"},
         {FolderIdRole, "folderId"},
         {MissingRole, "isMissing"},
+        {InputColorProfileRole, "inputColorProfile"},
+        {InputColorLabelRole, "inputColorLabel"},
+        {InputColorBadgeRole, "inputColorBadge"},
     };
 }
 
@@ -434,13 +462,19 @@ MediaBinModel::Previews MediaBinModel::loadPreviews(const core::MediaAsset& asse
     if (asset.video.has_value()) {
         // Edited pictures have their own, which shows what is see-through
         const std::filesystem::path own = asset.filePath.parent_path() / "thumbnails" / asset.filePath.filename();
-        const std::filesystem::path png = thumbDir_ / (key + ".png");
-        if (asset.imageEdit.has_value() && std::filesystem::exists(own, ec)) {
+        const core::InputColorProfile effProfile = core::resolveAssetInputColorProfile(asset);
+        const std::string profSuffix =
+            core::isLogColorProfile(effProfile)
+                ? ("_" + std::string(core::toString(effProfile)))
+                : std::string{};
+        const std::filesystem::path png = thumbDir_ / (key + profSuffix + ".png");
+        if (asset.imageEdit.has_value() && std::filesystem::exists(own, ec) &&
+            !core::isLogColorProfile(effProfile)) {
             out.thumbnailUrl = QUrl::fromLocalFile(pathToQString(own)).toString();
         } else if (std::filesystem::exists(png, ec)) {
             out.thumbnailUrl = QUrl::fromLocalFile(pathToQString(png)).toString();
         } else if (const auto made = media::ThumbnailCache::extractThumbnail(
-                       asset.filePath, core::RationalTime{0, core::Rational{1, 1}}, 160, 90, stop);
+                       asset.filePath, core::RationalTime{0, core::Rational{1, 1}}, 160, 90, stop, effProfile);
                    made && made.value() != nullptr) {
             const auto& img = *made.value();
             const QImage picture(img.rgbaPixels.data(), static_cast<int>(img.width), static_cast<int>(img.height),
@@ -468,10 +502,14 @@ void MediaBinModel::restorePreviews() {
     bool otherFile = false;
     for (const auto& [id, asset] : projectController_.project().assets) {
         if (asset.filePath.empty() || missing_.contains(id)) continue;
+        const core::InputColorProfile effProfile = core::resolveAssetInputColorProfile(asset);
         UiAssetExtras& extras = extrasById_[id];
-        if (extras.file == asset.filePath) continue;
-        otherFile = true;
+        if (extras.file == asset.filePath && extras.renderedProfile == effProfile) continue;
+        if (extras.file != asset.filePath) {
+            otherFile = true;
+        }
         extras.file = asset.filePath;
+        extras.renderedProfile = effProfile;
         wanted.push_back(asset);
     }
     if (otherFile) {
@@ -479,7 +517,8 @@ void MediaBinModel::restorePreviews() {
         QMetaObject::invokeMethod(this, &MediaBinModel::makeWantedProxies, Qt::QueuedConnection);
     }
     for (core::MediaAsset& asset : wanted) {
-        restorer_.start([this, asset = std::move(asset), stop = restoring_.get_token()] {
+        const core::InputColorProfile effProfile = core::resolveAssetInputColorProfile(asset);
+        restorer_.start([this, asset = std::move(asset), effProfile, stop = restoring_.get_token()] {
             Previews previews;
             for (;;) {
                 std::stop_token file;
@@ -497,9 +536,10 @@ void MediaBinModel::restorePreviews() {
             // The destructor waits for this thread, and posted calls end with the object
             QMetaObject::invokeMethod(
                 this,
-                [this, stop, id = asset.id, path = asset.filePath, previews = std::move(previews)]() mutable {
+                [this, stop, id = asset.id, path = asset.filePath, effProfile, previews = std::move(previews)]() mutable {
                     const auto it = extrasById_.find(id);
-                    if (stop.stop_requested() || it == extrasById_.end() || it->second.file != path) return;
+                    if (stop.stop_requested() || it == extrasById_.end() ||
+                        it->second.file != path || it->second.renderedProfile != effProfile) return;
                     it->second.thumbnailUrl = std::move(previews.thumbnailUrl);
                     it->second.normalizedPeaks = std::move(previews.normalizedPeaks);
                     if (!previewTimer_.isActive()) previewTimer_.start();
@@ -625,6 +665,7 @@ void MediaBinModel::onBackgroundImportFinished(CompletedImportJob completed) {
         completed.asset.folderId = core::MediaFolderId{}; // Removed meanwhile
     }
     extras.file = completed.asset.filePath;
+    extras.renderedProfile = core::resolveAssetInputColorProfile(completed.asset);
     extrasById_[id] = std::move(extras);
 
     std::unique_ptr<core::ICommand> command;

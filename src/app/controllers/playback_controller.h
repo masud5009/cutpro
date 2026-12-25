@@ -174,6 +174,8 @@ public:
     void setMemoryLimits(std::size_t frameCacheBytes, std::size_t gpuTextureBytes);
     // Closes files that nothing has read for this long
     void closeUnusedFiles(std::chrono::milliseconds unusedFor);
+    [[nodiscard]] std::size_t cachedFrameCount() const { return frameCache_.frameCount(); }
+    void invalidateAssetFrames(const core::AssetId& assetId);
 
     // Finished renderings that take the place of the clips while the timeline plays. They only count
     // for the version of the timeline that they were checked against.
@@ -307,6 +309,8 @@ private:
 
     media::DecoderPool decoderPool_{core::MulticamGroup::kMaxAngles + 1U};
     media::FrameCache frameCache_;
+    std::unordered_map<core::AssetId, core::InputColorProfile> assetInputProfiles_;
+    std::unordered_map<std::string, std::pair<core::AssetId, core::ClipInputColorSettings>> clipInputColors_;
     core::ScrubCoalescer scrubCoalescer_;
 
     mutable std::mutex latestFrameMutex_;

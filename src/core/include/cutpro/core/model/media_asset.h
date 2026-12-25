@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cutpro/core/math/color_space.h>
+#include <cutpro/core/math/log_color_space.h>
 #include <cutpro/core/model/ids.h>
 #include <cutpro/core/model/image_edit.h>
 #include <cutpro/core/time/rational_time.h>
@@ -40,6 +41,7 @@ struct VideoStreamInfo {
     std::string codecName;
     ColorSpace colorSpace = ColorSpace::bt709Limited();
     int rotationDegrees = 0;
+    InputColorProfile detectedColorProfile = InputColorProfile::Rec709;
 
     [[nodiscard]] friend bool operator==(const VideoStreamInfo&,
                                          const VideoStreamInfo&) noexcept = default;
@@ -90,8 +92,17 @@ struct MediaAsset {
     std::optional<RationalTime> markIn;
     std::optional<RationalTime> markOut;
     std::optional<ImageEdit> imageEdit; // Set on pictures made from another picture of the project
+    InputColorProfile inputColorProfile = InputColorProfile::Auto;
 
     [[nodiscard]] friend bool operator==(const MediaAsset&, const MediaAsset&) noexcept = default;
 };
+
+[[nodiscard]] inline InputColorProfile resolveAssetInputColorProfile(
+    const MediaAsset& asset) noexcept {
+    const InputColorProfile detected = asset.video.has_value()
+                                           ? asset.video->detectedColorProfile
+                                           : InputColorProfile::Rec709;
+    return resolveAssetInputColorProfile(asset.inputColorProfile, detected);
+}
 
 } // namespace cutpro::core

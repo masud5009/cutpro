@@ -33,7 +33,8 @@ struct YuvToRgbCoefficients {
 
 } // namespace
 
-core::AutoColorHistogram buildAutoColorHistogram(const VideoFrame& frame) noexcept {
+core::AutoColorHistogram buildAutoColorHistogram(const VideoFrame& frame,
+                                                 core::EvaluatedInputColor inputColor) noexcept {
     core::AutoColorHistogram hist;
     const bool is10Bit = frame.format == VideoPixelFormat::P010LE;
     const std::size_t bytes = is10Bit ? 2U : 1U;
@@ -78,22 +79,33 @@ core::AutoColorHistogram buildAutoColorHistogram(const VideoFrame& frame) noexce
             const std::size_t px =
                 (static_cast<std::size_t>(sx) * 2U + 1U) * frame.width / (2U * samplesX);
             const std::size_t uv = rowUV + (px / 2U) * 2U * bytes;
-            const float y = std::clamp(
-                (read(frame.planeY, rowY + px * bytes) - lumaBlack) * lumaGain, 0.0f, 1.0f);
+            const float y = inputColor.active()
+                                ? ((read(frame.planeY, rowY + px * bytes) - lumaBlack) * lumaGain)
+                                : std::clamp(
+                                      (read(frame.planeY, rowY + px * bytes) - lumaBlack) * lumaGain,
+                                      0.0f,
+                                      1.0f);
             const float cb = (read(frame.planeUV, uv) - chromaZero) * chromaGain;
             const float cr = (read(frame.planeUV, uv + bytes) - chromaZero) * chromaGain;
-            hist.addSample(core::Vec3{
+            core::Vec3 rgb{
                 y + k.crToR * cr,
                 y - k.cbToG * cb - k.crToG * cr,
                 y + k.cbToB * cb,
-            });
+            };
+            if (inputColor.active()) {
+                rgb = core::evaluateInputColorTransform(
+                    rgb, inputColor.profile, inputColor.exposureEv);
+            }
+            hist.addSample(rgb);
         }
     }
     return hist;
 }
 
-core::AutoColorCorrection computeAutoColorCorrection(const VideoFrame& frame) noexcept {
-    return core::computeAutoColorCorrection(buildAutoColorHistogram(frame));
+core::AutoColorCorrection computeAutoColorCorrection(
+    const VideoFrame& frame,
+    core::EvaluatedInputColor inputColor) noexcept {
+    return core::computeAutoColorCorrection(buildAutoColorHistogram(frame, inputColor));
 }
 
 } // namespace cutpro::media

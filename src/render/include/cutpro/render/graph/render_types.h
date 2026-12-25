@@ -256,6 +256,7 @@ struct LayerRenderItem {
     float blurBackdropDarken = 0.12f;
     bool edgeMirrorPadding = false;
     float mirrorZoomRatio = 1.0f;
+    std::optional<core::EvaluatedInputColor> inputColor;
     std::optional<SubframeBlendParams> subframeBlend;
     std::optional<VideoCleanupRenderParams> cleanup;
     std::optional<ChromaKeyRenderParams> chromaKey;

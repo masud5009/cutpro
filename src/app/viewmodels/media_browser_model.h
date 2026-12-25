@@ -29,6 +29,10 @@ class MediaBrowserModel : public QAbstractListModel {
     Q_PROPERTY(int sorting READ sorting WRITE setSorting NOTIFY sortingChanged)
     Q_PROPERTY(int selectionCount READ selectionCount NOTIFY selectionChanged)
     Q_PROPERTY(int selectedFiles READ selectedFiles NOTIFY selectionChanged) // Without the folders
+    Q_PROPERTY(int selectedVisualFiles READ selectedVisualFiles NOTIFY selectionChanged)
+    Q_PROPERTY(QVariantList inputColorProfiles READ inputColorProfiles CONSTANT)
+    Q_PROPERTY(QString selectionInputColorId READ selectionInputColorId NOTIFY inputColorChanged)
+    Q_PROPERTY(QString selectionInputColorSummary READ selectionInputColorSummary NOTIFY inputColorChanged)
     // `{id, name, depth}` of all folders, for the list of places to move to
     Q_PROPERTY(QVariantList allFolders READ allFolders NOTIFY folderChanged)
 
@@ -56,6 +60,10 @@ public:
     void setSorting(int sorting);
     [[nodiscard]] int selectionCount() const noexcept { return static_cast<int>(selection_.size()); }
     [[nodiscard]] int selectedFiles() const { return static_cast<int>(selectedAssets().size()); }
+    [[nodiscard]] int selectedVisualFiles() const;
+    [[nodiscard]] QVariantList inputColorProfiles() const;
+    [[nodiscard]] QString selectionInputColorId() const;
+    [[nodiscard]] QString selectionInputColorSummary() const;
 
     Q_INVOKABLE void openFolder(const QString& id);
     // `add`: also this one (Ctrl); `upTo`: everything from the last one to this (Shift)
@@ -77,6 +85,10 @@ public:
     Q_INVOKABLE bool removeSelection();
     Q_INVOKABLE [[nodiscard]] QStringList unusedNames() const;
     Q_INVOKABLE bool removeUnused();
+    Q_INVOKABLE bool setSelectionInputColorProfile(const QString& profileId);
+    Q_INVOKABLE bool setAssetInputColorProfile(const QString& assetId, const QString& profileId);
+    Q_INVOKABLE [[nodiscard]] QString assetInputColorProfileId(const QString& assetId) const;
+    Q_INVOKABLE [[nodiscard]] QString assetDetectedInputColorName(const QString& assetId) const;
 
 Q_SIGNALS:
     void rowsChanged();
@@ -84,6 +96,7 @@ Q_SIGNALS:
     void queryChanged();
     void sortingChanged();
     void selectionChanged();
+    void inputColorChanged();
 
 private:
     struct Row {
@@ -98,6 +111,7 @@ private:
     void setSelection(std::set<QString> selection);
     [[nodiscard]] std::vector<Row> makeRows() const;
     [[nodiscard]] std::set<core::AssetId> selectedAssets() const;
+    [[nodiscard]] std::vector<core::AssetId> selectedVisualAssetIds() const;
     [[nodiscard]] std::set<core::MediaFolderId> selectedFolders() const;
     bool move(std::set<core::AssetId> assets, std::set<core::MediaFolderId> folders, const core::MediaFolderId& to);
 

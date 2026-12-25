@@ -76,7 +76,8 @@ bool throttleIfPlaying(const std::function<bool()>& isPlaybackActive, std::stop_
 
 core::ColorMatchFrame extractColorMatchFrame(const VideoFrame& frame,
                                              std::uint32_t maxWidth,
-                                             std::uint32_t maxHeight) {
+                                             std::uint32_t maxHeight,
+                                             core::EvaluatedInputColor inputColor) {
     core::ColorMatchFrame out;
     const bool is10Bit = frame.format == VideoPixelFormat::P010LE;
     const std::size_t bytes = is10Bit ? 2U : 1U;
@@ -152,17 +153,29 @@ core::ColorMatchFrame extractColorMatchFrame(const VideoFrame& frame,
                             (2U * static_cast<std::size_t>(out.width) * kTaps));
                     const std::size_t uv = rowUV + (px / 2U) * 2U * bytes;
 
-                    const float y = std::clamp(
-                        (readPlane(frame.planeY, rowY + px * bytes) - lumaBlack) * lumaGain,
-                        0.0f,
-                        1.0f);
+                    const float rawYVal =
+                        (readPlane(frame.planeY, rowY + px * bytes) - lumaBlack) * lumaGain;
+                    const float y = inputColor.active() ? rawYVal : std::clamp(rawYVal, 0.0f, 1.0f);
                     const float cb = (readPlane(frame.planeUV, uv) - chromaZero) * chromaGain;
                     const float cr =
                         (readPlane(frame.planeUV, uv + bytes) - chromaZero) * chromaGain;
 
-                    sumRgb.x += std::clamp(y + k.crToR * cr, 0.0f, 1.0f);
-                    sumRgb.y += std::clamp(y - k.cbToG * cb - k.crToG * cr, 0.0f, 1.0f);
-                    sumRgb.z += std::clamp(y + k.cbToB * cb, 0.0f, 1.0f);
+                    if (inputColor.active()) {
+                        const core::Vec3 logRgb{
+                            y + k.crToR * cr,
+                            y - k.cbToG * cb - k.crToG * cr,
+                            y + k.cbToB * cb,
+                        };
+                        const core::Vec3 conv = core::evaluateInputColorTransform(
+                            logRgb, inputColor.profile, inputColor.exposureEv);
+                        sumRgb.x += conv.x;
+                        sumRgb.y += conv.y;
+                        sumRgb.z += conv.z;
+                    } else {
+                        sumRgb.x += std::clamp(y + k.crToR * cr, 0.0f, 1.0f);
+                        sumRgb.y += std::clamp(y - k.cbToG * cb - k.crToG * cr, 0.0f, 1.0f);
+                        sumRgb.z += std::clamp(y + k.cbToB * cb, 0.0f, 1.0f);
+                    }
                     if (hasAlpha) {
                         sumA += static_cast<float>(frame.planeA[rowA + px]) / 255.0f;
                     }
@@ -284,7 +297,7 @@ core::Result<AnalyzedColorMatchSource> analyzeClipForColorMatch(
         const VideoFrame& vf = *frameRes.value();
         if (item.isRepresentativePreview || !previewFrame.valid()) {
             core::ColorMatchFrame pv = extractColorMatchFrame(
-                vf, kColorMatchPreviewMaxWidth, kColorMatchPreviewMaxHeight);
+                vf, kColorMatchPreviewMaxWidth, kColorMatchPreviewMaxHeight, request.inputColor);
             if (request.applyClipExistingGrade) {
                 pv = core::evaluateGradeOnColorMatchFrame(
                     pv, request.clip.colorGrade, refLutPtr, item.localTime);
@@ -306,7 +319,7 @@ core::Result<AnalyzedColorMatchSource> analyzeClipForColorMatch(
         lastDecodedPtr = &vf;
 
         core::ColorMatchFrame small = extractColorMatchFrame(
-            vf, kColorMatchAnalysisMaxWidth, kColorMatchAnalysisMaxHeight);
+            vf, kColorMatchAnalysisMaxWidth, kColorMatchAnalysisMaxHeight, request.inputColor);
         if (request.applyClipExistingGrade) {
             small = core::evaluateGradeOnColorMatchFrame(
                 small, request.clip.colorGrade, refLutPtr, item.localTime);
@@ -333,11 +346,13 @@ core::Result<AnalyzedColorMatchSource> analyzeClipForColorMatch(
 core::Result<AnalyzedColorMatchSource> analyzeStillPictureForColorMatch(
     const std::filesystem::path& filePath,
     const std::function<bool()>& isPlaybackActive,
-    std::stop_token stopToken) {
+    std::stop_token stopToken,
+    core::EvaluatedInputColor inputColor) {
     ColorMatchClipAnalysisRequest req;
     req.filePath = filePath;
     req.mediaKind = core::MediaKind::Image;
     req.clip.duration = core::RationalTime{1, core::Rational{1, 1}};
+    req.inputColor = inputColor;
     req.isPlaybackActive = isPlaybackActive;
     return analyzeClipForColorMatch(req, stopToken);
 }

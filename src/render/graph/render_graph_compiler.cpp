@@ -379,6 +379,11 @@ void compileSingleClipLayers(const core::SequenceSnapshot& seq,
         }
         LayerRenderItem item;
         item.videoFrame = std::move(decodedFrame);
+        if (const core::EvaluatedInputColor inCol =
+                core::resolveClipInputColor(asset, clip.inputColor);
+            inCol.active()) {
+            item.inputColor = inCol;
+        }
 
         // Smooth Slow Motion (`FrameBlend` & `OpticalFlow` sub-frame interpolation)
         if (wantsSubframeBlend && item.videoFrame->duration.value() > 0) {

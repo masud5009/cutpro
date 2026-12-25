@@ -155,6 +155,17 @@ class InspectorModel : public QObject {
     Q_PROPERTY(double motionBlurShutterAngle READ motionBlurShutterAngle WRITE setMotionBlurShutterAngle NOTIFY clipChanged)
     Q_PROPERTY(int motionBlurSamples READ motionBlurSamples WRITE setMotionBlurSamples NOTIFY clipChanged)
 
+    // Camera Log Input Color (`Clip::inputColor`: per-clip override, exposure EV & compare switch)
+    Q_PROPERTY(bool hasInputColorControls READ hasInputColorControls NOTIFY clipChanged)
+    Q_PROPERTY(int inputColorClipCount READ inputColorClipCount NOTIFY clipChanged)
+    Q_PROPERTY(QVariantList clipInputColorProfiles READ clipInputColorProfiles NOTIFY clipChanged)
+    Q_PROPERTY(QString clipInputColorChoice READ clipInputColorChoice WRITE setClipInputColorChoice NOTIFY clipChanged)
+    Q_PROPERTY(QString clipInputColorSummary READ clipInputColorSummary NOTIFY clipChanged)
+    Q_PROPERTY(bool clipInputColorHasLog READ clipInputColorHasLog NOTIFY clipChanged)
+    Q_PROPERTY(bool clipInputColorEnabled READ clipInputColorEnabled WRITE setClipInputColorEnabled NOTIFY clipChanged)
+    Q_PROPERTY(double clipInputColorExposureEv READ clipInputColorExposureEv WRITE setClipInputColorExposureEv NOTIFY clipChanged)
+    Q_PROPERTY(bool hasCustomClipInputColor READ hasCustomClipInputColor NOTIFY clipChanged)
+
     // Color Grading Suite (`ColorGrade`: Basic, Sharpen, Wheels, Curves, HSL Secondary, `.cube` LUT)
     Q_PROPERTY(bool hasColorGradeControls READ hasColorGradeControls NOTIFY clipChanged)
     Q_PROPERTY(bool colorGradeEnabled READ colorGradeEnabled WRITE setColorGradeEnabled NOTIFY clipChanged)
@@ -510,6 +521,23 @@ public:
     [[nodiscard]] int motionBlurSamples() const;
     void setMotionBlurSamples(int samples);
 
+    // Camera Log Input Color getters, setters & invokables (Part 4B)
+    [[nodiscard]] bool hasInputColorControls() const;
+    [[nodiscard]] int inputColorClipCount() const;
+    [[nodiscard]] QVariantList clipInputColorProfiles() const;
+    [[nodiscard]] QString clipInputColorChoice() const;
+    void setClipInputColorChoice(const QString& choiceId);
+    [[nodiscard]] QString clipInputColorSummary() const;
+    [[nodiscard]] bool clipInputColorHasLog() const;
+    [[nodiscard]] bool clipInputColorEnabled() const;
+    void setClipInputColorEnabled(bool enabled);
+    [[nodiscard]] double clipInputColorExposureEv() const;
+    void setClipInputColorExposureEv(double ev);
+    [[nodiscard]] bool hasCustomClipInputColor() const;
+    Q_INVOKABLE void beginInputColorDrag();
+    Q_INVOKABLE void endInputColorDrag();
+    Q_INVOKABLE bool resetClipInputColor();
+
     // Color Grading Suite getters, setters & invokables (Step 4.4)
     [[nodiscard]] bool hasColorGradeControls() const;
     [[nodiscard]] bool colorGradeEnabled() const;
@@ -733,6 +761,7 @@ private:
     bool commitClipMutation(const std::string& mergeKey,
                             const std::string& desc,
                             const std::function<void(core::Clip&)>& mutator);
+    [[nodiscard]] std::vector<SelectedClipContext> findSelectedInputColorClips() const;
     bool commitColorGradeMutation(const std::string& mergeKey,
                                   const std::string& desc,
                                   const std::function<void(core::ColorGrade&)>& mutator);
@@ -750,6 +779,7 @@ private:
     std::uint64_t animDragEpoch_ = 1;
     std::uint64_t speedRampDragEpoch_ = 1;
     std::uint64_t colorGradeDragEpoch_ = 1;
+    std::uint64_t inputColorDragEpoch_ = 1;
     std::uint64_t transitionDragEpoch_ = 1;
     QString transitionMatteError_;
     int selectedRampNodeIndex_ = 1;

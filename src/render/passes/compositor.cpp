@@ -868,6 +868,7 @@ struct Compositor::Impl {
                                      bool withMatte) -> core::Result<QRhiTexture*> {
             LayerRenderItem plain;
             plain.videoFrame = frame;
+            plain.inputColor = layer.inputColor;
             plain.fitMode = SpatialFitMode::Stretch;
             if (withMatte) {
                 plain.alphaMatte = layer.alphaMatte;
@@ -1063,6 +1064,7 @@ struct Compositor::Impl {
             }
             LayerRenderItem aiOnlyItem;
             aiOnlyItem.videoFrame = layer.videoFrame;
+            aiOnlyItem.inputColor = layer.inputColor;
             aiOnlyItem.alphaMatte = layer.alphaMatte;
             aiOnlyItem.matteParams = layer.matteParams;
             aiOnlyItem.fitMode = SpatialFitMode::Stretch;
@@ -1309,6 +1311,23 @@ struct Compositor::Impl {
             uboData.colorParams[1] = layerUsesNativeP010 ? 1.0f : 0.0f;
             uboData.colorParams[2] = static_cast<float>(mapMatrixCoefficientsId(cs.matrix));
             uboData.colorParams[3] = (cs.range == core::ColorRange::Full) ? 1.0f : 0.0f;
+
+            if (layer.inputColor.has_value() && layer.inputColor->active()) {
+                const auto& profInfo = core::inputColorProfileInfo(layer.inputColor->profile);
+                const core::Mat3 gamutM = core::gamutToRec709Matrix(layer.inputColor->profile);
+                uboData.gradeDetail[0] = static_cast<float>(static_cast<int>(profInfo.curveId));
+                uboData.gradeDetail[1] =
+                    std::exp2(std::clamp(layer.inputColor->exposureEv, -6.0f, 6.0f));
+                uboData.gradeWheelLift[0] = gamutM.m[0];
+                uboData.gradeWheelLift[1] = gamutM.m[1];
+                uboData.gradeWheelLift[2] = gamutM.m[2];
+                uboData.gradeWheelGamma[0] = gamutM.m[3];
+                uboData.gradeWheelGamma[1] = gamutM.m[4];
+                uboData.gradeWheelGamma[2] = gamutM.m[5];
+                uboData.gradeWheelGain[0] = gamutM.m[6];
+                uboData.gradeWheelGain[1] = gamutM.m[7];
+                uboData.gradeWheelGain[2] = gamutM.m[8];
+            }
         } else if (hasRgba) {
             uboData.colorParams[0] = 2.0f;
         } else {

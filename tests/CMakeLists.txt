@@ -26,6 +26,7 @@ add_executable(cutpro_core_tests
     core/color_grade_test.cpp
     core/color_match_test.cpp
     core/color_preset_test.cpp
+    core/log_color_space_test.cpp
     core/nest_adj_blend_test.cpp
     core/masks_and_tracking_test.cpp
     core/audio_mixer_core_test.cpp
@@ -95,6 +96,7 @@ add_executable(cutpro_render_tests
     render/transitions_and_filters_render_test.cpp
     render/transition_suite_render_test.cpp
     render/color_grade_and_scopes_test.cpp
+    render/log_color_render_test.cpp
     render/nest_adj_blend_render_test.cpp
     render/masks_render_test.cpp
     render/flip_and_canvas_bg_render_test.cpp
@@ -241,6 +243,7 @@ add_executable(cutpro_app_tests
     app/export_studio_test.cpp
     app/color_match_app_test.cpp
     app/color_preset_app_test.cpp
+    app/log_color_app_test.cpp
     app/editing_studio_test.cpp
     app/video_tools_test.cpp
     app/low_memory_app_test.cpp

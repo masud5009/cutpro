@@ -180,6 +180,7 @@ private:
         core::Clip clip;
         std::filesystem::path filePath;
         core::MediaKind mediaKind = core::MediaKind::Video;
+        core::EvaluatedInputColor inputColor{};
         core::RationalTime previewLocalTime{0, core::Rational{1, 1}};
         std::string cacheKey;
     };
@@ -189,6 +190,7 @@ private:
         std::filesystem::path filePath;
         core::MediaKind mediaKind = core::MediaKind::Image;
         core::Clip clip;
+        core::EvaluatedInputColor inputColor{};
         core::RationalTime focusLocalTime{0, core::Rational{1, 1}};
         bool probeExternalPicture = false;
         std::string cacheKey;

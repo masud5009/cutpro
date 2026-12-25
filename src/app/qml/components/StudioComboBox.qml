@@ -7,6 +7,10 @@ ComboBox {
     implicitHeight: 28
     implicitWidth: 124
     hoverEnabled: true
+    Accessible.onPressAction: {
+        if (box.popup.visible) box.popup.close()
+        else box.popup.open()
+    }
 
     font.family: Theme.fontUi
     font.pixelSize: Theme.sizeBody
@@ -19,13 +23,19 @@ ComboBox {
         width: box.width
         height: 28
         highlighted: box.highlightedIndex === itemDel.index
+        text: box.textRole.length > 0
+              ? String(itemDel.model[box.textRole] !== undefined
+                       ? itemDel.model[box.textRole]
+                       : (itemDel.model.modelData ? itemDel.model.modelData[box.textRole] : ""))
+              : String(itemDel.model.modelData !== undefined ? itemDel.model.modelData : itemDel.model)
+        Accessible.onPressAction: {
+            box.currentIndex = itemDel.index
+            box.activated(itemDel.index)
+            box.popup.close()
+        }
 
         contentItem: Text {
-            text: box.textRole.length > 0
-                  ? String(itemDel.model[box.textRole] !== undefined
-                           ? itemDel.model[box.textRole]
-                           : (itemDel.model.modelData ? itemDel.model.modelData[box.textRole] : ""))
-                  : String(itemDel.model.modelData !== undefined ? itemDel.model.modelData : itemDel.model)
+            text: itemDel.text
             color: itemDel.highlighted ? Theme.textPrimary : Theme.textSecondary
             font.family: Theme.fontUi
             font.pixelSize: Theme.sizeBody

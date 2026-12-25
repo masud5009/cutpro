@@ -78,6 +78,8 @@ PlaybackController::PlaybackController(ProjectController& projectController,
         clearTrimMonitorState();
         clearColorMatchMonitor();
         frameCache_.clear();
+        assetInputProfiles_.clear();
+        clipInputColors_.clear();
         decoderPool_.clear();
         {
             std::lock_guard<std::mutex> lock(matteCacheMutex_);
@@ -336,16 +338,42 @@ void PlaybackController::closeUnusedFiles(std::chrono::milliseconds unusedFor) {
     decoderPool_.closeUnusedFor(unusedFor);
 }
 
+void PlaybackController::invalidateAssetFrames(const core::AssetId& assetId) {
+    frameCache_.invalidateAsset(assetId);
+    requestFrameRefresh();
+}
+
 void PlaybackController::setRenderedSpans(RenderedSpans rendered) {
+    std::shared_ptr<const RenderedSpans> previous;
     auto next = std::make_shared<const RenderedSpans>(std::move(rendered));
-    const std::scoped_lock lock(renderedMutex_);
-    rendered_ = std::move(next);
+    {
+        const std::scoped_lock lock(renderedMutex_);
+        previous = std::move(rendered_);
+        rendered_ = next;
+    }
+    if (previous != nullptr) {
+        for (const RenderedSpan& oldSpan : previous->spans) {
+            const bool kept = std::any_of(
+                next->spans.begin(), next->spans.end(), [&](const RenderedSpan& cur) {
+                    return cur.id == oldSpan.id;
+                });
+            if (!kept) {
+                frameCache_.invalidateAsset(core::AssetId{"render:" + oldSpan.id});
+            }
+        }
+    }
 }
 
 void PlaybackController::releaseRenderedFiles() {
+    std::shared_ptr<const RenderedSpans> previous;
     {
         const std::scoped_lock lock(renderedMutex_);
-        rendered_.reset();
+        previous = std::move(rendered_);
+    }
+    if (previous != nullptr) {
+        for (const RenderedSpan& oldSpan : previous->spans) {
+            frameCache_.invalidateAsset(core::AssetId{"render:" + oldSpan.id});
+        }
     }
     decoderPool_.clear();
 }
@@ -952,6 +980,48 @@ void PlaybackController::requestPlaybackFrame() {
 }
 
 void PlaybackController::updateSequenceMetadataFromSnapshot() {
+    // Evict cached frames of any media asset whose effective input colour profile or per-clip
+    // input colour setting changed.
+    std::unordered_map<core::AssetId, core::InputColorProfile> currentProfiles;
+    const auto& project = projectController_.project();
+    const auto& assets = project.assets;
+    currentProfiles.reserve(assets.size());
+    for (const auto& [id, asset] : assets) {
+        const core::InputColorProfile resolved = core::resolveAssetInputColorProfile(asset);
+        currentProfiles.emplace(id, resolved);
+        if (const auto prevIt = assetInputProfiles_.find(id);
+            prevIt != assetInputProfiles_.end() && prevIt->second != resolved) {
+            frameCache_.invalidateAsset(id);
+        }
+    }
+    assetInputProfiles_ = std::move(currentProfiles);
+
+    std::unordered_map<std::string, std::pair<core::AssetId, core::ClipInputColorSettings>>
+        currentClipColors;
+    for (const auto& [seqId, seq] : project.sequences) {
+        for (const core::Track& track : seq.tracks) {
+            for (const core::Clip& clip : track.clips) {
+                const auto* ms = std::get_if<core::MediaClipSource>(&clip.source);
+                if (ms == nullptr || ms->assetId.empty()) {
+                    continue;
+                }
+                std::string key = seqId.value() + ":" + clip.id.value();
+                if (const auto prevIt = clipInputColors_.find(key);
+                    prevIt != clipInputColors_.end() &&
+                    (prevIt->second.first != ms->assetId ||
+                     prevIt->second.second != clip.inputColor)) {
+                    frameCache_.invalidateAsset(prevIt->second.first);
+                    if (ms->assetId != prevIt->second.first) {
+                        frameCache_.invalidateAsset(ms->assetId);
+                    }
+                }
+                currentClipColors.emplace(
+                    std::move(key), std::make_pair(ms->assetId, clip.inputColor));
+            }
+        }
+    }
+    clipInputColors_ = std::move(currentClipColors);
+
     const auto snap = projectController_.snapshotPublisher().acquire();
     if (!snap || snap->height() == 0) {
         return;

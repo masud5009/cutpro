@@ -328,6 +328,10 @@ Result<TemplatePackage> exportProjectToTemplate(const Project& sourceProject,
         phAsset.beats.reset(); // Belong to the removed media
         phAsset.licenseNote.clear();
         phAsset.imageEdit.reset();
+        phAsset.inputColorProfile = InputColorProfile::Auto;
+        if (phAsset.video.has_value()) {
+            phAsset.video->detectedColorProfile = InputColorProfile::Rec709;
+        }
 
         // Ensure placeholder asset duration covers `sourceIn + clipSourceSpan` cleanly
         const double rate = primaryMut.clip->timeRemap.isFreezeFrame()
@@ -406,6 +410,9 @@ Result<TemplatePackage> exportProjectToTemplate(const Project& sourceProject,
             it->second.proxy = ProxyInfo{};
             it->second.imageEdit.reset(); // Names the original and other local files
             it->second.folderId = MediaFolderId{};
+            if (it->second.video.has_value()) {
+                it->second.video->detectedColorProfile = InputColorProfile::Rec709;
+            }
             ++it;
         }
     }

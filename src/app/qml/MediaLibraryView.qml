@@ -248,6 +248,84 @@ Item {
         }
     }
 
+    StudioDialog {
+        id: inputColorDialog
+        property string targetAssetId: ""
+        width: 390
+        iconName: "camera"
+        title: view.browser.selectedVisualFiles > 1
+               ? "Input color for " + view.browser.selectedVisualFiles + " files"
+               : "Input color"
+
+        Label {
+            Layout.fillWidth: true
+            text: view.browser.selectedVisualFiles <= 1 && inputColorDialog.targetAssetId.length > 0
+                  ? "File metadata: " + view.browser.assetDetectedInputColorName(inputColorDialog.targetAssetId)
+                  : "Applies to the selected video files as one undo step."
+        }
+
+        ListView {
+            id: inputProfileList
+            Layout.fillWidth: true
+            Layout.preferredHeight: Math.min(310, Math.max(80, contentHeight))
+            clip: true
+            boundsBehavior: Flickable.StopAtBounds
+            model: view.browser.inputColorProfiles
+            ScrollBar.vertical: StudioScrollBar {}
+            delegate: Rectangle {
+                id: profRow
+                required property var modelData
+                readonly property string currentId: view.browser.selectedVisualFiles > 1
+                                                    ? view.browser.selectionInputColorId
+                                                    : view.browser.assetInputColorProfileId(inputColorDialog.targetAssetId)
+                readonly property bool chosen: String(profRow.modelData.id) === profRow.currentId
+                width: inputProfileList.width
+                height: 28
+                radius: Theme.radiusControl
+                color: profRow.chosen ? Theme.accentSubtle : (profMouse.containsMouse ? Theme.bgHover : "transparent")
+                RowLayout {
+                    anchors.fill: parent
+                    anchors.leftMargin: 10
+                    anchors.rightMargin: 10
+                    spacing: 8
+                    Label {
+                        Layout.fillWidth: true
+                        text: String(profRow.modelData.name)
+                        color: profRow.chosen ? Theme.textPrimary : Theme.textSecondary
+                        wrapMode: Text.NoWrap
+                        elide: Text.ElideRight
+                    }
+                    StudioIcon {
+                        visible: profRow.chosen
+                        name: "check"
+                        size: 13
+                        iconColor: Theme.accent
+                    }
+                }
+                MouseArea {
+                    id: profMouse
+                    anchors.fill: parent
+                    hoverEnabled: true
+                    cursorShape: Qt.PointingHandCursor
+                    onClicked: {
+                        if (view.browser.selectedVisualFiles > 1) {
+                            view.browser.setSelectionInputColorProfile(String(profRow.modelData.id))
+                        } else {
+                            view.browser.setAssetInputColorProfile(inputColorDialog.targetAssetId, String(profRow.modelData.id))
+                        }
+                        inputColorDialog.close()
+                    }
+                }
+            }
+        }
+
+        RowLayout {
+            Layout.fillWidth: true
+            Item { Layout.fillWidth: true }
+            StudioButton { text: "Close"; onClicked: inputColorDialog.close() }
+        }
+    }
+
     // ---- Menus ----
 
     ViewMenu {
@@ -330,6 +408,15 @@ Item {
                 } else {
                     view.workspace.mediaBin.generateProxy(assetContextMenu.targetAssetId)
                 }
+            }
+        }
+
+        StudioMenuItem {
+            text: "Input Color..."
+            enabled: assetContextMenu.targetHasVideo
+            onTriggered: {
+                inputColorDialog.targetAssetId = assetContextMenu.targetAssetId
+                inputColorDialog.open()
             }
         }
 
@@ -635,6 +722,9 @@ Item {
                     required property string thumbnailUrl
                     required property string proxyStatusText
                     required property int proxyStatusCode
+                    required property string inputColorProfile
+                    required property string inputColorLabel
+                    required property string inputColorBadge
 
                     readonly property bool isSelectedAsset: cardWrap.isSelected
                     readonly property bool alone: view.browser.selectionCount < 2 || !cardWrap.isSelected
@@ -656,6 +746,9 @@ Item {
 
                     width: assetList.width
                     height: cardWrap.isFolder ? 40 : 68
+                    Accessible.role: Accessible.Button
+                    Accessible.name: (cardWrap.isFolder ? "Folder: " : "Media: ") + cardWrap.name
+                    Accessible.onPressAction: view.browser.select(cardWrap.key)
 
                     Rectangle {
                         id: card
@@ -910,6 +1003,14 @@ Item {
                                         pillBorder: "#78350F"
                                         labelColor: "#FDE68A"
                                     }
+
+                                    StudioBadge {
+                                        visible: cardWrap.inputColorBadge.length > 0
+                                        text: cardWrap.inputColorBadge
+                                        pillColor: Theme.accentSubtle
+                                        pillBorder: Theme.accent
+                                        labelColor: "#93C5FD"
+                                    }
                                 }
                             }
 
@@ -970,6 +1071,55 @@ Item {
                                 }
                             }
                         }
+                    }
+                }
+            }
+        }
+
+        RowLayout {
+            visible: view.browser.selectedVisualFiles > 0
+            Layout.fillWidth: true
+            spacing: 6
+
+            Label {
+                text: "Input Color"
+                color: Theme.textSecondary
+                wrapMode: Text.NoWrap
+            }
+
+            StudioComboBox {
+                id: binInputColorCombo
+                Layout.fillWidth: true
+                implicitHeight: 26
+                Accessible.name: "Media Input Color"
+                textRole: "name"
+                model: view.browser.inputColorProfiles
+                displayText: view.browser.selectionInputColorId === "mixed"
+                             ? "Mixed (" + view.browser.selectedVisualFiles + " files)"
+                             : view.browser.selectionInputColorSummary
+
+                function syncSelectionColorIndex() {
+                    var list = view.browser.inputColorProfiles
+                    var wanted = view.browser.selectionInputColorId
+                    for (var i = 0; i < list.length; ++i) {
+                        if (String(list[i].id) === wanted) {
+                            currentIndex = i
+                            return
+                        }
+                    }
+                    currentIndex = -1
+                }
+
+                Component.onCompleted: syncSelectionColorIndex()
+                Connections {
+                    target: view.browser
+                    function onInputColorChanged() { binInputColorCombo.syncSelectionColorIndex() }
+                }
+
+                onActivated: function(idx) {
+                    var list = view.browser.inputColorProfiles
+                    if (idx >= 0 && idx < list.length) {
+                        view.browser.setSelectionInputColorProfile(String(list[idx].id))
                     }
                 }
             }

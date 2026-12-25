@@ -21,11 +21,13 @@ inline constexpr std::uint32_t kColorMatchPreviewMaxHeight = 180U;
 inline constexpr std::size_t kColorMatchClipSampleCount = 5U;
 
 // Downsamples an `NV12` / `P010LE` (+ optional `planeA`) `VideoFrame` into a compact straight-alpha
-// `ColorMatchFrame` (`<= maxWidth x maxHeight`) using exact `ColorSpace` matrix & range math.
+// `ColorMatchFrame` (`<= maxWidth x maxHeight`) using exact `ColorSpace` matrix, range, and
+// optional `inputColor` log conversion math.
 [[nodiscard]] core::ColorMatchFrame extractColorMatchFrame(
     const VideoFrame& frame,
     std::uint32_t maxWidth = kColorMatchAnalysisMaxWidth,
-    std::uint32_t maxHeight = kColorMatchAnalysisMaxHeight);
+    std::uint32_t maxHeight = kColorMatchAnalysisMaxHeight,
+    core::EvaluatedInputColor inputColor = {});
 
 struct AnalyzedColorMatchSource {
     core::ColorMatchSampleSet sampleSet;
@@ -39,6 +41,7 @@ struct ColorMatchClipAnalysisRequest {
     std::filesystem::path filePath;
     core::MediaKind mediaKind = core::MediaKind::Video;
     core::Clip clip;
+    core::EvaluatedInputColor inputColor{};
     // When set (e.g. reference clip on timeline at a chosen time), samples a multi-frame window
     // centered on `*focusLocalTime` and captures `previewFrame` at `*focusLocalTime`.
     // When empty (target clip), samples `kColorMatchClipSampleCount` frames spread across `clip`
@@ -58,6 +61,7 @@ struct ColorMatchClipAnalysisRequest {
 [[nodiscard]] core::Result<AnalyzedColorMatchSource> analyzeStillPictureForColorMatch(
     const std::filesystem::path& filePath,
     const std::function<bool()>& isPlaybackActive = {},
-    std::stop_token stopToken = {});
+    std::stop_token stopToken = {},
+    core::EvaluatedInputColor inputColor = {});
 
 } // namespace cutpro::media

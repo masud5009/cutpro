@@ -115,19 +115,65 @@ private:
     }
 }
 
-void configureIdentityRangeSws(SwsContext* sws,
-                               AVColorSpace matrix,
-                               AVColorRange range,
-                               int width,
-                               int height) noexcept {
+void configureProxyRangeSws(SwsContext* sws,
+                            int srcColorTable,
+                            bool srcFullRange,
+                            int dstColorTable,
+                            bool dstFullRange) noexcept {
     if (sws == nullptr) {
         return;
     }
-    const int table = selectSwsColorTable(matrix, width, height);
-    const int* coeffs = sws_getCoefficients(table);
-    const int fullRangeFlag = (range == AVCOL_RANGE_JPEG) ? 1 : 0;
+    const int* srcCoeffs = sws_getCoefficients(srcColorTable);
+    const int* dstCoeffs = sws_getCoefficients(dstColorTable);
     (void)sws_setColorspaceDetails(
-        sws, coeffs, fullRangeFlag, coeffs, fullRangeFlag, 0, 1 << 16, 1 << 16);
+        sws, srcCoeffs, srcFullRange ? 1 : 0, dstCoeffs, dstFullRange ? 1 : 0, 0, 1 << 16, 1 << 16);
+}
+
+struct ExplicitProxyColorSignaling {
+    AVColorPrimaries primaries = AVCOL_PRI_BT709;
+    AVColorTransferCharacteristic trc = AVCOL_TRC_BT709;
+    AVColorSpace space = AVCOL_SPC_BT709;
+    AVColorRange range = AVCOL_RANGE_MPEG; // Explicit Limited Range so HW H.264 encoders never clip
+    int swsTable = SWS_CS_ITU709;
+};
+
+[[nodiscard]] ExplicitProxyColorSignaling determineProxyColorSignaling(
+    const AVCodecParameters* srcPar,
+    int srcWidth,
+    int srcHeight) noexcept {
+    const core::ColorSpace mapped = ffmpeg::mapColorSpace(
+        srcPar != nullptr ? srcPar->color_primaries : AVCOL_PRI_UNSPECIFIED,
+        srcPar != nullptr ? srcPar->color_trc : AVCOL_TRC_UNSPECIFIED,
+        srcPar != nullptr ? srcPar->color_space : AVCOL_SPC_UNSPECIFIED,
+        srcPar != nullptr ? srcPar->color_range : AVCOL_RANGE_UNSPECIFIED,
+        srcWidth,
+        srcHeight);
+
+    ExplicitProxyColorSignaling out;
+    switch (mapped.matrix) {
+        case core::MatrixCoefficients::BT2020NCL:
+            out.primaries = AVCOL_PRI_BT2020;
+            out.space = AVCOL_SPC_BT2020_NCL;
+            out.swsTable = SWS_CS_BT2020;
+            break;
+        case core::MatrixCoefficients::BT601:
+            out.primaries = AVCOL_PRI_SMPTE170M;
+            out.space = AVCOL_SPC_SMPTE170M;
+            out.swsTable = SWS_CS_ITU601;
+            break;
+        case core::MatrixCoefficients::BT709:
+        case core::MatrixCoefficients::IdentityRGB:
+        default:
+            out.primaries = AVCOL_PRI_BT709;
+            out.space = AVCOL_SPC_BT709;
+            out.swsTable = SWS_CS_ITU709;
+            break;
+    }
+    if (srcPar != nullptr && srcPar->color_trc != AVCOL_TRC_UNSPECIFIED) {
+        out.trc = srcPar->color_trc;
+    }
+    out.range = AVCOL_RANGE_MPEG;
+    return out;
 }
 
 struct OpenedVideoEncoder {
@@ -143,7 +189,7 @@ struct OpenedVideoEncoder {
     AVRational timeBase,
     AVRational frameRate,
     const ProxyProfile& profile,
-    const AVCodecParameters* srcPar,
+    const ExplicitProxyColorSignaling& proxyColor,
     int oformatFlags) {
     static std::mutex sAutoCacheMutex;
     static std::string sLastWorkingAutoEncoder;
@@ -180,12 +226,10 @@ struct OpenedVideoEncoder {
                 }
                 ctx->pix_fmt = pixFmt;
 
-                if (srcPar != nullptr) {
-                    ctx->color_primaries = srcPar->color_primaries;
-                    ctx->color_trc = srcPar->color_trc;
-                    ctx->colorspace = srcPar->color_space;
-                    ctx->color_range = srcPar->color_range;
-                }
+                ctx->color_primaries = proxyColor.primaries;
+                ctx->color_trc = proxyColor.trc;
+                ctx->colorspace = proxyColor.space;
+                ctx->color_range = proxyColor.range;
                 if ((oformatFlags & AVFMT_GLOBALHEADER) != 0) {
                     ctx->flags |= AV_CODEC_FLAG_GLOBAL_HEADER;
                 }
@@ -782,13 +826,16 @@ core::Result<ProxyJobResult> ProxyGenerator::executeTranscode(
         encTb = AVRational{encFps.den, encFps.num};
     }
 
+    const ExplicitProxyColorSignaling proxyColor = determineProxyColorSignaling(
+        inVideoStream->codecpar, static_cast<int>(srcW), static_cast<int>(srcH));
+
     auto openedVEnc = openProxyVideoEncoder(options.encoderPref,
                                             static_cast<int>(dstW),
                                             static_cast<int>(dstH),
                                             encTb,
                                             encFps,
                                             options.profile,
-                                            inVideoStream->codecpar,
+                                            proxyColor,
                                             outFmt->oformat->flags);
     if (!openedVEnc.has_value()) {
         return core::Err(core::ErrorCode::NotFound,
@@ -800,10 +847,10 @@ core::Result<ProxyJobResult> ProxyGenerator::executeTranscode(
         avcodec_parameters_from_context(outVideoStream->codecpar, openedVEnc->ctx.get()) < 0) {
         return core::Err(core::ErrorCode::InvalidState, "Failed to initialize proxy video stream");
     }
-    outVideoStream->codecpar->color_primaries = inVideoStream->codecpar->color_primaries;
-    outVideoStream->codecpar->color_trc = inVideoStream->codecpar->color_trc;
-    outVideoStream->codecpar->color_space = inVideoStream->codecpar->color_space;
-    outVideoStream->codecpar->color_range = inVideoStream->codecpar->color_range;
+    outVideoStream->codecpar->color_primaries = proxyColor.primaries;
+    outVideoStream->codecpar->color_trc = proxyColor.trc;
+    outVideoStream->codecpar->color_space = proxyColor.space;
+    outVideoStream->codecpar->color_range = proxyColor.range;
     outVideoStream->time_base = openedVEnc->ctx->time_base;
     outVideoStream->avg_frame_rate = inVideoStream->avg_frame_rate;
     outVideoStream->r_frame_rate = inVideoStream->r_frame_rate;
@@ -862,10 +909,10 @@ core::Result<ProxyJobResult> ProxyGenerator::executeTranscode(
     encVideoFrame->format = openedVEnc->pixFmt;
     encVideoFrame->width = static_cast<int>(dstW);
     encVideoFrame->height = static_cast<int>(dstH);
-    encVideoFrame->color_primaries = inVideoStream->codecpar->color_primaries;
-    encVideoFrame->color_trc = inVideoStream->codecpar->color_trc;
-    encVideoFrame->colorspace = inVideoStream->codecpar->color_space;
-    encVideoFrame->color_range = inVideoStream->codecpar->color_range;
+    encVideoFrame->color_primaries = proxyColor.primaries;
+    encVideoFrame->color_trc = proxyColor.trc;
+    encVideoFrame->colorspace = proxyColor.space;
+    encVideoFrame->color_range = proxyColor.range;
     if (av_frame_get_buffer(encVideoFrame.get(), 32) < 0) {
         return core::Err(core::ErrorCode::InvalidState, "Failed to allocate proxy encoder frame");
     }
@@ -901,11 +948,25 @@ core::Result<ProxyJobResult> ProxyGenerator::executeTranscode(
             if (!sws) {
                 return false;
             }
-            configureIdentityRangeSws(sws.get(),
-                                      inVideoStream->codecpar->color_space,
-                                      inVideoStream->codecpar->color_range,
-                                      srcFrame->width,
-                                      srcFrame->height);
+            const AVPixFmtDescriptor* srcDesc = av_pix_fmt_desc_get(inFmtPix);
+            const bool isRgbOrJpeg =
+                (srcDesc != nullptr && (srcDesc->flags & AV_PIX_FMT_FLAG_RGB) != 0) ||
+                inFmtPix == AV_PIX_FMT_YUVJ420P || inFmtPix == AV_PIX_FMT_YUVJ422P ||
+                inFmtPix == AV_PIX_FMT_YUVJ444P || inFmtPix == AV_PIX_FMT_YUVJ440P;
+            const AVColorRange effSrcRange =
+                (srcFrame->color_range != AVCOL_RANGE_UNSPECIFIED)
+                    ? srcFrame->color_range
+                    : inVideoStream->codecpar->color_range;
+            const bool srcFull = isRgbOrJpeg || (effSrcRange == AVCOL_RANGE_JPEG);
+            const AVColorSpace effSrcSpace =
+                (srcFrame->colorspace != AVCOL_SPC_UNSPECIFIED)
+                    ? srcFrame->colorspace
+                    : inVideoStream->codecpar->color_space;
+            const int srcTable = selectSwsColorTable(effSrcSpace, srcFrame->width, srcFrame->height);
+            // Preserves raw log code values without converting log->Rec.709 in the proxy (so proxies
+            // are never double-converted and clip overrides/exposure/compare remain live), while
+            // normalizing Full->Limited YUV range and stamping explicit BT.709/BT.2020 signaling.
+            configureProxyRangeSws(sws.get(), srcTable, srcFull, proxyColor.swsTable, /*dstFullRange=*/false);
         }
 
         if (av_frame_make_writable(encVideoFrame.get()) < 0) {

@@ -1,5 +1,6 @@
 #include "viewmodels/media_browser_model.h"
 
+#include <cutpro/core/commands/color_grade_commands.h>
 #include <cutpro/core/commands/media_library_commands.h>
 
 #include <QCollator>
@@ -221,6 +222,7 @@ void MediaBrowserModel::refresh() {
         }
     }
     setSelection(std::move(left));
+    Q_EMIT inputColorChanged();
 }
 
 void MediaBrowserModel::setQuery(const QString& query) {
@@ -259,6 +261,8 @@ void MediaBrowserModel::setSelection(std::set<QString> selection) {
     selection_ = std::move(selection);
     if (!rows_.empty()) Q_EMIT dataChanged(index(0, 0), index(static_cast<int>(rows_.size()) - 1, 0), {SelectedRole});
     Q_EMIT selectionChanged();
+    Q_EMIT rowsChanged();
+    Q_EMIT inputColorChanged();
 }
 
 void MediaBrowserModel::select(const QString& key, bool add, bool upTo) {
@@ -388,6 +392,148 @@ QStringList MediaBrowserModel::unusedNames() const {
 bool MediaBrowserModel::removeUnused() {
     auto assets = core::unusedAssets(projectController_.project());
     return !assets.empty() && projectController_.executeCommand(std::make_unique<core::RemoveAssetsCommand>(std::move(assets)));
+}
+
+// ---- Input Color Profile (per file & multi-file single-undo-step) -----------------------------
+
+std::vector<core::AssetId> MediaBrowserModel::selectedVisualAssetIds() const {
+    std::vector<core::AssetId> out;
+    const auto& assets = projectController_.project().assets;
+    for (const core::AssetId& id : selectedAssets()) {
+        const auto it = assets.find(id);
+        if (it != assets.end() && it->second.video.has_value() && !it->second.filePath.empty()) {
+            out.push_back(id);
+        }
+    }
+    return out;
+}
+
+int MediaBrowserModel::selectedVisualFiles() const {
+    return static_cast<int>(selectedVisualAssetIds().size());
+}
+
+QVariantList MediaBrowserModel::inputColorProfiles() const {
+    QVariantList list;
+    for (const core::InputColorProfileInfo& info : core::allInputColorProfiles()) {
+        list.push_back(QVariantMap{
+            {QStringLiteral("id"),
+             QString::fromUtf8(info.id.data(), static_cast<qsizetype>(info.id.size()))},
+            {QStringLiteral("name"),
+             QString::fromUtf8(info.displayName.data(),
+                               static_cast<qsizetype>(info.displayName.size()))},
+        });
+    }
+    return list;
+}
+
+QString MediaBrowserModel::selectionInputColorId() const {
+    const auto ids = selectedVisualAssetIds();
+    if (ids.empty()) {
+        return QStringLiteral("auto");
+    }
+    const auto& assets = projectController_.project().assets;
+    const core::InputColorProfile first = assets.at(ids.front()).inputColorProfile;
+    for (std::size_t i = 1; i < ids.size(); ++i) {
+        if (assets.at(ids[i]).inputColorProfile != first) {
+            return QStringLiteral("mixed");
+        }
+    }
+    const std::string_view sv = core::toString(first);
+    return QString::fromUtf8(sv.data(), static_cast<qsizetype>(sv.size()));
+}
+
+QString MediaBrowserModel::selectionInputColorSummary() const {
+    const auto ids = selectedVisualAssetIds();
+    if (ids.empty()) {
+        return {};
+    }
+    const auto& assets = projectController_.project().assets;
+    if (ids.size() == 1U) {
+        const core::MediaAsset& asset = assets.at(ids.front());
+        const core::InputColorProfile resolved = core::resolveAssetInputColorProfile(asset);
+        const auto& info = core::inputColorProfileInfo(resolved);
+        const QString disp = QString::fromUtf8(
+            info.displayName.data(), static_cast<qsizetype>(info.displayName.size()));
+        return (asset.inputColorProfile == core::InputColorProfile::Auto)
+                   ? QStringLiteral("Auto (%1)").arg(disp)
+                   : disp;
+    }
+    return QStringLiteral("%1 files").arg(ids.size());
+}
+
+bool MediaBrowserModel::setSelectionInputColorProfile(const QString& profileId) {
+    const auto parsed = core::parseInputColorProfile(profileId.trimmed().toUtf8().toStdString());
+    if (!parsed.has_value()) {
+        return false;
+    }
+    auto ids = selectedVisualAssetIds();
+    if (ids.empty()) {
+        return false;
+    }
+    const auto& assets = projectController_.project().assets;
+    const bool anyDiff = std::any_of(ids.begin(), ids.end(), [&](const core::AssetId& id) {
+        return assets.at(id).inputColorProfile != *parsed;
+    });
+    if (!anyDiff) {
+        return false;
+    }
+    const bool ok = projectController_.executeCommand(
+        std::make_unique<core::SetAssetsInputColorCommand>(std::move(ids), *parsed));
+    if (ok) {
+        Q_EMIT rowsChanged();
+    }
+    return ok;
+}
+
+bool MediaBrowserModel::setAssetInputColorProfile(const QString& assetId, const QString& profileId) {
+    const auto parsed = core::parseInputColorProfile(profileId.trimmed().toUtf8().toStdString());
+    if (!parsed.has_value()) {
+        return false;
+    }
+    const core::AssetId target{assetId.trimmed().toStdString()};
+    auto chosen = selectedVisualAssetIds();
+    if (std::find(chosen.begin(), chosen.end(), target) == chosen.end()) {
+        const auto& assets = projectController_.project().assets;
+        const auto it = assets.find(target);
+        if (it == assets.end() || !it->second.video.has_value() || it->second.filePath.empty()) {
+            return false;
+        }
+        chosen = {target};
+    }
+    const auto& assets = projectController_.project().assets;
+    const bool anyDiff = std::any_of(chosen.begin(), chosen.end(), [&](const core::AssetId& id) {
+        return assets.at(id).inputColorProfile != *parsed;
+    });
+    if (!anyDiff) {
+        return false;
+    }
+    const bool ok = projectController_.executeCommand(
+        std::make_unique<core::SetAssetsInputColorCommand>(std::move(chosen), *parsed));
+    if (ok) {
+        Q_EMIT rowsChanged();
+    }
+    return ok;
+}
+
+QString MediaBrowserModel::assetInputColorProfileId(const QString& assetId) const {
+    const auto& assets = projectController_.project().assets;
+    const auto it = assets.find(core::AssetId{assetId.trimmed().toStdString()});
+    if (it == assets.end()) {
+        return QStringLiteral("auto");
+    }
+    const std::string_view sv = core::toString(it->second.inputColorProfile);
+    return QString::fromUtf8(sv.data(), static_cast<qsizetype>(sv.size()));
+}
+
+QString MediaBrowserModel::assetDetectedInputColorName(const QString& assetId) const {
+    const auto& assets = projectController_.project().assets;
+    const auto it = assets.find(core::AssetId{assetId.trimmed().toStdString()});
+    if (it == assets.end() || !it->second.video.has_value()) {
+        return QStringLiteral("Rec.709");
+    }
+    const auto& info = core::inputColorProfileInfo(it->second.video->detectedColorProfile);
+    return QString::fromUtf8(
+        info.displayName.data(), static_cast<qsizetype>(info.displayName.size()));
 }
 
 } // namespace cutpro::app

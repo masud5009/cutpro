@@ -3421,6 +3421,338 @@ void InspectorModel::applyGizmoDragRotate(double initialRotDeg,
                        });
 }
 
+// ---- Part 4B: Camera Log Input Color (`Clip::inputColor`, multi-clip single undo step) ----
+
+std::vector<InspectorModel::SelectedClipContext> InspectorModel::findSelectedInputColorClips() const {
+    std::vector<SelectedClipContext> out;
+    const core::Sequence* seq = projectController_.activeSequence();
+    if (seq == nullptr) {
+        return out;
+    }
+
+    QStringList ids = timelineController_.selectedClipIds();
+    if (ids.isEmpty() && !timelineController_.selectedClipId().isEmpty()) {
+        ids.push_back(timelineController_.selectedClipId());
+    }
+
+    const auto& assets = projectController_.project().assets;
+    std::vector<core::ClipId> seen;
+    seen.reserve(static_cast<std::size_t>(ids.size()));
+
+    for (const QString& qId : ids) {
+        const core::ClipId cid{qId.trimmed().toStdString()};
+        if (cid.empty() || std::find(seen.begin(), seen.end(), cid) != seen.end()) {
+            continue;
+        }
+        seen.push_back(cid);
+
+        const SelectedClipContext ctx = findClip(cid);
+        if (ctx.clip == nullptr || ctx.track == nullptr || ctx.track->locked ||
+            ctx.track->type == core::TrackType::Audio) {
+            continue;
+        }
+        const auto* ms = std::get_if<core::MediaClipSource>(&ctx.clip->source);
+        if (ms == nullptr) {
+            continue;
+        }
+        const auto it = assets.find(ms->assetId);
+        if (it == assets.end() || !it->second.video.has_value() || it->second.filePath.empty()) {
+            continue;
+        }
+        out.push_back(ctx);
+    }
+    return out;
+}
+
+bool InspectorModel::hasInputColorControls() const {
+    return !findSelectedInputColorClips().empty();
+}
+
+int InspectorModel::inputColorClipCount() const {
+    return static_cast<int>(findSelectedInputColorClips().size());
+}
+
+QVariantList InspectorModel::clipInputColorProfiles() const {
+    QVariantList list;
+    const auto clips = findSelectedInputColorClips();
+    const auto& assets = projectController_.project().assets;
+
+    QString mediaLabel = QStringLiteral("From Media File");
+    if (!clips.empty()) {
+        std::optional<core::InputColorProfile> sharedAssetProfile;
+        bool sameAssetProfile = true;
+        for (const SelectedClipContext& ctx : clips) {
+            const auto& ms = std::get<core::MediaClipSource>(ctx.clip->source);
+            const core::InputColorProfile p =
+                core::resolveAssetInputColorProfile(assets.at(ms.assetId));
+            if (!sharedAssetProfile.has_value()) {
+                sharedAssetProfile = p;
+            } else if (*sharedAssetProfile != p) {
+                sameAssetProfile = false;
+                break;
+            }
+        }
+        if (sameAssetProfile && sharedAssetProfile.has_value()) {
+            const auto& info = core::inputColorProfileInfo(*sharedAssetProfile);
+            mediaLabel = QStringLiteral("From Media File (%1)")
+                             .arg(QString::fromUtf8(info.displayName.data(),
+                                                    static_cast<qsizetype>(info.displayName.size())));
+        }
+    }
+
+    list.push_back(QVariantMap{
+        {QStringLiteral("id"), QStringLiteral("media")},
+        {QStringLiteral("name"), mediaLabel},
+    });
+    for (const core::InputColorProfileInfo& info : core::allInputColorProfiles()) {
+        list.push_back(QVariantMap{
+            {QStringLiteral("id"),
+             QString::fromUtf8(info.id.data(), static_cast<qsizetype>(info.id.size()))},
+            {QStringLiteral("name"),
+             QString::fromUtf8(info.displayName.data(),
+                               static_cast<qsizetype>(info.displayName.size()))},
+        });
+    }
+    return list;
+}
+
+QString InspectorModel::clipInputColorChoice() const {
+    const auto clips = findSelectedInputColorClips();
+    if (clips.empty()) {
+        return QStringLiteral("media");
+    }
+    const auto choiceOf = [](const core::Clip& c) -> QString {
+        if (!c.inputColor.profileOverride.has_value()) {
+            return QStringLiteral("media");
+        }
+        const std::string_view sv = core::toString(*c.inputColor.profileOverride);
+        return QString::fromUtf8(sv.data(), static_cast<qsizetype>(sv.size()));
+    };
+    const QString first = choiceOf(*clips.front().clip);
+    for (std::size_t i = 1; i < clips.size(); ++i) {
+        if (choiceOf(*clips[i].clip) != first) {
+            return QStringLiteral("mixed");
+        }
+    }
+    return first;
+}
+
+void InspectorModel::setClipInputColorChoice(const QString& choiceId) {
+    const QString trimmed = choiceId.trimmed();
+    if (trimmed.isEmpty() || trimmed == QStringLiteral("mixed")) {
+        return;
+    }
+
+    core::ClipInputColorPatch patch;
+    patch.setProfileOverride = true;
+    if (trimmed == QStringLiteral("media")) {
+        patch.profileOverride = std::nullopt;
+    } else {
+        const auto parsed = core::parseInputColorProfile(trimmed.toUtf8().toStdString());
+        if (!parsed.has_value()) {
+            return;
+        }
+        patch.profileOverride = *parsed;
+    }
+
+    const auto clips = findSelectedInputColorClips();
+    if (clips.empty()) {
+        return;
+    }
+    bool anyDiff = false;
+    std::vector<core::ClipId> ids;
+    ids.reserve(clips.size());
+    for (const SelectedClipContext& ctx : clips) {
+        ids.push_back(ctx.clip->id);
+        if (ctx.clip->inputColor.profileOverride != patch.profileOverride) {
+            anyDiff = true;
+        }
+    }
+    if (!anyDiff) {
+        return;
+    }
+    (void)projectController_.executeCommand(std::make_unique<core::SetClipsInputColorCommand>(
+        projectController_.activeSequenceId(),
+        std::move(ids),
+        patch,
+        std::string{},
+        "Set Clip Input Color"));
+}
+
+bool InspectorModel::clipInputColorHasLog() const {
+    const auto clips = findSelectedInputColorClips();
+    const auto& assets = projectController_.project().assets;
+    for (const SelectedClipContext& ctx : clips) {
+        const auto& ms = std::get<core::MediaClipSource>(ctx.clip->source);
+        const auto it = assets.find(ms.assetId);
+        if (it == assets.end()) {
+            continue;
+        }
+        core::ClipInputColorSettings probe = ctx.clip->inputColor;
+        probe.enabled = true;
+        if (core::resolveClipInputColor(&it->second, probe).active()) {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool InspectorModel::clipInputColorEnabled() const {
+    const auto clips = findSelectedInputColorClips();
+    if (clips.empty()) {
+        return true;
+    }
+    return std::all_of(clips.begin(), clips.end(), [](const SelectedClipContext& ctx) {
+        return ctx.clip->inputColor.enabled;
+    });
+}
+
+void InspectorModel::setClipInputColorEnabled(bool enabled) {
+    const auto clips = findSelectedInputColorClips();
+    if (clips.empty()) {
+        return;
+    }
+    bool anyDiff = false;
+    std::vector<core::ClipId> ids;
+    ids.reserve(clips.size());
+    for (const SelectedClipContext& ctx : clips) {
+        ids.push_back(ctx.clip->id);
+        if (ctx.clip->inputColor.enabled != enabled) {
+            anyDiff = true;
+        }
+    }
+    if (!anyDiff) {
+        return;
+    }
+    core::ClipInputColorPatch patch;
+    patch.enabled = enabled;
+    (void)projectController_.executeCommand(std::make_unique<core::SetClipsInputColorCommand>(
+        projectController_.activeSequenceId(),
+        std::move(ids),
+        patch,
+        std::string{},
+        enabled ? "Enable Input Color Conversion" : "Bypass Input Color Conversion"));
+}
+
+double InspectorModel::clipInputColorExposureEv() const {
+    const auto clips = findSelectedInputColorClips();
+    return clips.empty() ? 0.0 : static_cast<double>(clips.front().clip->inputColor.exposureEv);
+}
+
+void InspectorModel::setClipInputColorExposureEv(double ev) {
+    if (!std::isfinite(ev)) {
+        return;
+    }
+    const float clamped = std::clamp(static_cast<float>(ev), -6.0f, 6.0f);
+    const auto clips = findSelectedInputColorClips();
+    if (clips.empty()) {
+        return;
+    }
+    bool anyDiff = false;
+    std::vector<core::ClipId> ids;
+    ids.reserve(clips.size());
+    for (const SelectedClipContext& ctx : clips) {
+        ids.push_back(ctx.clip->id);
+        if (std::abs(ctx.clip->inputColor.exposureEv - clamped) > 1e-6f) {
+            anyDiff = true;
+        }
+    }
+    if (!anyDiff) {
+        return;
+    }
+    core::ClipInputColorPatch patch;
+    patch.exposureEv = clamped;
+    (void)projectController_.executeCommand(std::make_unique<core::SetClipsInputColorCommand>(
+        projectController_.activeSequenceId(),
+        std::move(ids),
+        patch,
+        "inputcolor.exposure." + std::to_string(inputColorDragEpoch_),
+        "Adjust Input Exposure"));
+}
+
+bool InspectorModel::hasCustomClipInputColor() const {
+    const auto clips = findSelectedInputColorClips();
+    return std::any_of(clips.begin(), clips.end(), [](const SelectedClipContext& ctx) {
+        return !ctx.clip->inputColor.isDefault();
+    });
+}
+
+void InspectorModel::beginInputColorDrag() {
+    ++inputColorDragEpoch_;
+}
+
+void InspectorModel::endInputColorDrag() {
+    ++inputColorDragEpoch_;
+}
+
+bool InspectorModel::resetClipInputColor() {
+    const auto clips = findSelectedInputColorClips();
+    if (clips.empty()) {
+        return false;
+    }
+    bool anyDiff = false;
+    std::vector<core::ClipId> ids;
+    ids.reserve(clips.size());
+    for (const SelectedClipContext& ctx : clips) {
+        ids.push_back(ctx.clip->id);
+        if (!ctx.clip->inputColor.isDefault()) {
+            anyDiff = true;
+        }
+    }
+    if (!anyDiff) {
+        return false;
+    }
+    core::ClipInputColorPatch patch;
+    patch.enabled = true;
+    patch.setProfileOverride = true;
+    patch.profileOverride = std::nullopt;
+    patch.exposureEv = 0.0f;
+    return projectController_.executeCommand(std::make_unique<core::SetClipsInputColorCommand>(
+        projectController_.activeSequenceId(),
+        std::move(ids),
+        patch,
+        std::string{},
+        "Reset Clip Input Color"));
+}
+
+QString InspectorModel::clipInputColorSummary() const {
+    const auto clips = findSelectedInputColorClips();
+    if (clips.empty()) {
+        return {};
+    }
+    const auto& assets = projectController_.project().assets;
+    if (clips.size() > 1U) {
+        if (!clipInputColorEnabled() && clipInputColorHasLog()) {
+            return QStringLiteral("%1 clips selected. Conversion off for comparison.")
+                .arg(clips.size());
+        }
+        return QStringLiteral("%1 clips selected. Changes apply as one undo step.")
+            .arg(clips.size());
+    }
+
+    const core::Clip& clip = *clips.front().clip;
+    const auto& ms = std::get<core::MediaClipSource>(clip.source);
+    const core::MediaAsset& asset = assets.at(ms.assetId);
+    core::ClipInputColorSettings probe = clip.inputColor;
+    probe.enabled = true;
+    const core::EvaluatedInputColor underlying = core::resolveClipInputColor(&asset, probe);
+    if (!underlying.active()) {
+        const bool usesAuto =
+            (!clip.inputColor.profileOverride.has_value() &&
+             asset.inputColorProfile == core::InputColorProfile::Auto) ||
+            (clip.inputColor.profileOverride == core::InputColorProfile::Auto);
+        return usesAuto ? QStringLiteral("No log metadata in file. Treated as Rec.709.")
+                        : QStringLiteral("Rec.709. No input conversion applied.");
+    }
+    if (!clip.inputColor.enabled) {
+        return QStringLiteral("Conversion off (showing raw log to compare).");
+    }
+    const auto& info = core::inputColorProfileInfo(underlying.profile);
+    return QStringLiteral("%1 to Rec.709 before Color Grading and LUT.")
+        .arg(QString::fromUtf8(info.displayName.data(),
+                               static_cast<qsizetype>(info.displayName.size())));
+}
+
 // ---- Step 4.4: Color Grading Suite (Basic, Wheels, Curves, `.cube` 3D LUT) ----
 
 namespace {
@@ -3759,6 +4091,9 @@ bool InspectorModel::applyAutoColor() {
     }
     const core::Clip& clip = *findSelected().clip;
     const core::AssetId assetId = std::get<core::MediaClipSource>(clip.source).assetId;
+    const core::MediaAsset& assetRef = projectController_.project().assets.at(assetId);
+    const core::EvaluatedInputColor evalInputColor =
+        core::resolveClipInputColor(&assetRef, clip.inputColor);
 
     // The frame under the playhead first; if it has no tonal detail (fade from black, title
     // card), or the playhead is outside the clip, fall back to frames spread over the clip.
@@ -3782,7 +4117,8 @@ bool InspectorModel::applyAutoColor() {
 
     QThreadPool::globalInstance()->start(
         [self = QPointer<InspectorModel>(this),
-         path = projectController_.project().assets.at(assetId).filePath,
+         path = assetRef.filePath,
+         evalInputColor,
          sourceTimes = std::move(sourceTimes),
          sequenceId = projectController_.activeSequenceId(),
          clipId = clip.id,
@@ -3797,7 +4133,7 @@ bool InspectorModel::applyAutoColor() {
                         continue;
                     }
                     decodedAny = true;
-                    correction = media::computeAutoColorCorrection(*frame.value());
+                    correction = media::computeAutoColorCorrection(*frame.value(), evalInputColor);
                     if (correction.usable) {
                         break;
                     }

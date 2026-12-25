@@ -168,6 +168,77 @@ namespace {
     return ffmpeg::pathToUtf8Url(filePath.filename());
 }
 
+void collectDictionaryTags(const AVDictionary* dict,
+                           std::vector<std::pair<std::string, std::string>>& outTags) {
+    if (dict == nullptr) {
+        return;
+    }
+    const AVDictionaryEntry* entry = nullptr;
+    while ((entry = av_dict_get(dict, "", entry, AV_DICT_IGNORE_SUFFIX)) != nullptr) {
+        if (entry->key != nullptr && entry->value != nullptr) {
+            outTags.emplace_back(entry->key, entry->value);
+        }
+    }
+}
+
+// Reads bounded head (`64 KB`) and tail (`128 KB`) slices of a media container on the probe worker
+// thread to extract embedded camera XML (`Sony NonRealTimeMeta` / `Panasonic ClipMain`), if any.
+[[nodiscard]] std::string readEmbeddedCameraXml(const std::filesystem::path& filePath) {
+    std::ifstream in(filePath, std::ios::binary | std::ios::ate);
+    if (!in.is_open()) {
+        return {};
+    }
+    const auto endPos = in.tellg();
+    if (endPos <= 0) {
+        return {};
+    }
+    const auto fileSize = static_cast<std::uint64_t>(endPos);
+    constexpr std::uint64_t kHeadBytes = 64ULL * 1024ULL;
+    constexpr std::uint64_t kTailBytes = 128ULL * 1024ULL;
+
+    auto extractFromWindow = [](const std::vector<char>& buf) -> std::string {
+        const std::string_view sv(buf.data(), buf.size());
+        for (const auto& [openTag, closeTag] : {
+                 std::pair<std::string_view, std::string_view>{"<NonRealTimeMeta",
+                                                               "</NonRealTimeMeta>"},
+                 std::pair<std::string_view, std::string_view>{"<ClipMain", "</ClipMain>"},
+             }) {
+            const std::size_t p0 = sv.find(openTag);
+            if (p0 != std::string_view::npos) {
+                const std::size_t p1 = sv.find(closeTag, p0);
+                if (p1 != std::string_view::npos && (p1 + closeTag.size() - p0) <= 65536U) {
+                    return std::string(sv.substr(p0, p1 + closeTag.size() - p0));
+                }
+            }
+        }
+        return {};
+    };
+
+    const auto headLen = static_cast<std::size_t>(std::min<std::uint64_t>(fileSize, kHeadBytes));
+    std::vector<char> window(headLen);
+    in.seekg(0, std::ios::beg);
+    in.read(window.data(), static_cast<std::streamsize>(headLen));
+    window.resize(static_cast<std::size_t>(std::max<std::streamsize>(0, in.gcount())));
+    if (std::string found = extractFromWindow(window); !found.empty()) {
+        return found;
+    }
+
+    if (fileSize > kHeadBytes) {
+        const std::uint64_t tailStart =
+            (fileSize > kTailBytes) ? (fileSize - kTailBytes) : 0ULL;
+        const auto tailLen = static_cast<std::size_t>(fileSize - tailStart);
+        window.resize(tailLen);
+        in.clear();
+        in.seekg(static_cast<std::streamoff>(tailStart), std::ios::beg);
+        in.read(window.data(), static_cast<std::streamsize>(tailLen));
+        window.resize(static_cast<std::size_t>(std::max<std::streamsize>(0, in.gcount())));
+        if (std::string found = extractFromWindow(window); !found.empty()) {
+            return found;
+        }
+    }
+    return {};
+}
+
 } // namespace
 
 core::Result<ProbedMediaInfo> MediaProber::probeFile(const std::filesystem::path& filePath,
@@ -269,6 +340,26 @@ core::Result<ProbedMediaInfo> MediaProber::probeFile(const std::filesystem::path
             vInfo.isVfr = detectVfrViaPacketSampling(
                 fmtCtx.get(), result.primaryVideoStreamIndex, vStream, options.maxVfrSamplePackets);
         }
+
+        // Conservative automatic log detection from explicit container/stream metadata only:
+        if (vPar->color_trc == AVCOL_TRC_V_LOG) {
+            vInfo.detectedColorProfile = core::InputColorProfile::PanasonicVLog;
+        } else {
+            std::vector<std::pair<std::string, std::string>> metaTags;
+            collectDictionaryTags(fmtCtx->metadata, metaTags);
+            for (unsigned int si = 0; si < fmtCtx->nb_streams; ++si) {
+                if (fmtCtx->streams[si] != nullptr) {
+                    collectDictionaryTags(fmtCtx->streams[si]->metadata, metaTags);
+                }
+            }
+            const bool isStillContainer =
+                result.containerFormat == "image2" || result.containerFormat.ends_with("_pipe");
+            const std::string xml =
+                (!isStillContainer && !isSingleImageCodec) ? readEmbeddedCameraXml(filePath)
+                                                           : std::string{};
+            vInfo.detectedColorProfile = core::detectLogProfileFromMetadata(metaTags, xml);
+        }
+
         asset.video = std::move(vInfo);
     }
 

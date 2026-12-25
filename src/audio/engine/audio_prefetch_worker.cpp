@@ -99,6 +99,7 @@ void AudioPrefetchWorker::workerLoop(std::stop_token stopToken) {
                 continue; // Concurrent seek occurred while reading sample cursor; retry
             }
             ringBuffer_.requestFlush();
+            mixer_.resetAllMeters();
             nextSampleCursor = sampledPos;
             rate = sampledRate;
             localGen = curGen;

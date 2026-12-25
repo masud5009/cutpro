@@ -40,6 +40,104 @@ ColumnLayout {
         onAccepted: tab.insp.loadCubeLutUrl(selectedFile)
     }
 
+    StudioSectionCard {
+        visible: tab.insp.hasInputColorControls
+        title: "Input Color"
+        iconName: "camera"
+        collapsible: false
+
+        headerRight: [
+            StudioToggle {
+                id: inputColorCompareToggle
+                visible: tab.insp.clipInputColorHasLog || !tab.insp.clipInputColorEnabled
+                checked: tab.insp.clipInputColorEnabled
+                Accessible.name: "Input Color Conversion"
+                onToggled: function(on) { tab.insp.clipInputColorEnabled = on }
+                ToolTip.visible: inputColorCompareHover.hovered
+                ToolTip.delay: 350
+                ToolTip.text: "Toggle input log conversion on or off to compare"
+                HoverHandler { id: inputColorCompareHover }
+            },
+            StudioIconButton {
+                iconName: "reset"
+                buttonSize: 22
+                iconSize: 13
+                enabled: tab.insp.hasCustomClipInputColor
+                tooltipText: "Reset Clip Input Color"
+                onClicked: tab.insp.resetClipInputColor()
+            }
+        ]
+
+        StudioComboBox {
+            id: clipInputColorCombo
+            Layout.fillWidth: true
+            Accessible.name: "Clip Input Color"
+            textRole: "name"
+            model: tab.insp.clipInputColorProfiles
+            displayText: {
+                var choice = tab.insp.clipInputColorChoice
+                if (choice === "mixed") {
+                    return "Mixed (" + tab.insp.inputColorClipCount + " clips)"
+                }
+                var list = tab.insp.clipInputColorProfiles
+                for (var i = 0; i < list.length; ++i) {
+                    if (String(list[i].id) === choice) {
+                        return String(list[i].name)
+                    }
+                }
+                return list.length > 0 ? String(list[0].name) : "From Media File"
+            }
+
+            function syncClipColorIndex() {
+                var list = tab.insp.clipInputColorProfiles
+                var choice = tab.insp.clipInputColorChoice
+                for (var i = 0; i < list.length; ++i) {
+                    if (String(list[i].id) === choice) {
+                        currentIndex = i
+                        return
+                    }
+                }
+                currentIndex = -1
+            }
+
+            Component.onCompleted: syncClipColorIndex()
+            Connections {
+                target: tab.insp
+                function onClipChanged() { clipInputColorCombo.syncClipColorIndex() }
+            }
+
+            onActivated: function(idx) {
+                var list = tab.insp.clipInputColorProfiles
+                if (idx >= 0 && idx < list.length) {
+                    tab.insp.clipInputColorChoice = String(list[idx].id)
+                }
+            }
+        }
+
+        Text {
+            Layout.fillWidth: true
+            visible: text.length > 0
+            text: tab.insp.clipInputColorSummary
+            textFormat: Text.PlainText
+            color: Theme.textMuted
+            font.family: Theme.fontUi
+            font.pixelSize: Theme.sizeMicro
+            wrapMode: Text.WordWrap
+        }
+
+        StudioSlider {
+            visible: tab.insp.clipInputColorHasLog || Math.abs(tab.insp.clipInputColorExposureEv) > 0.0005
+            enabled: tab.insp.clipInputColorEnabled && tab.insp.clipInputColorHasLog
+            label: "Input Exposure"
+            value: tab.insp.clipInputColorExposureEv
+            minVal: -6.0; maxVal: 6.0; defaultValue: 0.0
+            decimals: 2; suffix: " EV"
+            onDragStarted: tab.insp.beginInputColorDrag()
+            onDragEnded: tab.insp.endInputColorDrag()
+            onEdited: function(v) { tab.insp.clipInputColorExposureEv = v }
+        }
+    }
+
     InspectorColorPresets {
         workspace: tab.workspace
     }

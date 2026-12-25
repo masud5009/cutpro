@@ -48,14 +48,16 @@ namespace fs = std::filesystem;
 
 [[nodiscard]] std::string buildClipSampleCacheKey(const core::Clip& clip,
                                                   const fs::path& path,
-                                                  core::MediaKind kind) {
+                                                  core::MediaKind kind,
+                                                  core::EvaluatedInputColor inputColor) {
     std::ostringstream oss;
     oss << clip.id.value() << "|" << pathToUtf8(path) << "|" << static_cast<int>(kind) << "|"
         << clip.sourceIn.value() << "/" << clip.sourceIn.rate().num << ":"
         << clip.sourceIn.rate().den << "|" << clip.duration.value() << "/"
         << clip.duration.rate().num << ":" << clip.duration.rate().den << "|"
         << static_cast<int>(clip.timeRemap.mode) << "|" << clip.timeRemap.rate << "|"
-        << clip.timeRemap.reverse << "|" << clip.timeRemap.speedCurve.keyframeCount();
+        << clip.timeRemap.reverse << "|" << clip.timeRemap.speedCurve.keyframeCount() << "|ic="
+        << core::toString(inputColor.profile) << ":" << inputColor.exposureEv;
     return oss.str();
 }
 
@@ -191,7 +193,7 @@ ColorMatchController::ColorMatchController(ProjectController& projectController,
                 closeMatching();
                 return;
             }
-            recomputeSolvedGradesAndSyncPreview();
+            startAnalysisIfReady();
         }
         Q_EMIT stateChanged();
     });
@@ -878,12 +880,16 @@ void ColorMatchController::startAnalysisIfReady() {
         refSpec.filePath = foundRef->asset->filePath;
         refSpec.mediaKind = foundRef->asset->kind;
         refSpec.clip = *foundRef->clip;
+        refSpec.inputColor =
+            core::resolveClipInputColor(foundRef->asset, foundRef->clip->inputColor);
         const auto focusUs = static_cast<std::int64_t>(
             std::llround(std::max(0.0, referenceTimeSeconds_) * 1000000.0));
         refSpec.focusLocalTime = core::RationalTime{focusUs, core::Rational{1000000, 1}};
 
         std::ostringstream rk;
-        rk << "clip|" << buildClipSampleCacheKey(refSpec.clip, refSpec.filePath, refSpec.mediaKind)
+        rk << "clip|"
+           << buildClipSampleCacheKey(
+                  refSpec.clip, refSpec.filePath, refSpec.mediaKind, refSpec.inputColor)
            << "|t=" << std::llround(referenceTimeSeconds_ * 100.0) << "|g="
            << static_cast<int>(refSpec.clip.colorGrade.enabled) << "|"
            << refSpec.clip.colorGrade.basic.exposure << ","
@@ -903,8 +909,12 @@ void ColorMatchController::startAnalysisIfReady() {
                 return;
             }
             refSpec.filePath = it->second.filePath;
+            refSpec.inputColor = core::EvaluatedInputColor{
+                core::resolveAssetInputColorProfile(it->second), 0.0f};
             refSpec.probeExternalPicture = false;
-            refSpec.cacheKey = "assetpic|" + it->first.value() + "|" + pathToUtf8(refSpec.filePath);
+            refSpec.cacheKey = "assetpic|" + it->first.value() + "|" +
+                               pathToUtf8(refSpec.filePath) + "|" +
+                               std::string(core::toString(refSpec.inputColor.profile));
         } else {
             refSpec.filePath = referencePictureFile_;
             refSpec.probeExternalPicture = true;
@@ -920,6 +930,7 @@ void ColorMatchController::startAnalysisIfReady() {
         ts.clip = *e.clip;
         ts.filePath = e.asset->filePath;
         ts.mediaKind = e.asset->kind;
+        ts.inputColor = core::resolveClipInputColor(e.asset, e.clip->inputColor);
         if (playhead >= e.clip->timelineStart && playhead < e.clip->timelineRange().end()) {
             ts.previewLocalTime = playhead - e.clip->timelineStart;
         } else {
@@ -927,7 +938,8 @@ void ColorMatchController::startAnalysisIfReady() {
                 e.clip->duration.value(),
                 core::Rational{e.clip->duration.rate().num * 2, e.clip->duration.rate().den}};
         }
-        ts.cacheKey = buildClipSampleCacheKey(ts.clip, ts.filePath, ts.mediaKind);
+        ts.cacheKey =
+            buildClipSampleCacheKey(ts.clip, ts.filePath, ts.mediaKind, ts.inputColor);
         targetSpecs.push_back(std::move(ts));
     }
 
@@ -1074,7 +1086,7 @@ void ColorMatchController::workerLoop(std::stop_token threadStop) {
             }
             if (out.errorMessage.isEmpty()) {
                 auto picRes = media::analyzeStillPictureForColorMatch(
-                    job.refSpec.filePath, isPlaying, job.stopToken);
+                    job.refSpec.filePath, isPlaying, job.stopToken, job.refSpec.inputColor);
                 if (!picRes) {
                     if (picRes.error().code == core::ErrorCode::Cancelled || isStopped()) {
                         out.cancelled = true;
@@ -1091,6 +1103,7 @@ void ColorMatchController::workerLoop(std::stop_token threadStop) {
             req.filePath = job.refSpec.filePath;
             req.mediaKind = job.refSpec.mediaKind;
             req.clip = job.refSpec.clip;
+            req.inputColor = job.refSpec.inputColor;
             req.focusLocalTime = job.refSpec.focusLocalTime;
             req.previewLocalTime = job.refSpec.focusLocalTime;
             req.applyClipExistingGrade = true;
@@ -1129,6 +1142,7 @@ void ColorMatchController::workerLoop(std::stop_token threadStop) {
             req.filePath = ts.filePath;
             req.mediaKind = ts.mediaKind;
             req.clip = ts.clip;
+            req.inputColor = ts.inputColor;
             req.previewLocalTime = ts.previewLocalTime;
             req.applyClipExistingGrade = false; // Always measure target's ungraded media!
             req.isPlaybackActive = isPlaying;

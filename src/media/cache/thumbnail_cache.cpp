@@ -32,19 +32,120 @@ ThumbnailCache::~ThumbnailCache() {
 std::string ThumbnailCache::makeCacheKey(const core::AssetId& assetId,
                                          const core::RationalTime& timestamp,
                                          std::uint32_t width,
-                                         std::uint32_t height) {
+                                         std::uint32_t height,
+                                         core::InputColorProfile inputProfile) {
     const auto bucketMs =
         static_cast<std::int64_t>(std::llround(timestamp.toSecondsDouble() * 1000.0));
-    return assetId.value() + "|" + std::to_string(bucketMs) + "|" + std::to_string(width) + "x" +
-           std::to_string(height);
+    std::string key = assetId.value() + "|" + std::to_string(bucketMs) + "|" +
+                      std::to_string(width) + "x" + std::to_string(height);
+    if (core::isLogColorProfile(inputProfile)) {
+        key += "|";
+        key.append(core::toString(inputProfile));
+    }
+    return key;
 }
+
+namespace {
+
+[[nodiscard]] int selectThumbSwsMatrix(core::MatrixCoefficients m) noexcept {
+    switch (m) {
+        case core::MatrixCoefficients::BT601: return SWS_CS_ITU601;
+        case core::MatrixCoefficients::BT2020NCL: return SWS_CS_BT2020;
+        default: return SWS_CS_ITU709;
+    }
+}
+
+void extractLogConvertedThumbnailRgba(const VideoFrame& src,
+                                      std::uint32_t targetWidth,
+                                      std::uint32_t targetHeight,
+                                      core::InputColorProfile inputProfile,
+                                      std::vector<std::uint8_t>& outRgba) {
+    const bool is10Bit = (src.format == VideoPixelFormat::P010LE);
+    const std::size_t bytes = is10Bit ? 2U : 1U;
+    const auto readPlane = [bytes](const std::vector<std::uint8_t>& plane,
+                                   std::size_t offset) noexcept -> float {
+        if (bytes == 1U) {
+            return static_cast<float>(plane[offset]) / 255.0f;
+        }
+        const auto word = static_cast<std::uint32_t>(plane[offset]) |
+                          (static_cast<std::uint32_t>(plane[offset + 1U]) << 8U);
+        return static_cast<float>(word) / 65472.0f;
+    };
+
+    const bool fullRange = (src.colorSpace.range == core::ColorRange::Full);
+    const float maxCode = is10Bit ? 1023.0f : 255.0f;
+    const float codeScale = is10Bit ? 4.0f : 1.0f;
+    const float lumaBlack = fullRange ? 0.0f : 16.0f * codeScale / maxCode;
+    const float lumaGain = fullRange ? 1.0f : maxCode / (219.0f * codeScale);
+    const float chromaZero = 128.0f * codeScale / maxCode;
+    const float chromaGain = fullRange ? 1.0f : maxCode / (224.0f * codeScale);
+
+    float crToR = 1.5748f;
+    float cbToG = 0.187324273f;
+    float crToG = 0.468124273f;
+    float cbToB = 1.8556f;
+    if (src.colorSpace.matrix == core::MatrixCoefficients::BT601) {
+        crToR = 1.402f;
+        cbToG = 0.344136286f;
+        crToG = 0.714136286f;
+        cbToB = 1.772f;
+    } else if (src.colorSpace.matrix == core::MatrixCoefficients::BT2020NCL) {
+        crToR = 1.4746f;
+        cbToG = 0.164553127f;
+        crToG = 0.571353127f;
+        cbToB = 1.8814f;
+    }
+
+    const bool hasAlpha = src.planeA.size() >= static_cast<std::size_t>(src.width) * src.height;
+    outRgba.resize(static_cast<std::size_t>(targetWidth) * targetHeight * 4U);
+
+    auto toByte = [](float v) noexcept -> std::uint8_t {
+        return static_cast<std::uint8_t>(std::clamp(static_cast<int>(std::lround(v * 255.0f)), 0, 255));
+    };
+
+    for (std::uint32_t dy = 0; dy < targetHeight; ++dy) {
+        const std::size_t py = std::min<std::size_t>(
+            src.height - 1U,
+            (static_cast<std::size_t>(dy) * 2U + 1U) * src.height / (2U * targetHeight));
+        const std::size_t rowY = py * src.strideY;
+        const std::size_t rowUV = (py / 2U) * src.strideUV;
+        const std::size_t rowA = py * src.width;
+
+        for (std::uint32_t dx = 0; dx < targetWidth; ++dx) {
+            const std::size_t px = std::min<std::size_t>(
+                src.width - 1U,
+                (static_cast<std::size_t>(dx) * 2U + 1U) * src.width / (2U * targetWidth));
+            const std::size_t uv = rowUV + (px / 2U) * 2U * bytes;
+
+            const float y = (readPlane(src.planeY, rowY + px * bytes) - lumaBlack) * lumaGain;
+            const float cb = (readPlane(src.planeUV, uv) - chromaZero) * chromaGain;
+            const float cr = (readPlane(src.planeUV, uv + bytes) - chromaZero) * chromaGain;
+
+            const core::Vec3 logRgb{
+                y + crToR * cr,
+                y - cbToG * cb - crToG * cr,
+                y + cbToB * cb,
+            };
+            const core::Vec3 rec709 = core::evaluateInputColorTransform(logRgb, inputProfile, 0.0f);
+            const std::size_t outOff =
+                (static_cast<std::size_t>(dy) * targetWidth + dx) * 4U;
+            outRgba[outOff + 0] = toByte(rec709.x);
+            outRgba[outOff + 1] = toByte(rec709.y);
+            outRgba[outOff + 2] = toByte(rec709.z);
+            outRgba[outOff + 3] = hasAlpha ? src.planeA[rowA + px] : std::uint8_t{255};
+        }
+    }
+}
+
+} // namespace
 
 core::Result<std::shared_ptr<const ThumbnailImage>> ThumbnailCache::extractThumbnail(
     const std::filesystem::path& filePath,
     const core::RationalTime& timestamp,
     std::uint32_t targetWidth,
     std::uint32_t targetHeight,
-    std::stop_token stopToken) {
+    std::stop_token stopToken,
+    core::InputColorProfile inputProfile) {
     if (targetWidth == 0 || targetHeight == 0) {
         return core::Err(core::ErrorCode::InvalidArgument,
                          "Thumbnail target dimensions must be > 0");
@@ -72,6 +173,19 @@ core::Result<std::shared_ptr<const ThumbnailImage>> ThumbnailCache::extractThumb
         return core::Err(core::ErrorCode::InvalidState, "Thumbnail extraction cancelled");
     }
 
+    auto thumb = std::make_shared<ThumbnailImage>();
+    thumb->width = targetWidth;
+    thumb->height = targetHeight;
+    thumb->timestamp = timestamp;
+    thumb->inputProfile = core::isLogColorProfile(inputProfile) ? inputProfile
+                                                                : core::InputColorProfile::Rec709;
+
+    if (core::isLogColorProfile(thumb->inputProfile)) {
+        extractLogConvertedThumbnailRgba(
+            src, targetWidth, targetHeight, thumb->inputProfile, thumb->rgbaPixels);
+        return thumb;
+    }
+
     const AVPixelFormat srcFmt =
         (src.format == VideoPixelFormat::P010LE) ? AV_PIX_FMT_P010LE : AV_PIX_FMT_NV12;
 
@@ -89,11 +203,10 @@ core::Result<std::shared_ptr<const ThumbnailImage>> ThumbnailCache::extractThumb
     if (!sws) {
         return core::Err(core::ErrorCode::InvalidState, "sws_getContext failed for thumbnail");
     }
+    const int* coeffs = sws_getCoefficients(selectThumbSwsMatrix(src.colorSpace.matrix));
+    const int srcFull = (src.colorSpace.range == core::ColorRange::Full) ? 1 : 0;
+    (void)sws_setColorspaceDetails(sws.get(), coeffs, srcFull, coeffs, 1, 0, 1 << 16, 1 << 16);
 
-    auto thumb = std::make_shared<ThumbnailImage>();
-    thumb->width = targetWidth;
-    thumb->height = targetHeight;
-    thumb->timestamp = timestamp;
     thumb->rgbaPixels.resize(static_cast<std::size_t>(targetWidth) * targetHeight * 4U);
 
     const std::uint8_t* srcSlice[4] = {
@@ -117,8 +230,9 @@ std::shared_ptr<const ThumbnailImage> ThumbnailCache::getCached(
     const core::AssetId& assetId,
     const core::RationalTime& timestamp,
     std::uint32_t targetWidth,
-    std::uint32_t targetHeight) {
-    const std::string key = makeCacheKey(assetId, timestamp, targetWidth, targetHeight);
+    std::uint32_t targetHeight,
+    core::InputColorProfile inputProfile) {
+    const std::string key = makeCacheKey(assetId, timestamp, targetWidth, targetHeight, inputProfile);
     std::scoped_lock lock(cacheMutex_);
     const auto it = entries_.find(key);
     if (it == entries_.end()) {
@@ -135,7 +249,7 @@ bool ThumbnailCache::putCached(const core::AssetId& assetId,
     }
     const std::size_t bytes = thumb->byteSize();
     const std::string key =
-        makeCacheKey(assetId, thumb->timestamp, thumb->width, thumb->height);
+        makeCacheKey(assetId, thumb->timestamp, thumb->width, thumb->height, thumb->inputProfile);
 
     std::scoped_lock lock(cacheMutex_);
     if (bytes > maxBytes_) {
@@ -166,13 +280,34 @@ bool ThumbnailCache::putCached(const core::AssetId& assetId,
     return true;
 }
 
+void ThumbnailCache::invalidateAsset(const core::AssetId& assetId) {
+    if (assetId.empty()) {
+        return;
+    }
+    const std::string prefix = assetId.value() + "|";
+    std::scoped_lock lock(cacheMutex_);
+    for (auto it = lruKeys_.begin(); it != lruKeys_.end();) {
+        if (it->rfind(prefix, 0) == 0) {
+            if (const auto eIt = entries_.find(*it); eIt != entries_.end()) {
+                const std::size_t b = eIt->second.thumb->byteSize();
+                usedBytes_ = (b <= usedBytes_) ? (usedBytes_ - b) : 0;
+                entries_.erase(eIt);
+            }
+            it = lruKeys_.erase(it);
+        } else {
+            ++it;
+        }
+    }
+}
+
 std::uint64_t ThumbnailCache::requestAsync(const core::AssetId& assetId,
                                            const std::filesystem::path& filePath,
                                            const core::RationalTime& timestamp,
                                            std::uint32_t targetWidth,
                                            std::uint32_t targetHeight,
-                                           ThumbnailCallback callback) {
-    if (const auto hit = getCached(assetId, timestamp, targetWidth, targetHeight);
+                                           ThumbnailCallback callback,
+                                           core::InputColorProfile inputProfile) {
+    if (const auto hit = getCached(assetId, timestamp, targetWidth, targetHeight, inputProfile);
         hit != nullptr) {
         std::uint64_t reqId = 0;
         {
@@ -198,6 +333,7 @@ std::uint64_t ThumbnailCache::requestAsync(const core::AssetId& assetId,
             timestamp,
             targetWidth,
             targetHeight,
+            inputProfile,
             std::move(stopSrc),
             std::move(callback),
         });
@@ -236,8 +372,12 @@ void ThumbnailCache::workerLoop(std::stop_token workerStop) {
 
         const std::stop_token jobToken = job->stopSource.get_token();
         if (!jobToken.stop_requested() && !workerStop.stop_requested()) {
-            auto res = extractThumbnail(
-                job->filePath, job->timestamp, job->targetWidth, job->targetHeight, jobToken);
+            auto res = extractThumbnail(job->filePath,
+                                        job->timestamp,
+                                        job->targetWidth,
+                                        job->targetHeight,
+                                        jobToken,
+                                        job->inputProfile);
             if (res && !jobToken.stop_requested()) {
                 (void)putCached(job->assetId, res.value());
             }

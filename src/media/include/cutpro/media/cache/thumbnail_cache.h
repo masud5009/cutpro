@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cutpro/core/math/log_color_space.h>
 #include <cutpro/core/model/ids.h>
 #include <cutpro/core/result.h>
 #include <cutpro/core/time/rational_time.h>
@@ -25,6 +26,7 @@ struct ThumbnailImage {
     std::uint32_t width = 0;
     std::uint32_t height = 0;
     core::RationalTime timestamp{0, core::Rational{1, 1}};
+    core::InputColorProfile inputProfile = core::InputColorProfile::Rec709;
     std::vector<std::uint8_t> rgbaPixels;
 
     [[nodiscard]] std::size_t byteSize() const noexcept { return rgbaPixels.size(); }
@@ -41,13 +43,15 @@ public:
     ThumbnailCache(const ThumbnailCache&) = delete;
     ThumbnailCache& operator=(const ThumbnailCache&) = delete;
 
-    // Synchronous worker-callable extraction (decodes NV12/P010 at `timestamp` and downscales to small UI thumbnail).
+    // Synchronous worker-callable extraction (decodes NV12/P010 at `timestamp`, applies optional
+    // `inputProfile` log conversion once, and downscales to small UI thumbnail).
     [[nodiscard]] static core::Result<std::shared_ptr<const ThumbnailImage>> extractThumbnail(
         const std::filesystem::path& filePath,
         const core::RationalTime& timestamp,
         std::uint32_t targetWidth = 160,
         std::uint32_t targetHeight = 90,
-        std::stop_token stopToken = {});
+        std::stop_token stopToken = {},
+        core::InputColorProfile inputProfile = core::InputColorProfile::Rec709);
 
     // Schedules off-thread background extraction (fast-path invokes callback with cached hit if already resident).
     std::uint64_t requestAsync(const core::AssetId& assetId,
@@ -55,7 +59,8 @@ public:
                                const core::RationalTime& timestamp,
                                std::uint32_t targetWidth,
                                std::uint32_t targetHeight,
-                               ThumbnailCallback callback);
+                               ThumbnailCallback callback,
+                               core::InputColorProfile inputProfile = core::InputColorProfile::Rec709);
 
     void cancelRequest(std::uint64_t requestId);
 
@@ -63,10 +68,13 @@ public:
         const core::AssetId& assetId,
         const core::RationalTime& timestamp,
         std::uint32_t targetWidth,
-        std::uint32_t targetHeight);
+        std::uint32_t targetHeight,
+        core::InputColorProfile inputProfile = core::InputColorProfile::Rec709);
 
     bool putCached(const core::AssetId& assetId,
                    std::shared_ptr<const ThumbnailImage> thumb);
+
+    void invalidateAsset(const core::AssetId& assetId);
 
     [[nodiscard]] std::size_t maxBytes() const;
     [[nodiscard]] std::size_t usedBytes() const;
@@ -82,6 +90,7 @@ private:
         core::RationalTime timestamp;
         std::uint32_t targetWidth = 160;
         std::uint32_t targetHeight = 90;
+        core::InputColorProfile inputProfile = core::InputColorProfile::Rec709;
         std::stop_source stopSource;
         ThumbnailCallback callback;
     };
@@ -91,10 +100,12 @@ private:
         std::list<std::string>::iterator lruIt;
     };
 
-    [[nodiscard]] static std::string makeCacheKey(const core::AssetId& assetId,
-                                                  const core::RationalTime& timestamp,
-                                                  std::uint32_t width,
-                                                  std::uint32_t height);
+    [[nodiscard]] static std::string makeCacheKey(
+        const core::AssetId& assetId,
+        const core::RationalTime& timestamp,
+        std::uint32_t width,
+        std::uint32_t height,
+        core::InputColorProfile inputProfile = core::InputColorProfile::Rec709);
 
     void workerLoop(std::stop_token workerStop);
 

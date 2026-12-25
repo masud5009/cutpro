@@ -2713,6 +2713,16 @@ template <typename Add>
          }()},
     };
     writeClipVoiceSettings(clip.audioSettings, out["audioSettings"]);
+    if (!clip.inputColor.isDefault()) {
+        Json ic{
+            {"enabled", clip.inputColor.enabled},
+            {"exposureEv", clip.inputColor.exposureEv},
+        };
+        if (clip.inputColor.profileOverride.has_value()) {
+            ic["profileOverride"] = std::string(toString(*clip.inputColor.profileOverride));
+        }
+        out["inputColor"] = std::move(ic);
+    }
     if (clip.reframe != ReframeSettings{}) {
         out["reframe"] = toJson(clip.reframe);
     }
@@ -2814,6 +2824,40 @@ template <typename Add>
     clip.opacity = op.value();
     clip.blendMode = bm.value();
     clip.colorGrade = cg.value();
+
+    if (const auto icIt = j.find("inputColor"); icIt != j.end() && !icIt->is_null()) {
+        if (!icIt->is_object()) {
+            return Err(ErrorCode::ParseError, "Clip.inputColor must be an object");
+        }
+        ClipInputColorSettings ic;
+        if (const auto it = icIt->find("enabled"); it != icIt->end() && !it->is_null()) {
+            if (!it->is_boolean()) {
+                return Err(ErrorCode::ParseError, "ClipInputColorSettings.enabled must be bool");
+            }
+            ic.enabled = it->get<bool>();
+        }
+        if (const auto it = icIt->find("exposureEv"); it != icIt->end() && !it->is_null()) {
+            if (!it->is_number()) {
+                return Err(ErrorCode::ParseError, "ClipInputColorSettings.exposureEv must be number");
+            }
+            const float ev = it->get<float>();
+            ic.exposureEv = std::isfinite(ev) ? std::clamp(ev, -6.0f, 6.0f) : 0.0f;
+        }
+        if (const auto it = icIt->find("profileOverride"); it != icIt->end() && !it->is_null()) {
+            if (!it->is_string()) {
+                return Err(ErrorCode::ParseError,
+                           "ClipInputColorSettings.profileOverride must be string");
+            }
+            const auto parsed = parseInputColorProfile(it->get<std::string>());
+            if (!parsed.has_value()) {
+                return Err(ErrorCode::ParseError,
+                           "Unknown ClipInputColorSettings.profileOverride: " +
+                               it->get<std::string>());
+            }
+            ic.profileOverride = *parsed;
+        }
+        clip.inputColor = ic;
+    }
 
     if (const auto lgIt = j.find("linkGroupId"); lgIt != j.end() && !lgIt->is_null()) {
         if (!lgIt->is_string()) return Err(ErrorCode::ParseError, "Clip.linkGroupId must be string");
@@ -3356,7 +3400,7 @@ template <typename E, std::size_t N>
          }},
     };
     if (asset.video.has_value()) {
-        out["video"] = Json{
+        Json vj{
             {"width", asset.video->width},
             {"height", asset.video->height},
             {"nominalFps", toJson(asset.video->nominalFps)},
@@ -3366,6 +3410,13 @@ template <typename E, std::size_t N>
             {"colorSpace", toJson(asset.video->colorSpace)},
             {"rotationDegrees", asset.video->rotationDegrees},
         };
+        if (asset.video->detectedColorProfile != InputColorProfile::Rec709) {
+            vj["detectedColorProfile"] = std::string(toString(asset.video->detectedColorProfile));
+        }
+        out["video"] = std::move(vj);
+    }
+    if (asset.inputColorProfile != InputColorProfile::Auto) {
+        out["inputColorProfile"] = std::string(toString(asset.inputColorProfile));
     }
     if (asset.audio.has_value()) {
         out["audio"] = Json{
@@ -3471,6 +3522,22 @@ template <typename E, std::size_t N>
             rotDeg = rotIt->get<int>();
         }
 
+        InputColorProfile detectedProfile = InputColorProfile::Rec709;
+        if (const auto detIt = vIt->find("detectedColorProfile");
+            detIt != vIt->end() && !detIt->is_null()) {
+            if (!detIt->is_string()) {
+                return Err(ErrorCode::ParseError,
+                           "VideoStreamInfo.detectedColorProfile must be string");
+            }
+            const auto parsed = parseInputColorProfile(detIt->get<std::string>());
+            if (!parsed.has_value()) {
+                return Err(ErrorCode::ParseError,
+                           "Unknown VideoStreamInfo.detectedColorProfile: " +
+                               detIt->get<std::string>());
+            }
+            detectedProfile = *parsed;
+        }
+
         asset.video = VideoStreamInfo{
             static_cast<std::uint32_t>(w.value()),
             static_cast<std::uint32_t>(h.value()),
@@ -3480,7 +3547,20 @@ template <typename E, std::size_t N>
             cod.value(),
             cs.value(),
             rotDeg,
+            detectedProfile,
         };
+    }
+
+    if (const auto icpIt = j.find("inputColorProfile"); icpIt != j.end() && !icpIt->is_null()) {
+        if (!icpIt->is_string()) {
+            return Err(ErrorCode::ParseError, "MediaAsset.inputColorProfile must be string");
+        }
+        const auto parsed = parseInputColorProfile(icpIt->get<std::string>());
+        if (!parsed.has_value()) {
+            return Err(ErrorCode::ParseError,
+                       "Unknown MediaAsset.inputColorProfile: " + icpIt->get<std::string>());
+        }
+        asset.inputColorProfile = *parsed;
     }
 
     if (const auto aIt = j.find("audio"); aIt != j.end() && !aIt->is_null()) {

@@ -64,6 +64,9 @@ public:
         WaveformPeaksRole,
         FolderIdRole,
         MissingRole,
+        InputColorProfileRole,
+        InputColorLabelRole,
+        InputColorBadgeRole,
     };
     Q_ENUM(Roles)
 
@@ -133,6 +136,7 @@ private:
         double proxyProgress = 0.0;
         std::uint64_t activeProxyJobId = 0;
         std::filesystem::path file; // That the picture and the waveform were asked for
+        core::InputColorProfile renderedProfile = core::InputColorProfile::Rec709;
     };
 
     struct Previews {

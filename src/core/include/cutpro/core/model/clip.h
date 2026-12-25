@@ -114,6 +114,7 @@ struct Clip {
     Transform2D transform;
     AnimatableProperty<float> opacity{1.0f};
     BlendMode blendMode = BlendMode::Normal;
+    ClipInputColorSettings inputColor{};
     ColorGrade colorGrade;
     std::vector<Mask> masks;
     std::vector<EffectInstance> effects;
@@ -161,5 +162,17 @@ struct Clip {
 [[nodiscard]] bool isMatteCacheValidForClip(const Clip& clip,
                                             const MediaAsset& asset,
                                             std::string_view expectedModelId = {});
+
+// Resolves a clip's effective input colour conversion (`MediaAsset` setting + metadata + clip override).
+[[nodiscard]] inline EvaluatedInputColor resolveClipInputColor(
+    const MediaAsset* asset,
+    const ClipInputColorSettings& clipSettings) noexcept {
+    const InputColorProfile assetSetting =
+        (asset != nullptr) ? asset->inputColorProfile : InputColorProfile::Rec709;
+    const InputColorProfile detected =
+        (asset != nullptr && asset->video.has_value()) ? asset->video->detectedColorProfile
+                                                       : InputColorProfile::Rec709;
+    return resolveEffectiveInputColor(assetSetting, detected, clipSettings);
+}
 
 } // namespace cutpro::core
