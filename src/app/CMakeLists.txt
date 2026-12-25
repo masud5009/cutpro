@@ -26,6 +26,8 @@ add_library(cutpro_app_logic STATIC
     controllers/export_options_model.cpp
     controllers/export_controller.h
     controllers/export_controller.cpp
+    controllers/export_queue_controller.h
+    controllers/export_queue_controller.cpp
     controllers/favorites_controller.h
     controllers/favorites_controller.cpp
     controllers/font_controller.h
@@ -209,6 +211,7 @@ qt_add_qml_module(cutpro_app
         qml/PasteAttributesDialog.qml
         qml/ShortcutsDialog.qml
         qml/ExportDialog.qml
+        qml/ExportQueueDialog.qml
         qml/ExportOptionsPanel.qml
         qml/ExportShareCard.qml
         qml/ConvertDialog.qml

@@ -168,13 +168,17 @@ private:
 }
 
 [[nodiscard]] inline bool atomicMoveReplace(const std::filesystem::path& tempPath,
-                                     const std::filesystem::path& finalPath) noexcept {
+                                     const std::filesystem::path& finalPath,
+                                     bool allowReplace = true) noexcept {
 #ifdef _WIN32
-    return MoveFileExW(tempPath.c_str(),
-                       finalPath.c_str(),
-                       MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) != 0;
+    const DWORD flags =
+        MOVEFILE_WRITE_THROUGH | (allowReplace ? MOVEFILE_REPLACE_EXISTING : 0);
+    return MoveFileExW(tempPath.c_str(), finalPath.c_str(), flags) != 0;
 #else
     std::error_code ec;
+    if (!allowReplace && std::filesystem::exists(finalPath, ec)) {
+        return false;
+    }
     std::filesystem::rename(tempPath, finalPath, ec);
     return !ec;
 #endif

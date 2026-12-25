@@ -9,6 +9,7 @@
 #include "controllers/color_preset_controller.h"
 #include "controllers/convert_controller.h"
 #include "controllers/export_controller.h"
+#include "controllers/export_queue_controller.h"
 #include "controllers/favorites_controller.h"
 #include "controllers/font_controller.h"
 #include "controllers/image_studio_controller.h"
@@ -56,6 +57,7 @@ class AppWorkspace : public QObject {
     Q_PROPERTY(cutpro::app::InspectorModel* inspector READ inspector CONSTANT)
     Q_PROPERTY(cutpro::app::KeyframeGraphModel* keyframeGraph READ keyframeGraph CONSTANT)
     Q_PROPERTY(cutpro::app::ExportController* exporter READ exporter CONSTANT)
+    Q_PROPERTY(cutpro::app::ExportQueueController* exportQueue READ exportQueue CONSTANT)
     Q_PROPERTY(cutpro::app::ConvertController* converter READ converter CONSTANT)
     Q_PROPERTY(cutpro::app::ShareController* sharing READ sharing CONSTANT)
     Q_PROPERTY(cutpro::app::TemplateController* templates READ templates CONSTANT)
@@ -97,6 +99,7 @@ public:
     [[nodiscard]] InspectorModel* inspector() noexcept { return &inspectorModel_; }
     [[nodiscard]] KeyframeGraphModel* keyframeGraph() noexcept { return &keyframeGraphModel_; }
     [[nodiscard]] ExportController* exporter() noexcept { return &exportController_; }
+    [[nodiscard]] ExportQueueController* exportQueue() noexcept { return &exportQueueController_; }
     [[nodiscard]] ConvertController* converter() noexcept { return &convertController_; }
     [[nodiscard]] ShareController* sharing() noexcept { return &shareController_; }
     [[nodiscard]] TemplateController* templates() noexcept { return &templateController_; }
@@ -168,6 +171,7 @@ private:
     ShortcutController shortcutController_;
     FavoritesController favoritesController_;
     PerformanceController performanceController_;
+    ExportQueueController exportQueueController_;
     PreviewRenderController previewRenderController_;
     MediaBrowserModel mediaBrowserModel_;
     ProjectFilesController projectFilesController_;

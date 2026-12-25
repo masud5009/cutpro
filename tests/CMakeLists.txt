@@ -201,6 +201,7 @@ endif()
 add_executable(cutpro_export_tests
     export/export_pipeline_test.cpp
     export/export_suite_test.cpp
+    export/export_queue_store_test.cpp
     export/still_image_test.cpp
     export/stock_media_test.cpp
     export/preview_render_test.cpp
@@ -241,6 +242,7 @@ add_executable(cutpro_app_tests
     app/app_mvp_workflow_test.cpp
     app/image_studio_test.cpp
     app/export_studio_test.cpp
+    app/export_queue_app_test.cpp
     app/color_match_app_test.cpp
     app/color_preset_app_test.cpp
     app/log_color_app_test.cpp

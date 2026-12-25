@@ -16,6 +16,16 @@ Window {
     title: "CutPro  —  " + root.workspace.project.projectName + (root.workspace.project.isDirty ? " *" : "")
     color: Theme.bgCanvas
 
+    property bool allowCloseDuringExport: false
+
+    onClosing: function(close) {
+        if (!root.allowCloseDuringExport &&
+            (root.workspace.exporter.isExporting || root.workspace.exportQueue.isWorking)) {
+            close.accepted = false
+            closeExportConfirmDialog.open()
+        }
+    }
+
     FileDialog {
         id: openProjectDialog
         title: "Open CutPro Project"
@@ -163,6 +173,9 @@ Window {
             onRequestOpenExportDialog: {
                 exportDialog.open()
             }
+            onRequestOpenExportQueue: {
+                exportQueueDialog.open()
+            }
             onRequestOpenConvertDialog: convertDialog.open()
             onRequestMissingFiles: missingFilesDialog.open()
             onRequestCollect: collectProjectDialog.open()
@@ -212,6 +225,89 @@ Window {
                     fontPixelSize: Theme.sizeSection
                     text: "Discard"
                     onClicked: root.workspace.project.discardRecovery()
+                }
+            }
+        }
+
+        // Restored Export Queue Banner (offered on startup, never starts without confirmation)
+        Rectangle {
+            Layout.fillWidth: true
+            Layout.preferredHeight: 34
+            visible: root.workspace.exportQueue.hasSavedQueuePrompt ||
+                     root.workspace.exportQueue.damagedQueueNotice.length > 0
+            color: root.workspace.exportQueue.damagedQueueNotice.length > 0
+                   ? Theme.warningSubtle : Theme.accentSubtle
+            border.color: root.workspace.exportQueue.damagedQueueNotice.length > 0
+                          ? Theme.warning : Theme.accentBorder
+            border.width: 1
+
+            RowLayout {
+                anchors.fill: parent
+                anchors.leftMargin: 12
+                anchors.rightMargin: 12
+                spacing: 8
+
+                StudioIcon {
+                    name: root.workspace.exportQueue.damagedQueueNotice.length > 0 ? "warning" : "export"
+                    size: 14
+                    iconColor: root.workspace.exportQueue.damagedQueueNotice.length > 0
+                               ? Theme.warning : Theme.accent
+                }
+
+                Text {
+                    text: root.workspace.exportQueue.damagedQueueNotice.length > 0
+                          ? root.workspace.exportQueue.damagedQueueNotice
+                          : root.workspace.exportQueue.savedQueuePromptText
+                    color: Theme.textPrimary
+                    font.family: Theme.fontUi
+                    font.pixelSize: Theme.sizeBody
+                    elide: Text.ElideMiddle
+                    Layout.fillWidth: true
+                }
+
+                StudioButton {
+                    visible: root.workspace.exportQueue.hasSavedQueuePrompt &&
+                             root.workspace.exportQueue.waitingCount > 0
+                    primary: true
+                    controlHeight: 24
+                    fontPixelSize: Theme.sizeSection
+                    text: "Continue"
+                    onClicked: root.workspace.exportQueue.continueQueue()
+                }
+
+                StudioButton {
+                    visible: root.workspace.exportQueue.hasSavedQueuePrompt &&
+                             root.workspace.exportQueue.interruptedCount > 0
+                    primary: root.workspace.exportQueue.waitingCount === 0
+                    controlHeight: 24
+                    fontPixelSize: Theme.sizeSection
+                    text: "Retry Interrupted"
+                    onClicked: root.workspace.exportQueue.retryInterruptedAndContinue()
+                }
+
+                StudioButton {
+                    visible: root.workspace.exportQueue.hasSavedQueuePrompt
+                    controlHeight: 24
+                    fontPixelSize: Theme.sizeSection
+                    text: "Open Queue"
+                    onClicked: exportQueueDialog.open()
+                }
+
+                StudioButton {
+                    visible: root.workspace.exportQueue.hasSavedQueuePrompt
+                    controlHeight: 24
+                    fontPixelSize: Theme.sizeSection
+                    text: "Clear"
+                    onClicked: root.workspace.exportQueue.clearSavedQueue()
+                }
+
+                StudioButton {
+                    visible: root.workspace.exportQueue.damagedQueueNotice.length > 0 &&
+                             !root.workspace.exportQueue.hasSavedQueuePrompt
+                    controlHeight: 24
+                    fontPixelSize: Theme.sizeSection
+                    text: "Dismiss"
+                    onClicked: root.workspace.exportQueue.dismissDamagedNotice()
                 }
             }
         }
@@ -333,6 +429,51 @@ Window {
         onMissingFilesRequested: {
             exportDialog.close()
             missingFilesDialog.open()
+        }
+        onOpenQueueRequested: {
+            exportDialog.close()
+            exportQueueDialog.open()
+        }
+    }
+
+    ExportQueueDialog {
+        id: exportQueueDialog
+        anchors.centerIn: Overlay.overlay
+        workspace: root.workspace
+    }
+
+    StudioDialog {
+        id: closeExportConfirmDialog
+        title: "Export in Progress"
+        iconName: "warning"
+        subtitle: "An export is still running. Closing CutPro now will interrupt the current export, and waiting queue items will be saved for next time."
+        width: 460
+
+        RowLayout {
+            Layout.fillWidth: true
+            spacing: 8
+
+            Item { Layout.fillWidth: true }
+
+            StudioButton {
+                text: "Keep Exporting"
+                primary: true
+                controlHeight: 30
+                onClicked: closeExportConfirmDialog.close()
+            }
+
+            StudioButton {
+                text: "Stop Export and Close"
+                danger: true
+                controlHeight: 30
+                onClicked: {
+                    closeExportConfirmDialog.close()
+                    root.allowCloseDuringExport = true
+                    root.workspace.exportQueue.interruptForAppClose()
+                    root.workspace.exporter.cancelExport()
+                    root.close()
+                }
+            }
         }
     }
 

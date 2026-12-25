@@ -70,6 +70,9 @@ public:
     [[nodiscard]] const QString& finishedFile() const noexcept { return finishedFile_; }
     // Another job that needs the encoder; exports wait until it is over
     void setBusyCheck(std::function<bool()> busy) { otherJob_ = std::move(busy); }
+    void setPathReservedCheck(std::function<bool(const std::filesystem::path&)> check) {
+        pathReserved_ = std::move(check);
+    }
 
     // While the window is open the choices follow the project and are checked on this computer.
     Q_INVOKABLE void openWindow();
@@ -134,6 +137,7 @@ private:
 
     ExportOptionsModel options_{QStringLiteral("Same as project")};
     std::function<bool()> otherJob_;
+    std::function<bool(const std::filesystem::path&)> pathReserved_;
     bool windowOpen_ = false;
     bool replacesFile_ = false;
     QString remainingText_;

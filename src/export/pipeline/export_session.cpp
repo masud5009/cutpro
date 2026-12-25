@@ -20,8 +20,10 @@
 #include <array>
 #include <chrono>
 #include <cstring>
+#include <set>
 #include <system_error>
 #include <unordered_map>
+#include <variant>
 #include <vector>
 
 extern "C" {
@@ -62,7 +64,8 @@ void ExportSession::wait() {
 bool ExportSession::startAsync(std::shared_ptr<const core::SequenceSnapshot> snapshot,
                                ExportSettings settings,
                                ExportProgressCallback onProgress,
-                               ExportCompletionCallback onComplete) {
+                               ExportCompletionCallback onComplete,
+                               ExportRuntimeHooks hooks) {
     if (running_.exchange(true, std::memory_order_acq_rel)) {
         return false;
     }
@@ -72,10 +75,11 @@ bool ExportSession::startAsync(std::shared_ptr<const core::SequenceSnapshot> sna
                             snap = std::move(snapshot),
                             cfg = std::move(settings),
                             progCb = std::move(onProgress),
-                            doneCb = std::move(onComplete)](std::stop_token st) mutable {
+                            doneCb = std::move(onComplete),
+                            rtHooks = std::move(hooks)](std::stop_token st) mutable {
         core::Result<ExportResult> result =
             (snap != nullptr)
-                ? ExportSession::run(*snap, cfg, progCb, st)
+                ? ExportSession::run(*snap, cfg, progCb, st, rtHooks)
                 : core::Err(core::ErrorCode::InvalidArgument, "Null SequenceSnapshot");
         running_.store(false, std::memory_order_release);
         if (doneCb) {
@@ -88,9 +92,10 @@ bool ExportSession::startAsync(std::shared_ptr<const core::SequenceSnapshot> sna
 core::Result<ExportResult> ExportSession::run(const core::SequenceSnapshot& snapshot,
                                               const ExportSettings& settings,
                                               const ExportProgressCallback& onProgress,
-                                              std::stop_token stopToken) {
+                                              std::stop_token stopToken,
+                                              const ExportRuntimeHooks& hooks) {
     if (settings.maxFileBytes == 0) {
-        return runOnce(snapshot, settings, onProgress, stopToken, nullptr);
+        return runOnce(snapshot, settings, onProgress, stopToken, hooks, nullptr);
     }
     constexpr int kAttempts = 3;
     ExportSettings current = settings;
@@ -103,7 +108,12 @@ core::Result<ExportResult> ExportSession::run(const core::SequenceSnapshot& snap
                 onProgress(numbered);
             }
         };
-        auto result = runOnce(snapshot, current, report, stopToken, attempt < kAttempts ? &tooLarge : nullptr);
+        auto result = runOnce(snapshot,
+                              current,
+                              report,
+                              stopToken,
+                              hooks,
+                              attempt < kAttempts ? &tooLarge : nullptr);
         if (tooLarge == 0) {
             if (result) {
                 result->withinMaxFileBytes = result->fileBytes <= settings.maxFileBytes;
@@ -116,10 +126,101 @@ core::Result<ExportResult> ExportSession::run(const core::SequenceSnapshot& snap
     }
 }
 
+namespace {
+
+[[nodiscard]] std::optional<std::filesystem::path> findFirstMissingMediaFile(
+    const core::SequenceSnapshot& rootSnapshot,
+    const core::TimeRange& rootRange,
+    bool doVideo,
+    bool doAudio,
+    const std::function<std::filesystem::path(const core::MediaAsset&)>& resolveOriginalPath) {
+    std::set<core::SequenceId> visited;
+    std::set<core::AssetId> checkedAssets;
+
+    auto scanSeq = [&](auto& self,
+                       const core::SequenceSnapshot& seq,
+                       const std::optional<core::TimeRange>& activeSpan)
+        -> std::optional<std::filesystem::path> {
+        if (!visited.insert(seq.id()).second) {
+            return std::nullopt;
+        }
+        const bool anySoloAudio = std::any_of(
+            seq.tracks().begin(), seq.tracks().end(), [](const core::TrackSnapshot& t) {
+                return t.solo();
+            });
+
+        for (const core::TrackSnapshot& track : seq.tracks()) {
+            const bool trackUsedForVideo =
+                doVideo && track.type() == core::TrackType::Video && track.visible();
+            const bool trackAudible =
+                !track.muted() && (!anySoloAudio || track.solo());
+            const bool trackUsedForAudio = doAudio && trackAudible;
+            if (!trackUsedForVideo && !trackUsedForAudio) {
+                continue;
+            }
+
+            const auto checkClip = [&](const core::Clip& clip)
+                -> std::optional<std::filesystem::path> {
+                if (!clip.enabled) {
+                    return std::nullopt;
+                }
+                if (const auto* mediaSrc = std::get_if<core::MediaClipSource>(&clip.source)) {
+                    if (!checkedAssets.insert(mediaSrc->assetId).second) {
+                        return std::nullopt;
+                    }
+                    const core::MediaAsset* asset = seq.findAsset(mediaSrc->assetId);
+                    if (asset == nullptr) {
+                        return std::filesystem::path(mediaSrc->assetId.value());
+                    }
+                    const bool needsAsset =
+                        (trackUsedForVideo && asset->video.has_value()) ||
+                        (trackUsedForAudio && asset->audio.has_value());
+                    if (!needsAsset) {
+                        return std::nullopt;
+                    }
+                    const std::filesystem::path origPath = resolveOriginalPath(*asset);
+                    std::error_code ec;
+                    if (origPath.empty() || !std::filesystem::exists(origPath, ec)) {
+                        return origPath.empty() ? asset->filePath : origPath;
+                    }
+                } else if (const auto* seqSrc =
+                               std::get_if<core::SequenceClipSource>(&clip.source)) {
+                    if (const auto nested = seq.findNestedSequence(seqSrc->sequenceId)) {
+                        if (auto missing = self(self, *nested, std::nullopt)) {
+                            return missing;
+                        }
+                    }
+                }
+                return std::nullopt;
+            };
+
+            if (activeSpan.has_value()) {
+                for (const core::Clip* clip : track.activeClipsInRange(*activeSpan)) {
+                    if (auto missing = checkClip(*clip)) {
+                        return missing;
+                    }
+                }
+            } else {
+                for (const core::Clip& clip : track.clips()) {
+                    if (auto missing = checkClip(clip)) {
+                        return missing;
+                    }
+                }
+            }
+        }
+        return std::nullopt;
+    };
+
+    return scanSeq(scanSeq, rootSnapshot, rootRange);
+}
+
+} // namespace
+
 core::Result<ExportResult> ExportSession::runOnce(const core::SequenceSnapshot& snapshot,
                                                   const ExportSettings& settings,
                                                   const ExportProgressCallback& onProgress,
                                                   std::stop_token stopToken,
+                                                  const ExportRuntimeHooks& hooks,
                                                   std::uint64_t* tooLargeBytes) {
     const auto tStart = std::chrono::steady_clock::now();
     auto elapsedSecNow = [&]() -> double {
@@ -179,13 +280,30 @@ core::Result<ExportResult> ExportSession::runOnce(const core::SequenceSnapshot& 
                                   elapsedSecNow()});
     }
 
+    if (!settings.allowOverwrite) {
+        std::error_code existsEc;
+        if (std::filesystem::exists(settings.outputPath, existsEc)) {
+            return core::Err(core::ErrorCode::AlreadyExists,
+                             "The output file already exists: " +
+                                 toUtf8Path(settings.outputPath.filename()));
+        }
+    }
+
     std::error_code dirEc;
     if (const auto parent = settings.outputPath.parent_path(); !parent.empty()) {
         std::filesystem::create_directories(parent, dirEc);
-        std::error_code spaceEc;
-        const auto space = std::filesystem::space(parent, spaceEc);
+        std::optional<std::uint64_t> availBytes;
+        if (hooks.queryAvailableBytes) {
+            availBytes = hooks.queryAvailableBytes(parent);
+        } else {
+            std::error_code spaceEc;
+            const auto space = std::filesystem::space(parent, spaceEc);
+            if (!spaceEc) {
+                availBytes = space.available;
+            }
+        }
         const std::uint64_t needed = estimatedBytes(settings, exportDuration.toSecondsDouble());
-        if (!spaceEc && space.available < needed + needed / 10) {
+        if (availBytes.has_value() && *availBytes < needed + needed / 10) {
             return core::Err(core::ErrorCode::IoError,
                              "Not enough free space: this export needs about " +
                                  std::to_string(needed / 1'000'000ULL + 1ULL) + " MB");
@@ -202,6 +320,33 @@ core::Result<ExportResult> ExportSession::runOnce(const core::SequenceSnapshot& 
             allResolvedNonProxy = false;
         }
         return resolved.path;
+    };
+
+    if (settings.failOnMissingMedia) {
+        if (auto rangeRes = core::TimeRange::make(exportStart, exportDuration);
+            rangeRes.hasValue()) {
+            if (auto missing = findFirstMissingMediaFile(
+                    snapshot, rangeRes.value(), doVideo, doAudio, resolveOriginalMediaPath)) {
+                const std::string name = missing->has_filename()
+                                             ? toUtf8Path(missing->filename())
+                                             : toUtf8Path(*missing);
+                return core::Err(core::ErrorCode::NotFound,
+                                 "Missing media file: " + name);
+            }
+        }
+    }
+
+    auto maybeThrottleForPlayback = [&]() {
+        if (hooks.shouldThrottle && hooks.shouldThrottle()) {
+            const int totalMs = std::clamp(hooks.throttleSleepMs, 1, 200);
+            for (int slept = 0; slept < totalMs && !stopToken.stop_requested(); slept += 5) {
+                if (!hooks.shouldThrottle()) {
+                    break;
+                }
+                std::this_thread::sleep_for(
+                    std::chrono::milliseconds(std::min(5, totalMs - slept)));
+            }
+        }
     };
 
     // Declare `tempGuard` BEFORE `outFmt` so Windows file handle closes prior to temp removal!
@@ -562,6 +707,10 @@ core::Result<ExportResult> ExportSession::runOnce(const core::SequenceSnapshot& 
             if (stopToken.stop_requested()) {
                 return core::Err(core::ErrorCode::InvalidState, "Export cancelled");
             }
+            maybeThrottleForPlayback();
+            if (stopToken.stop_requested()) {
+                return core::Err(core::ErrorCode::InvalidState, "Export cancelled");
+            }
 
             const core::RationalTime timelineTime =
                 exportStart + core::RationalTime{frameIdx, fps};
@@ -646,6 +795,12 @@ core::Result<ExportResult> ExportSession::runOnce(const core::SequenceSnapshot& 
             if (stopToken.stop_requested()) {
                 return core::Err(core::ErrorCode::InvalidState, "Export cancelled");
             }
+            if (!doVideo) {
+                maybeThrottleForPlayback();
+                if (stopToken.stop_requested()) {
+                    return core::Err(core::ErrorCode::InvalidState, "Export cancelled");
+                }
+            }
             if (!pumpNextAudioChunkAndEncode(false)) {
                 return core::Err(core::ErrorCode::InvalidState, "Audio encode/mux failed");
             }
@@ -689,9 +844,15 @@ core::Result<ExportResult> ExportSession::runOnce(const core::SequenceSnapshot& 
     }
 
     tempGuard.disarm();
-    if (!atomicMoveReplace(tempPath, settings.outputPath)) {
+    if (!atomicMoveReplace(tempPath, settings.outputPath, settings.allowOverwrite)) {
         std::error_code rmEc;
         std::filesystem::remove(tempPath, rmEc);
+        std::error_code existsEc;
+        if (!settings.allowOverwrite && std::filesystem::exists(settings.outputPath, existsEc)) {
+            return core::Err(core::ErrorCode::AlreadyExists,
+                             "The output file already exists: " +
+                                 toUtf8Path(settings.outputPath.filename()));
+        }
         return core::Err(core::ErrorCode::IoError,
                          "Atomic rename of exported temp file to outputPath failed");
     }

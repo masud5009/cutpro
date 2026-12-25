@@ -243,9 +243,15 @@ void ExportController::refreshDefaultOutputPath() {
         baseDir = QDir::tempPath();
     }
     const QString stem = fileNameOf(projectController_.projectName(), QStringLiteral("CutPro")) + QStringLiteral("_export");
-    // An earlier export stays
+    auto isTaken = [this](const QString& candidate) {
+        if (QFileInfo::exists(candidate)) {
+            return true;
+        }
+        return pathReserved_ && pathReserved_(toFsPath(candidate));
+    };
+    // An earlier export or queued item stays untouched
     QString fullPath = QDir(baseDir).filePath(stem + recommendedExtension());
-    for (int n = 2; n < 1000 && QFileInfo::exists(fullPath); ++n) {
+    for (int n = 2; n < 1000 && isTaken(fullPath); ++n) {
         fullPath = QDir(baseDir).filePath(QStringLiteral("%1_%2%3").arg(stem).arg(n).arg(recommendedExtension()));
     }
     setOutputFilePath(QDir::toNativeSeparators(fullPath));
@@ -317,10 +323,13 @@ bool ExportController::startExport() {
     }
 
     if (otherJob_ && otherJob_()) {
-        return refuse(QStringLiteral("Files are being converted. Wait until they are done, or stop them."));
+        return refuse(QStringLiteral("Another export or conversion is running. Add this export to the queue, or wait until it is done."));
     }
     if (outputFilePath_.trimmed().isEmpty()) {
         return refuse(QStringLiteral("Choose where to save the file."));
+    }
+    if (pathReserved_ && pathReserved_(toFsPath(outputFilePath_))) {
+        return refuse(QStringLiteral("Another entry in the export queue already uses this file name. Choose a different name."));
     }
     const auto snapshot = projectController_.snapshotPublisher().acquire();
     if (!snapshot || snapshot->totalDuration().value() <= 0) {

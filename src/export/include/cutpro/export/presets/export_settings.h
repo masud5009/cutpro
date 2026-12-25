@@ -71,6 +71,8 @@ struct ExportSettings {
     bool previewFromProxies = false; // Only together with `forPreview`
     bool includeAudio = true;
     bool fastStart = true; // Relocates MP4/MOV/M4A moov atom to front for instant web/player start
+    bool allowOverwrite = true; // False refuses to replace an existing file on disk
+    bool failOnMissingMedia = false; // True fails when a clip's original media file is missing on disk
 
     [[nodiscard]] bool hasVideo() const noexcept {
         return (container == ExportContainer::Mp4 || container == ExportContainer::Mov) &&

@@ -38,6 +38,9 @@ Rectangle {
                 Layout.fillWidth: true
                 Layout.fillHeight: true
                 implicitWidth: pillRow.implicitWidth + 14
+                Accessible.role: Accessible.Button
+                Accessible.name: segPill.lblText
+                Accessible.onPressAction: if (root.enabled) root.selected(segPill.itemVal)
                 radius: Theme.radiusBadge
                 color: segPill.isCur
                        ? Theme.bgHover

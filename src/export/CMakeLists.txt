@@ -2,6 +2,7 @@ add_library(cutpro_export STATIC
     export_module.cpp
     presets/export_options.cpp
     presets/export_preset_registry.cpp
+    queue/export_queue_store.cpp
     encoders/encoder_support.cpp
     encoders/hw_sw_encoder_selector.cpp
     pipeline/export_session.cpp
@@ -27,6 +28,7 @@ target_link_libraries(cutpro_export
         cutpro::ai
     PRIVATE
         cutpro::ffmpeg
+        nlohmann_json::nlohmann_json
 )
 
 if(WIN32)

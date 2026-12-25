@@ -15,6 +15,7 @@ Rectangle {
     signal requestMissingFiles()
     signal requestCollect()
     signal requestOpenExportDialog()
+    signal requestOpenExportQueue()
     // For what the main window does by the id of its shortcut
     signal actionRequested(string actionId)
 
@@ -138,6 +139,12 @@ Rectangle {
             text: "Export Video / Audio..."
             keys: bar.workspace.shortcuts.labels["project.export"]
             onTriggered: bar.requestOpenExportDialog()
+        }
+        StudioMenuItem {
+            text: bar.workspace.exportQueue.totalCount > 0
+                  ? "Export Queue (" + bar.workspace.exportQueue.totalCount + ")..."
+                  : "Export Queue..."
+            onTriggered: bar.requestOpenExportQueue()
         }
         StudioMenuItem {
             text: "Convert or Compress Files..."
@@ -494,6 +501,18 @@ Rectangle {
                 activeState: bar.workspace.audioMixer.panelVisible
                 tooltipText: bar.withKeys("Toggle Audio Mixer & DSP Rack", "view.mixer")
                 onClicked: bar.workspace.audioMixer.togglePanel()
+            }
+
+            StudioButton {
+                visible: bar.workspace.exportQueue.totalCount > 0
+                activeState: bar.workspace.exportQueue.isWorking
+                controlHeight: 28
+                fontPixelSize: Theme.sizeSection
+                text: bar.workspace.exportQueue.isWorking
+                      ? "Queue " + Math.round(bar.workspace.exportQueue.currentProgress * 100) + "%"
+                      : "Queue (" + bar.workspace.exportQueue.totalCount + ")"
+                tooltipText: bar.workspace.exportQueue.headerStatusText
+                onClicked: bar.requestOpenExportQueue()
             }
 
             StudioButton {

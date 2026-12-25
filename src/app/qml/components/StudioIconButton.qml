@@ -17,6 +17,7 @@ Button {
     implicitWidth: ibtn.buttonSize
     implicitHeight: ibtn.buttonSize
     hoverEnabled: true
+    Accessible.name: ibtn.tooltipText.length > 0 ? ibtn.tooltipText : ibtn.iconName
 
     ToolTip.visible: ibtn.hovered && ibtn.tooltipText.length > 0
     ToolTip.delay: 320

@@ -51,25 +51,43 @@ AppWorkspace::AppWorkspace(std::filesystem::path appDataRoot, QObject* parent)
       shortcutController_(projectController_.appDataRoot()),
       favoritesController_(projectController_.appDataRoot()),
       performanceController_(projectController_, mediaBinModel_, playbackController_, bgRemovalController_.matteCache()),
+      exportQueueController_(projectController_, playbackController_, exportController_, performanceController_),
       previewRenderController_(projectController_, playbackController_, timelineController_),
       mediaBrowserModel_(projectController_, mediaBinModel_),
       projectFilesController_(projectController_, mediaBinModel_, playbackController_, fontController_, imageStudioController_) {
     playbackController_.setAlphaMatteCache(bgRemovalController_.matteCache());
     exportController_.setAlphaMatteCache(bgRemovalController_.matteCache());
+    exportController_.setPathReservedCheck(
+        [this](const std::filesystem::path& p) { return exportQueueController_.hasReservedPath(p); });
     // One of them at a time gets the encoder and the memory
-    exportController_.setBusyCheck([this]() { return convertController_.isConverting(); });
-    convertController_.setBusyCheck([this]() { return exportController_.isExporting(); });
-    previewRenderController_.setBusyCheck(
+    exportController_.setBusyCheck(
+        [this]() { return convertController_.isConverting() || exportQueueController_.isWorking(); });
+    convertController_.setBusyCheck(
+        [this]() { return exportController_.isExporting() || exportQueueController_.isWorking(); });
+    exportQueueController_.setBusyCheck(
         [this]() { return exportController_.isExporting() || convertController_.isConverting(); });
+    previewRenderController_.setBusyCheck([this]() {
+        return exportController_.isExporting() || exportQueueController_.isWorking() ||
+               convertController_.isConverting();
+    });
     connect(&exportController_, &ExportController::exportStateChanged, &previewRenderController_,
+            &PreviewRenderController::busyMayHaveChanged);
+    connect(&exportQueueController_, &ExportQueueController::stateChanged, &previewRenderController_,
             &PreviewRenderController::busyMayHaveChanged);
     connect(&convertController_, &ConvertController::stateChanged, &previewRenderController_,
             &PreviewRenderController::busyMayHaveChanged);
+    connect(&exportController_, &ExportController::exportStateChanged, &exportQueueController_,
+            &ExportQueueController::notifyExternalBusyChanged);
+    connect(&convertController_, &ConvertController::stateChanged, &exportQueueController_,
+            &ExportQueueController::notifyExternalBusyChanged);
     const auto makeRoom = [this]() {
-        performanceController_.setMakingRoom(exportController_.isExporting() || convertController_.isConverting() ||
+        performanceController_.setMakingRoom(exportController_.isExporting() ||
+                                             exportQueueController_.isWorking() ||
+                                             convertController_.isConverting() ||
                                              previewRenderController_.working());
     };
     connect(&exportController_, &ExportController::exportStateChanged, this, makeRoom);
+    connect(&exportQueueController_, &ExportQueueController::stateChanged, this, makeRoom);
     connect(&convertController_, &ConvertController::stateChanged, this, makeRoom);
     connect(&previewRenderController_, &PreviewRenderController::stateChanged, this, makeRoom);
     convertController_.setBeforeStart([this]() { playbackController_.pause(); });
@@ -110,6 +128,7 @@ void AppWorkspace::shutdown() {
     shutDown_ = true;
     projectFilesController_.shutdown();
     previewRenderController_.shutdown();
+    exportQueueController_.shutdown();
     performanceController_.shutdown();
     favoritesController_.shutdown();
     shortcutController_.shutdown();

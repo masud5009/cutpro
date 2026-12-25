@@ -51,6 +51,14 @@ struct ExportResult {
 using ExportProgressCallback = std::function<void(const ExportProgress&)>;
 using ExportCompletionCallback = std::function<void(core::Result<ExportResult>)>;
 
+struct ExportRuntimeHooks {
+    // Returns true during active timeline playback so background encoding slows down.
+    std::function<bool()> shouldThrottle;
+    // Optional override for available disk bytes (used in deterministic unit tests).
+    std::function<std::optional<std::uint64_t>(const std::filesystem::path&)> queryAvailableBytes;
+    int throttleSleepMs = 20;
+};
+
 // Headless off-UI-thread export session combining:
 // - `MediaSourceResolver` (`ResolveMode::Export` — strictly bypassing proxy files per Rule 3)
 // - `DecoderPool` + bounded `FrameCache` + `RenderGraphCompiler` + offscreen `QRhi` `Compositor`
@@ -70,13 +78,15 @@ public:
         const core::SequenceSnapshot& snapshot,
         const ExportSettings& settings,
         const ExportProgressCallback& onProgress = {},
-        std::stop_token stopToken = {});
+        std::stop_token stopToken = {},
+        const ExportRuntimeHooks& hooks = {});
 
     // Asynchronous background export on a dedicated `std::jthread`.
     bool startAsync(std::shared_ptr<const core::SequenceSnapshot> snapshot,
                     ExportSettings settings,
                     ExportProgressCallback onProgress,
-                    ExportCompletionCallback onComplete);
+                    ExportCompletionCallback onComplete,
+                    ExportRuntimeHooks hooks = {});
 
     void cancel() noexcept;
     void wait();
@@ -90,6 +100,7 @@ private:
         const ExportSettings& settings,
         const ExportProgressCallback& onProgress,
         std::stop_token stopToken,
+        const ExportRuntimeHooks& hooks,
         std::uint64_t* tooLargeBytes);
 
     std::atomic<bool> running_{false};
