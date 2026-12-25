@@ -70,6 +70,8 @@ add_library(cutpro_app_logic STATIC
     controllers/text_preset_controller.cpp
     controllers/timeline_controller.h
     controllers/timeline_controller.cpp
+    controllers/timeline_exchange_controller.h
+    controllers/timeline_exchange_controller.cpp
     controllers/transition_preset_controller.h
     controllers/transition_preset_controller.cpp
     controllers/vfx_controller.h
@@ -212,6 +214,8 @@ qt_add_qml_module(cutpro_app
         qml/ShortcutsDialog.qml
         qml/ExportDialog.qml
         qml/ExportQueueDialog.qml
+        qml/ExportTimelineDialog.qml
+        qml/ImportTimelineDialog.qml
         qml/ExportOptionsPanel.qml
         qml/ExportShareCard.qml
         qml/ConvertDialog.qml

@@ -16,6 +16,8 @@ Rectangle {
     signal requestCollect()
     signal requestOpenExportDialog()
     signal requestOpenExportQueue()
+    signal requestImportTimeline()
+    signal requestExportTimeline()
     // For what the main window does by the id of its shortcut
     signal actionRequested(string actionId)
 
@@ -134,6 +136,17 @@ Rectangle {
         StudioMenuItem {
             text: "Save as Template (.cptpl)..."
             onTriggered: bar.requestSaveAsTemplate()
+        }
+        StudioMenuItem {
+            text: "Import Timeline..."
+            onTriggered: bar.requestImportTimeline()
+        }
+        StudioMenuItem {
+            text: "Export Timeline..."
+            onTriggered: bar.requestExportTimeline()
+        }
+        MenuSeparator {
+            contentItem: Rectangle { implicitHeight: 1; color: Theme.divider }
         }
         StudioMenuItem {
             text: "Export Video / Audio..."

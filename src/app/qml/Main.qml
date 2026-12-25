@@ -176,6 +176,12 @@ Window {
             onRequestOpenExportQueue: {
                 exportQueueDialog.open()
             }
+            onRequestImportTimeline: {
+                importTimelineDialog.open()
+            }
+            onRequestExportTimeline: {
+                exportTimelineDialog.open()
+            }
             onRequestOpenConvertDialog: convertDialog.open()
             onRequestMissingFiles: missingFilesDialog.open()
             onRequestCollect: collectProjectDialog.open()
@@ -438,6 +444,19 @@ Window {
 
     ExportQueueDialog {
         id: exportQueueDialog
+        anchors.centerIn: Overlay.overlay
+        workspace: root.workspace
+    }
+
+    ImportTimelineDialog {
+        id: importTimelineDialog
+        anchors.centerIn: Overlay.overlay
+        workspace: root.workspace
+        onMissingFilesRequested: missingFilesDialog.open()
+    }
+
+    ExportTimelineDialog {
+        id: exportTimelineDialog
         anchors.centerIn: Overlay.overlay
         workspace: root.workspace
     }

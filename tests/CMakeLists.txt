@@ -40,6 +40,7 @@ add_executable(cutpro_core_tests
     core/low_memory_test.cpp
     core/source_edit_test.cpp
     core/media_library_test.cpp
+    core/timeline_interchange_test.cpp
 )
 
 target_link_libraries(cutpro_core_tests
@@ -251,6 +252,7 @@ add_executable(cutpro_app_tests
     app/low_memory_app_test.cpp
     app/source_monitor_app_test.cpp
     app/project_files_app_test.cpp
+    app/timeline_exchange_app_test.cpp
 )
 
 target_include_directories(cutpro_app_tests

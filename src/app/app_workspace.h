@@ -30,6 +30,7 @@
 #include "controllers/template_controller.h"
 #include "controllers/text_preset_controller.h"
 #include "controllers/timeline_controller.h"
+#include "controllers/timeline_exchange_controller.h"
 #include "controllers/transition_preset_controller.h"
 #include "controllers/vfx_controller.h"
 #include "controllers/video_tools_controller.h"
@@ -87,6 +88,7 @@ class AppWorkspace : public QObject {
     Q_PROPERTY(cutpro::app::PreviewRenderController* renders READ renders CONSTANT)
     Q_PROPERTY(cutpro::app::MediaBrowserModel* mediaBrowser READ mediaBrowser CONSTANT)
     Q_PROPERTY(cutpro::app::ProjectFilesController* files READ files CONSTANT)
+    Q_PROPERTY(cutpro::app::TimelineExchangeController* timelineExchange READ timelineExchange CONSTANT)
 
 public:
     explicit AppWorkspace(std::filesystem::path appDataRoot = {}, QObject* parent = nullptr);
@@ -133,6 +135,9 @@ public:
     [[nodiscard]] PreviewRenderController* renders() noexcept { return &previewRenderController_; }
     [[nodiscard]] MediaBrowserModel* mediaBrowser() noexcept { return &mediaBrowserModel_; }
     [[nodiscard]] ProjectFilesController* files() noexcept { return &projectFilesController_; }
+    [[nodiscard]] TimelineExchangeController* timelineExchange() noexcept {
+        return &timelineExchangeController_;
+    }
 
     // Stops all background audio, decode, export, proxy, and autosave threads cleanly before exit.
     void shutdown();
@@ -175,6 +180,7 @@ private:
     PreviewRenderController previewRenderController_;
     MediaBrowserModel mediaBrowserModel_;
     ProjectFilesController projectFilesController_;
+    TimelineExchangeController timelineExchangeController_;
     bool shutDown_ = false;
 };
 

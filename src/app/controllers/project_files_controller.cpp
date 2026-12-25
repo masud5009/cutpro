@@ -84,12 +84,20 @@ enum class Match { Same, Usable, TooShort, Other };
         (asset.kind == core::MediaKind::Image) != (now.kind == core::MediaKind::Image)) {
         return Match::Other;
     }
+    // Assets imported offline from `.xml` / `.edl` have never been probed yet (`codecName` empty),
+    // so only stream presence and required timeline span (`usedSeconds`) are known.
+    const bool wasProbed =
+        (asset.video.has_value() && !asset.video->codecName.empty()) ||
+        (asset.audio.has_value() && !asset.audio->codecName.empty());
     if (asset.kind == core::MediaKind::Image) {
+        if (!wasProbed) return Match::Same;
         return asset.video->width == now.video->width && asset.video->height == now.video->height ? Match::Same : Match::Usable;
     }
     const double before = asset.duration.toSecondsDouble();
     const double after = now.duration.toSecondsDouble();
-    if (after + 0.1 < std::min(usedSeconds, before)) return Match::TooShort;
+    const double requiredSeconds = wasProbed ? std::min(usedSeconds, before) : usedSeconds;
+    if (after + 0.1 < requiredSeconds) return Match::TooShort;
+    if (!wasProbed) return Match::Same;
     const bool sameSize = !asset.video.has_value() ||
                           (asset.video->width == now.video->width && asset.video->height == now.video->height);
     return sameSize && std::abs(before - after) <= 0.1 ? Match::Same : Match::Usable;

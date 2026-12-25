@@ -76,6 +76,7 @@ add_library(cutpro_core STATIC
     serialization/project_collector.cpp
     serialization/template_serializer.cpp
     serialization/subtitle_io.cpp
+    serialization/timeline_interchange.cpp
     serialization/transition_preset_serializer.cpp
     serialization/text_preset_serializer.cpp
     serialization/color_preset_serializer.cpp
