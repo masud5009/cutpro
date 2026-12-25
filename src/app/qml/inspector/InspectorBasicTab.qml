@@ -23,7 +23,7 @@ ColumnLayout {
                 buttonSize: 22
                 iconSize: 13
                 activeState: tab.kg.panelVisible
-                tooltipText: "Toggle Keyframe Curve Editor (K)"
+                tooltipText: "Toggle Keyframe Curve Editor (Shift+K)"
                 onClicked: tab.kg.togglePanel()
             },
             StudioIconButton {

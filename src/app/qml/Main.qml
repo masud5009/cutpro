@@ -53,6 +53,17 @@ Window {
         case "play.forward":         w.playback.stepFrames(1); break
         case "play.start":           w.playback.seekToStart(); break
         case "play.end":             w.playback.seekToEnd(); break
+        case "play.shuttleBack":     w.playback.shuttle(-1); break
+        case "play.stop":            w.playback.shuttle(0); break
+        case "play.shuttle":         w.playback.shuttle(1); break
+        case "source.open":          w.source.switchSide(); break
+        case "source.markIn":        if (w.playback.sourceActive) w.source.markIn(); break
+        case "source.markOut":       if (w.playback.sourceActive) w.source.markOut(); break
+        case "source.goToIn":        w.source.goToIn(); break
+        case "source.goToOut":       w.source.goToOut(); break
+        case "source.clearMarks":    w.source.clearMarks(); break
+        case "source.insert":        w.source.insert(); break
+        case "source.overwrite":     w.source.overwrite(); break
         case "edit.split":           w.timeline.splitAtPlayhead(); break
         case "edit.copy":            w.timeline.copySelectedClips(); break
         case "edit.paste":           w.timeline.pasteClipsAtPlayhead(); break

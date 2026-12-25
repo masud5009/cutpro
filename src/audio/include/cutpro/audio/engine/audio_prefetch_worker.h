@@ -9,15 +9,19 @@
 #include <condition_variable>
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <mutex>
 #include <stop_token>
 #include <thread>
+#include <vector>
 
 namespace cutpro::audio {
 
 struct AudioPrefetchOptions {
     std::size_t targetCushionFrames = 16000; // ~333 ms at 48 kHz
     std::size_t mixChunkFrames = 1024;       // ~21.3 ms per mix quantum
+    std::size_t reverseChunkFrames = 8192;   // Backwards every chunk is a seek, so there are fewer
+    int fastestHeard = 2;                    // Silent at higher clock rates: not to be understood anyway
 };
 
 // Dedicated off-UI, off-callback background audio prefetch worker (`std::jthread`).
@@ -39,6 +43,10 @@ public:
 
     // Wakes the prefetch thread immediately after a seek, play, or timeline snapshot publish.
     void notifyWake() noexcept;
+
+    // Plays this instead of the timeline, for the source monitor. Null goes back to the timeline.
+    // Follow it with a seek, which drops what was mixed ahead.
+    void playInstead(std::shared_ptr<const core::SequenceSnapshot> sequence);
 
     [[nodiscard]] std::uint64_t flushCount() const noexcept {
         return flushCount_.load(std::memory_order_acquire);
@@ -63,12 +71,18 @@ public:
 
 private:
     void workerLoop(std::stop_token stopToken);
+    // Mixes `frames` of output that start at `cursor` and run at `rate` into the front of `scratch`
+    void mixAtRate(const core::SequenceSnapshot& sequence, std::int64_t cursor, std::size_t frames, int rate,
+                   std::vector<float>& scratch);
 
     const core::SequenceSnapshotPublisher& snapshotPublisher_;
     MasterAudioClock& clock_;
     LockFreePcmRingBuffer& ringBuffer_;
     AudioPrefetchOptions options_;
     MultiTrackMixer mixer_;
+
+    std::mutex insteadMutex_;
+    std::shared_ptr<const core::SequenceSnapshot> instead_;
 
     std::mutex wakeMutex_;
     std::condition_variable wakeCv_;

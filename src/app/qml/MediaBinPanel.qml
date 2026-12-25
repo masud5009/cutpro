@@ -191,6 +191,16 @@ Rectangle {
         }
 
         MenuItem {
+            text: "Open in Source Monitor"
+            onTriggered: panel.workspace.source.open(assetContextMenu.targetAssetId)
+        }
+
+        MenuItem {
+            text: "Insert at Playhead"
+            onTriggered: panel.workspace.source.insertFile(assetContextMenu.targetAssetId)
+        }
+
+        MenuItem {
             text: "Replace Selected Clip"
             enabled: panel.workspace.clipTools.canReplace
             onTriggered: panel.workspace.clipTools.replaceWith(assetContextMenu.targetAssetId, 0.0, false)
@@ -774,6 +784,17 @@ Rectangle {
                                         spacing: 3
                                         opacity: (cardHover.hovered || cardWrap.isSelectedAsset) ? 1.0 : 0.0
                                         Behavior on opacity { NumberAnimation { duration: 100 } }
+
+                                        StudioIconButton {
+                                            iconName: "play"
+                                            buttonSize: 24
+                                            iconSize: 12
+                                            tooltipText: "Open in the source monitor, to choose the part you need"
+                                            onClicked: {
+                                                panel.workspace.mediaBin.selectedAssetId = cardWrap.assetId
+                                                panel.workspace.source.open(cardWrap.assetId)
+                                            }
+                                        }
 
                                         StudioIconButton {
                                             iconName: "more-horizontal"

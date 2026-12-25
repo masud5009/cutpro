@@ -7,6 +7,7 @@
 #include <cutpro/core/commands/clipboard_and_group_commands.h>
 #include <cutpro/core/model/custom_transition_preset.h>
 #include <cutpro/core/model/text_preset.h>
+#include <cutpro/core/timeline/source_edit.h>
 #include <cutpro/core/timeline/trim_tools.h>
 
 #include <QObject>
@@ -17,6 +18,7 @@
 
 #include <atomic>
 #include <functional>
+#include <map>
 #include <optional>
 
 namespace cutpro::app {
@@ -52,6 +54,9 @@ class TimelineController : public QObject {
 
     // Clipboard (`Ctrl+C`/`Ctrl+V`/`Ctrl+D`) & Multi-Clip Grouping (`Ctrl+G`/`Ctrl+Shift+G`)
     Q_PROPERTY(bool hasClipboard READ hasClipboard NOTIFY clipboardChanged)
+    // The tracks that get the picture and the sound of a source. Empty when switched off.
+    Q_PROPERTY(QString targetVideoTrackId READ targetVideoTrackId NOTIFY targetsChanged)
+    Q_PROPERTY(QString targetAudioTrackId READ targetAudioTrackId NOTIFY targetsChanged)
     Q_PROPERTY(bool canGroupSelection READ canGroupSelection NOTIFY selectionChanged)
     Q_PROPERTY(bool canUngroupSelection READ canUngroupSelection NOTIFY selectionChanged)
 
@@ -123,6 +128,17 @@ public:
                                           const QString& excludeClipId,
                                           double thresholdPx = 10.0);
     Q_INVOKABLE void clearSnapGuide();
+
+    [[nodiscard]] QString targetVideoTrackId() const;
+    [[nodiscard]] QString targetAudioTrackId() const;
+    // Makes this track the target of its kind, or switches the target off when it was this one
+    Q_INVOKABLE void toggleTrackTarget(const QString& trackId);
+
+    // Puts the marked part of a file on the target tracks, as one step. Returns where it ends. When it
+    // does not fit, the status message of the project tells why.
+    [[nodiscard]] std::optional<core::RationalTime> placeSourceAt(const core::AssetId& assetId,
+                                                                 core::SourceEditMode mode,
+                                                                 const core::RationalTime& at);
 
     // Timeline edit actions (all routed through `ProjectController::executeCommand` -> Undo/Redo!)
     Q_INVOKABLE bool addAssetToTimeline(const QString& assetId,
@@ -225,6 +241,7 @@ Q_SIGNALS:
     void linkedSelectionChanged();
     void trimGestureChanged();
     void clipboardChanged();
+    void targetsChanged();
 
 private:
     // Track and cut (or single clip edge, with one id empty) a new transition would go to
@@ -240,8 +257,18 @@ private:
     [[nodiscard]] core::RationalTime secondsToSequenceFrames(double seconds) const;
     bool placeOverlayClipAbovePrimary(core::Clip clip, const std::string& commandTitle);
 
+    // What the user chose for each sequence. Without a choice the first unlocked track is the target.
+    struct Targets {
+        std::optional<core::TrackId> video; // Empty id = off
+        std::optional<core::TrackId> audio;
+    };
+    [[nodiscard]] core::TrackId targetTrack(core::TrackType type) const;
+    // Makes new ids go on after those of an opened project
+    void continueIds();
+
     ProjectController& projectController_;
     MediaBinModel& mediaBinModel_;
+    std::map<core::SequenceId, Targets> targets_;
     TimelineTrackModel trackModel_;
     std::function<core::RationalTime()> playheadProvider_;
 

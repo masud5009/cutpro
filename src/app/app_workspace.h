@@ -15,6 +15,7 @@
 #include "controllers/marker_controller.h"
 #include "controllers/mask_controller.h"
 #include "controllers/multicam_controller.h"
+#include "controllers/source_controller.h"
 #include "controllers/performance_controller.h"
 #include "controllers/playback_controller.h"
 #include "controllers/preview_render_controller.h"
@@ -73,6 +74,7 @@ class AppWorkspace : public QObject {
     Q_PROPERTY(cutpro::app::ClipToolsController* clipTools READ clipTools CONSTANT)
     Q_PROPERTY(cutpro::app::MarkerController* markers READ markers CONSTANT)
     Q_PROPERTY(cutpro::app::MulticamController* multicam READ multicam CONSTANT)
+    Q_PROPERTY(cutpro::app::SourceController* source READ source CONSTANT)
     Q_PROPERTY(cutpro::app::ShortcutController* shortcuts READ shortcuts CONSTANT)
     Q_PROPERTY(cutpro::app::FavoritesController* favorites READ favorites CONSTANT)
     Q_PROPERTY(cutpro::app::PerformanceController* performance READ performance CONSTANT)
@@ -114,6 +116,7 @@ public:
     [[nodiscard]] ClipToolsController* clipTools() noexcept { return &clipToolsController_; }
     [[nodiscard]] MarkerController* markers() noexcept { return &markerController_; }
     [[nodiscard]] MulticamController* multicam() noexcept { return &multicamController_; }
+    [[nodiscard]] SourceController* source() noexcept { return &sourceController_; }
     [[nodiscard]] ShortcutController* shortcuts() noexcept { return &shortcutController_; }
     [[nodiscard]] FavoritesController* favorites() noexcept { return &favoritesController_; }
     [[nodiscard]] PerformanceController* performance() noexcept { return &performanceController_; }
@@ -151,6 +154,7 @@ private:
     ClipToolsController clipToolsController_;
     MarkerController markerController_;
     MulticamController multicamController_;
+    SourceController sourceController_;
     ShortcutController shortcutController_;
     FavoritesController favoritesController_;
     PerformanceController performanceController_;

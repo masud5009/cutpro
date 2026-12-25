@@ -886,14 +886,34 @@ Rectangle {
                                         anchors.bottomMargin: 5
                                         spacing: 3
 
-                                        Text {
+                                        RowLayout {
                                             Layout.fillWidth: true
-                                            text: hdrDelegate.trackName
-                                            color: hdrDelegate.locked ? Theme.textMuted : Theme.textPrimary
-                                            font.family: Theme.fontUi
-                                            font.pixelSize: Theme.sizeSection
-                                            font.weight: Font.DemiBold
-                                            elide: Text.ElideRight
+                                            spacing: 2
+
+                                            Text {
+                                                Layout.fillWidth: true
+                                                text: hdrDelegate.trackName
+                                                color: hdrDelegate.locked ? Theme.textMuted : Theme.textPrimary
+                                                font.family: Theme.fontUi
+                                                font.pixelSize: Theme.sizeSection
+                                                font.weight: Font.DemiBold
+                                                elide: Text.ElideRight
+                                            }
+
+                                            StudioIconButton {
+                                                visible: hdrDelegate.trackType !== "caption"
+                                                iconName: "target"
+                                                buttonSize: 18
+                                                iconSize: 11
+                                                activeState: hdrDelegate.trackId === (hdrDelegate.isVideoTrack
+                                                                 ? panel.workspace.timeline.targetVideoTrackId
+                                                                 : panel.workspace.timeline.targetAudioTrackId)
+                                                tooltipText: (hdrDelegate.isVideoTrack ? "The picture" : "The sound") +
+                                                             " of a source goes to " +
+                                                             (activeState ? "this track. Click to leave it out."
+                                                                          : "the marked track. Click for this one.")
+                                                onClicked: panel.workspace.timeline.toggleTrackTarget(hdrDelegate.trackId)
+                                            }
                                         }
 
                                         RowLayout {

@@ -42,8 +42,22 @@ std::vector<ShortcutController::Action> ShortcutController::makeCatalog() {
     add(group, "play.start", "Go to the start", {"Home"});
     add(group, "play.end", "Go to the end", {"End"});
 
+    add(group, "play.shuttleBack", "Play backwards, press again for faster", {"J"});
+    add(group, "play.stop", "Stop", {"K"});
+    add(group, "play.shuttle", "Play, press again for faster", {"L"});
+
     add(group, "render.slowParts", "Render the slow parts", {"Shift+Return"});
     add(group, "render.selection", "Render the selected clips", {});
+
+    group = "Source monitor";
+    add(group, "source.open", "Show the selected file, or go back to the timeline", {"Shift+O"});
+    add(group, "source.markIn", "Mark in", {"I"});
+    add(group, "source.markOut", "Mark out", {"O"});
+    add(group, "source.goToIn", "Go to the in mark", {"Shift+I"});
+    add(group, "source.goToOut", "Go to the out mark", {"Ctrl+Shift+O"});
+    add(group, "source.clearMarks", "Clear the marks", {"Ctrl+Shift+X"});
+    add(group, "source.insert", "Insert at the playhead", {","});
+    add(group, "source.overwrite", "Overwrite at the playhead", {"."});
 
     group = "Editing";
     add(group, "edit.split", "Split at the playhead", {"S", "Ctrl+B"});
@@ -77,7 +91,7 @@ std::vector<ShortcutController::Action> ShortcutController::makeCatalog() {
     group = "View";
     add(group, "view.zoomIn", "Zoom the timeline in", {"="});
     add(group, "view.zoomOut", "Zoom the timeline out", {"-"});
-    add(group, "view.curves", "Keyframe curves", {"K"});
+    add(group, "view.curves", "Keyframe curves", {"Shift+K"});
     add(group, "view.scopes", "Video scopes", {"Alt+S"}, true);
     add(group, "view.mixer", "Audio mixer", {"Alt+M"}, true);
     add(group, "view.cameras", "Camera view", {"Alt+C"}, true);

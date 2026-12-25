@@ -40,7 +40,10 @@ TimelineController::TimelineController(
       mediaBinModel_(mediaBinModel),
       trackModel_(projectController, mediaBinModel, this),
       playheadProvider_(std::move(playheadTimeProvider)) {
+    connect(&projectController_, &ProjectController::snapshotPublished, this, &TimelineController::targetsChanged);
     connect(&projectController_, &ProjectController::projectReset, this, [this]() {
+        targets_.clear();
+        continueIds();
         endTrimGesture();
         clearSelection();
         clearSnapGuide();
@@ -420,6 +423,152 @@ void TimelineController::clearSnapGuide() {
     }
 }
 
+void TimelineController::continueIds() {
+    std::uint64_t highest = 0;
+    std::uint64_t highestTrack = 0;
+    const auto see = [](std::uint64_t& highest, const std::string& id) {
+        const std::size_t digits = id.find_last_not_of("0123456789") + 1U; // npos + 1 = 0
+        if (digits < id.size() && id.size() - digits < 10U) {
+            highest = std::max<std::uint64_t>(highest, std::stoull(id.substr(digits)));
+        }
+    };
+    for (const auto& [_, seq] : projectController_.project().sequences) {
+        for (const core::Track& t : seq.tracks) {
+            see(highestTrack, t.id.value());
+            for (const core::Transition& tr : t.transitions) {
+                see(highest, tr.id.value());
+            }
+            for (const core::Clip& c : t.clips) {
+                see(highest, c.id.value());
+                if (c.linkGroupId.has_value()) {
+                    see(highest, c.linkGroupId->value());
+                }
+            }
+        }
+    }
+    for (std::atomic<std::uint64_t>* next : {&nextClipSeq_, &nextLinkSeq_, &nextTransitionSeq_}) {
+        next->store(std::max(next->load(), highest + 1U));
+    }
+    nextTrackSeq_.store(std::max(nextTrackSeq_.load(), highestTrack + 1U));
+}
+
+// ---- Target tracks ----
+
+core::TrackId TimelineController::targetTrack(core::TrackType type) const {
+    const core::Sequence* seq = projectController_.activeSequence();
+    if (seq == nullptr) {
+        return {};
+    }
+    if (const auto it = targets_.find(seq->id); it != targets_.end()) {
+        const auto& chosen = type == core::TrackType::Video ? it->second.video : it->second.audio;
+        if (chosen.has_value()) {
+            const bool exists = std::any_of(seq->tracks.begin(), seq->tracks.end(),
+                                            [&](const core::Track& t) { return t.id == *chosen && t.type == type; });
+            if (exists || chosen->empty()) {
+                return *chosen;
+            }
+        }
+    }
+    const core::Track* first = nullptr;
+    for (const core::Track& t : seq->tracks) {
+        if (t.type == type) {
+            if (!t.locked) {
+                return t.id;
+            }
+            first = first == nullptr ? &t : first;
+        }
+    }
+    return first != nullptr ? first->id : core::TrackId{};
+}
+
+QString TimelineController::targetVideoTrackId() const {
+    return QString::fromStdString(targetTrack(core::TrackType::Video).value());
+}
+
+QString TimelineController::targetAudioTrackId() const {
+    return QString::fromStdString(targetTrack(core::TrackType::Audio).value());
+}
+
+void TimelineController::toggleTrackTarget(const QString& trackId) {
+    const core::Sequence* seq = projectController_.activeSequence();
+    if (seq == nullptr) {
+        return;
+    }
+    const core::TrackId id{trackId.toStdString()};
+    for (const core::Track& t : seq->tracks) {
+        if (t.id == id && (t.type == core::TrackType::Video || t.type == core::TrackType::Audio)) {
+            const bool wasTarget = targetTrack(t.type) == id;
+            Targets& targets = targets_[seq->id];
+            (t.type == core::TrackType::Video ? targets.video : targets.audio) = wasTarget ? core::TrackId{} : id;
+            Q_EMIT targetsChanged();
+            return;
+        }
+    }
+}
+
+std::optional<core::RationalTime> TimelineController::placeSourceAt(const core::AssetId& assetId,
+                                                                   core::SourceEditMode mode,
+                                                                   const core::RationalTime& at) {
+    const core::Project& project = projectController_.project();
+    const auto assetIt = project.assets.find(assetId);
+    const core::Sequence* seq = projectController_.activeSequence();
+    if (assetIt == project.assets.end() || seq == nullptr) {
+        return std::nullopt;
+    }
+    const core::MediaAsset& asset = assetIt->second;
+    const bool hasPicture = asset.video.has_value() || asset.kind == core::MediaKind::Image;
+    const core::TrackId pictureTrack = hasPicture ? targetTrack(core::TrackType::Video) : core::TrackId{};
+    const core::TrackId soundTrack = asset.audio.has_value() ? targetTrack(core::TrackType::Audio) : core::TrackId{};
+    if (pictureTrack.empty() && soundTrack.empty()) {
+        projectController_.setStatusMessage(QStringLiteral("Choose a target track first, with the button at its name"));
+        return std::nullopt;
+    }
+
+    const core::Rational fps = seq->frameRate;
+    const core::TimeRange part = core::markedRange(asset);
+    core::Clip clip;
+    clip.name = asset.name;
+    clip.source = core::MediaClipSource{assetId};
+    clip.timelineStart = at.rescaledTo(fps, core::RoundingMode::Nearest);
+    clip.sourceIn = part.start();
+    clip.duration = part.duration().rescaledTo(fps, core::RoundingMode::Nearest);
+    if (part.start() + clip.duration > core::sourceLength(asset)) {
+        clip.duration = part.duration().rescaledTo(fps, core::RoundingMode::Floor); // The file ends within the last frame
+    }
+    if (clip.duration.value() < 1) {
+        clip.duration = core::RationalTime{1, fps};
+    }
+    if (!pictureTrack.empty() && !soundTrack.empty()) {
+        clip.linkGroupId = core::LinkGroupId{"link_" + std::to_string(nextLinkSeq_.fetch_add(1))};
+    }
+
+    const auto taken = [&](const core::ClipId& id) {
+        return std::any_of(seq->tracks.begin(), seq->tracks.end(), [&](const core::Track& t) {
+            return std::any_of(t.clips.begin(), t.clips.end(), [&](const core::Clip& c) { return c.id == id; });
+        });
+    };
+    std::vector<core::SourcePlacement> placements;
+    const auto place = [&](const core::TrackId& track, const char* prefix) {
+        if (!track.empty()) {
+            do {
+                clip.id = core::ClipId{prefix + std::to_string(nextClipSeq_.fetch_add(1))};
+            } while (taken(clip.id));
+            placements.push_back({track, clip});
+        }
+    };
+    place(pictureTrack, "clip_v_");
+    place(soundTrack, "clip_a_");
+    const QString placed = QString::fromStdString(placements.front().clip.id.value());
+
+    const core::RationalTime end = clip.timelineStart + clip.duration;
+    if (!projectController_.executeCommand(
+            std::make_unique<core::PlaceSourceCommand>(seq->id, mode, std::move(placements)))) {
+        return std::nullopt;
+    }
+    selectClip(placed);
+    return end;
+}
+
 bool TimelineController::addAssetToTimeline(const QString& assetId,
                                             const QString& preferredTrackId,
                                             double atSeconds) {
@@ -459,12 +608,17 @@ bool TimelineController::addAssetToTimeline(const QString& assetId,
                 }
             }
         }
+        const core::TrackId target = targetTrack(desiredType);
+        core::TrackId first;
         for (const core::Track& t : seq->tracks) {
             if (t.type == desiredType && !t.locked) {
-                return t.id;
+                if (t.id == target) {
+                    return t.id;
+                }
+                first = first.empty() ? t.id : first;
             }
         }
-        return {};
+        return first;
     };
 
     const bool hasV = asset.video.has_value() || asset.kind == core::MediaKind::Image;

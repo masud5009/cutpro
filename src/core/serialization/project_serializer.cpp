@@ -3379,6 +3379,12 @@ template <typename E, std::size_t N>
     if (!asset.licenseNote.empty()) {
         out["licenseNote"] = asset.licenseNote;
     }
+    if (asset.markIn.has_value()) {
+        out["markIn"] = toJson(*asset.markIn);
+    }
+    if (asset.markOut.has_value()) {
+        out["markOut"] = toJson(*asset.markOut);
+    }
     if (asset.imageEdit.has_value()) {
         out["imageEdit"] = toJson(*asset.imageEdit);
     }
@@ -3515,6 +3521,13 @@ template <typename E, std::size_t N>
             return Err(ErrorCode::ParseError, "MediaAsset.licenseNote must be a string");
         }
         asset.licenseNote = it->get<std::string>();
+    }
+    for (const auto& [key, mark] : {std::pair{"markIn", &asset.markIn}, std::pair{"markOut", &asset.markOut}}) {
+        if (const auto it = j.find(key); it != j.end() && !it->is_null()) {
+            const auto time = rationalTimeFromJson(*it);
+            if (!time) return Err(time.error().code, time.error().message);
+            *mark = time.value();
+        }
     }
     if (const auto it = j.find("imageEdit"); it != j.end() && !it->is_null()) {
         const auto edit = readImageEdit(*it);

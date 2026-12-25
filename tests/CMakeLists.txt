@@ -36,6 +36,7 @@ add_executable(cutpro_core_tests
     core/editing_tools_test.cpp
     core/smart_video_core_test.cpp
     core/low_memory_test.cpp
+    core/source_edit_test.cpp
 )
 
 target_link_libraries(cutpro_core_tests
@@ -128,6 +129,7 @@ add_executable(cutpro_audio_tests
     audio/audio_engine_test.cpp
     audio/audio_suite_test.cpp
     audio/sound_sync_test.cpp
+    audio/shuttle_test.cpp
     audio/pro_audio_dsp_test.cpp
 )
 
@@ -239,6 +241,7 @@ add_executable(cutpro_app_tests
     app/editing_studio_test.cpp
     app/video_tools_test.cpp
     app/low_memory_app_test.cpp
+    app/source_monitor_app_test.cpp
 )
 
 target_include_directories(cutpro_app_tests

@@ -39,6 +39,7 @@ add_library(cutpro_core STATIC
     timeline/clip_edit_ops.cpp
     timeline/follow_ops.cpp
     timeline/multicam_ops.cpp
+    timeline/source_edit.cpp
     timeline/preview_detail.cpp
     timeline/span_fingerprint.cpp
     timeline/transcript_ops.cpp

@@ -85,6 +85,9 @@ struct MediaAsset {
     ProxyInfo proxy;
     std::optional<BeatGrid> beats;
     std::string licenseNote; // Where the media came from and the credit it needs
+    // The part that the source monitor puts on the timeline. Missing: from the start, up to the end.
+    std::optional<RationalTime> markIn;
+    std::optional<RationalTime> markOut;
     std::optional<ImageEdit> imageEdit; // Set on pictures made from another picture of the project
 
     [[nodiscard]] friend bool operator==(const MediaAsset&, const MediaAsset&) noexcept = default;

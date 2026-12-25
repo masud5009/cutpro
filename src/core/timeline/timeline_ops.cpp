@@ -2,6 +2,7 @@
 
 #include <cutpro/core/timeline/caption_ops.h>
 #include <cutpro/core/timeline/link_group.h>
+#include <cutpro/core/timeline/source_edit.h>
 
 #include <algorithm>
 #include <cmath>
@@ -832,6 +833,118 @@ Result<void> overwriteClip(Project& project,
     targetTrack.clips.push_back(std::move(newClip));
     sortTrackClips(targetTrack);
     sanitizeTrackTransitions(targetTrack);
+    return Result<void>::ok();
+}
+
+Result<void> placeSource(Project& project,
+                         const SequenceId& sequenceId,
+                         SourceEditMode mode,
+                         const std::vector<SourcePlacement>& placements) {
+    Sequence* seq = findSequenceMut(project, sequenceId);
+    if (seq == nullptr) {
+        return Err(ErrorCode::NotFound, "Sequence '" + sequenceId.value() + "' not found");
+    }
+    if (placements.empty()) {
+        return Err(ErrorCode::InvalidArgument, "No track was chosen for the source");
+    }
+
+    const RationalTime start = placements.front().clip.timelineStart;
+    const RationalTime length = placements.front().clip.duration;
+    if (!start.isValid() || start.isNegative() || !length.isValid() || length.value() <= 0) {
+        return Err(ErrorCode::InvalidArgument, "The source needs a start and a length");
+    }
+    std::unordered_set<ClipId> reserved;
+    std::vector<std::size_t> targets;
+    for (const SourcePlacement& p : placements) {
+        const auto index = findTrackIndex(*seq, p.trackId);
+        if (!index.has_value()) {
+            return Err(ErrorCode::NotFound, "Track '" + p.trackId.value() + "' not found");
+        }
+        const Track& track = seq->tracks[*index];
+        if (track.locked) {
+            return Err(ErrorCode::InvalidState, "Track '" + track.name + "' is locked");
+        }
+        if (std::find(targets.begin(), targets.end(), *index) != targets.end()) {
+            return Err(ErrorCode::InvalidArgument, "Two parts of the source cannot go to one track");
+        }
+        if (p.clip.timelineStart != start || p.clip.duration != length) {
+            return Err(ErrorCode::InvalidArgument, "The parts of the source must lie side by side");
+        }
+        if (p.clip.id.empty() || clipIdExistsInSequence(*seq, p.clip.id) || !reserved.insert(p.clip.id).second) {
+            return Err(ErrorCode::AlreadyExists, "The new clips need ids of their own");
+        }
+        if (const auto fits = validateClipTrackCompatibility(project, sequenceId, track.type, p.clip.source); !fits) {
+            return fits;
+        }
+        targets.push_back(*index);
+    }
+
+    // From here on nothing can fail
+    std::unordered_set<ClipId> known;
+    for (const Track& t : seq->tracks) {
+        for (const Clip& c : t.clips) {
+            known.insert(c.id);
+        }
+    }
+    for (std::size_t i = 0; i < seq->tracks.size(); ++i) {
+        Track& track = seq->tracks[i];
+        const bool isTarget = std::find(targets.begin(), targets.end(), i) != targets.end();
+        if (track.locked) {
+            continue;
+        }
+        if (mode == SourceEditMode::Overwrite) {
+            if (isTarget) {
+                carveRangeOnTrack(*seq, track, start, start + length, reserved);
+            }
+        } else if (isTarget || track.syncLock) {
+            shiftDownstreamClipsOnTrack(track, start, length, *seq, reserved, /*splitStraddlingAtPivot=*/true);
+        }
+    }
+
+    // A linked clip that was cut in two: its second half belongs to the second halves of the others
+    const RationalTime after = start + length;
+    std::unordered_set<LinkGroupId> cutGroups;
+    for (const Track& t : seq->tracks) {
+        for (const Clip& c : t.clips) {
+            if (c.linkGroupId.has_value() && !known.contains(c.id)) {
+                cutGroups.insert(*c.linkGroupId);
+            }
+        }
+    }
+    for (const LinkGroupId& group : cutGroups) {
+        std::vector<Clip*> left;
+        std::vector<Clip*> right;
+        for (Track& t : seq->tracks) {
+            for (Clip& c : t.clips) {
+                if (!t.locked && c.linkGroupId == group) {
+                    (c.timelineStart >= after ? right : left).push_back(&c);
+                }
+            }
+        }
+        const LinkGroupId next = generateUniqueLinkGroupId(*seq, group);
+        for (Clip* c : right) {
+            c->linkGroupId = right.size() > 1U ? std::optional<LinkGroupId>{next} : std::nullopt;
+        }
+        if (left.size() == 1U) {
+            const std::vector<ClipLocation> rest = findClipsInLinkGroup(*seq, group); // Also on locked tracks
+            if (rest.size() == 1U) {
+                left.front()->linkGroupId.reset();
+            }
+        }
+    }
+
+    for (std::size_t i = 0; i < placements.size(); ++i) {
+        seq->tracks[targets[i]].clips.push_back(placements[i].clip);
+    }
+    for (Track& track : seq->tracks) {
+        if (!track.locked) {
+            sortTrackClips(track);
+            sanitizeTrackTransitions(track);
+        }
+        if (track.type == TrackType::Caption && !track.locked && mode == SourceEditMode::Insert) {
+            refreshCaptionTrack(track);
+        }
+    }
     return Result<void>::ok();
 }
 

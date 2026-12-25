@@ -8,6 +8,8 @@ Rectangle {
     id: panel
     required property var workspace
     signal requestOpenSequenceSettings()
+    // Narrower than this, the play buttons need the space of the buttons that are also elsewhere
+    readonly property bool roomy: panel.width > 520
 
     color: Theme.bgCanvas
     border.color: Theme.borderSubtle
@@ -15,7 +17,7 @@ Rectangle {
 
     function formatDurationTimecode(totalSec) {
         var s = Math.max(0.0, Number(totalSec || 0.0))
-        var fps = Math.max(1.0, panel.workspace.timeline.sequenceFps)
+        var fps = Math.max(1.0, panel.workspace.playback.viewFps)
         var wholeSec = Math.floor(s)
         var frames = Math.floor((s - wholeSec) * fps)
         var hrs = Math.floor(wholeSec / 3600)
@@ -125,6 +127,12 @@ Rectangle {
         anchors.fill: parent
         spacing: 0
 
+        SourceMonitorHeader {
+            Layout.fillWidth: true
+            visible: panel.workspace.source.isOpen
+            workspace: panel.workspace
+        }
+
         // =========================================================
         // SPACIOUS CENTER STAGE + INTERACTIVE OVERLAYS
         // =========================================================
@@ -135,9 +143,17 @@ Rectangle {
             clip: true
 
             readonly property double stageMarginPx: 16.0
-            readonly property bool dualActive: panel.workspace.playback.isTrimMonitorActive || panel.workspace.multicam.viewOpen
+            readonly property bool trimming: panel.workspace.playback.isTrimMonitorActive
+            readonly property bool sourceShown: panel.workspace.playback.sourceActive && !stageContainer.trimming
+            readonly property bool withSource: panel.workspace.playback.sourceOpen && panel.workspace.playback.sideBySide &&
+                                               !stageContainer.trimming
+            // Everything but the plain program picture: the tools that work on the picture are off
+            readonly property bool dualActive: trimming || panel.workspace.multicam.viewOpen || sourceShown || withSource
             readonly property double seqAspect: Math.max(0.2, panel.workspace.playback.sequenceAspectRatio)
-            readonly property double effectiveAspect: dualActive ? (seqAspect * 2.0) : seqAspect
+            readonly property double sourceAspect: Math.max(0.2, panel.workspace.playback.sourceAspectRatio)
+            readonly property double effectiveAspect: withSource ? Math.max(seqAspect, sourceAspect) * 2.0
+                                                                 : (sourceShown ? sourceAspect
+                                                                                : (dualActive ? seqAspect * 2.0 : seqAspect))
             readonly property double padW: Math.max(2.0, stageContainer.width - 2.0 * stageMarginPx)
             readonly property double padH: Math.max(2.0, stageContainer.height - 2.0 * stageMarginPx)
             readonly property double fitW: (padW / padH > effectiveAspect) ? (padH * effectiveAspect) : padW
@@ -286,8 +302,50 @@ Rectangle {
 
                 MulticamView {
                     anchors.fill: parent
-                    visible: panel.workspace.multicam.viewOpen && !panel.workspace.playback.isTrimMonitorActive
+                    visible: panel.workspace.multicam.viewOpen && !stageContainer.trimming &&
+                             !stageContainer.sourceShown && !stageContainer.withSource
                     workspace: panel.workspace
+                }
+
+                // A file with sound only has no picture to show
+                Column {
+                    anchors.centerIn: parent
+                    anchors.horizontalCenterOffset: stageContainer.withSource ? -parent.width / 4 : 0
+                    spacing: 8
+                    visible: panel.workspace.source.isOpen && !panel.workspace.source.hasPicture &&
+                             (stageContainer.sourceShown || stageContainer.withSource)
+                    StudioIcon {
+                        anchors.horizontalCenter: parent.horizontalCenter
+                        name: "music"
+                        size: 32
+                        iconColor: Theme.teal
+                    }
+                    Text {
+                        text: "Sound only"
+                        color: Theme.textMuted
+                        font.family: Theme.fontUi
+                        font.pixelSize: Theme.sizeBody
+                    }
+                }
+
+                // Side by side: a frame around the half that plays, and a click changes it
+                Repeater {
+                    model: stageContainer.withSource ? 2 : 0
+                    delegate: Rectangle {
+                        id: half
+                        required property int index
+                        readonly property bool isPlayer: panel.workspace.playback.sourceActive === (half.index === 0)
+                        x: half.index === 0 ? 0 : parent.width - width
+                        width: Math.floor(parent.width / 2) - 1
+                        height: parent.height
+                        color: "transparent"
+                        border.width: half.isPlayer ? 2 : 1
+                        border.color: half.isPlayer ? Theme.accent : Theme.borderSubtle
+                        MouseArea {
+                            anchors.fill: parent
+                            onClicked: panel.workspace.playback.sourceActive = half.index === 0
+                        }
+                    }
                 }
 
                 // Clean Dual-Up (`OUT | IN`) Trim Monitor Overlay
@@ -1116,6 +1174,12 @@ Rectangle {
             }
         }
 
+        SourceMonitorBar {
+            Layout.fillWidth: true
+            visible: panel.workspace.source.isOpen && (panel.workspace.playback.sourceActive || panel.workspace.playback.sideBySide)
+            workspace: panel.workspace
+        }
+
         // =========================================================
         // SLIM 36px STUDIO TRANSPORT BAR
         // =========================================================
@@ -1138,7 +1202,7 @@ Rectangle {
                     spacing: 4
 
                     Text {
-                        text: panel.workspace.playback.timecodeText
+                        text: panel.workspace.playback.viewTimecodeText
                         color: Theme.accent
                         font.family: Theme.fontMono
                         font.pixelSize: Theme.sizeBody
@@ -1147,10 +1211,19 @@ Rectangle {
 
                     Text {
                         visible: panel.width > 500
-                        text: "/ " + panel.formatDurationTimecode(panel.workspace.timeline.totalDurationSeconds)
+                        text: "/ " + panel.formatDurationTimecode(panel.workspace.playback.viewDurationSeconds)
                         color: Theme.textMuted
                         font.family: Theme.fontMono
                         font.pixelSize: Theme.sizeSection
+                    }
+
+                    StudioBadge {
+                        visible: panel.workspace.playback.playbackRate !== 1
+                        text: panel.workspace.playback.playbackRate + "x"
+                        mono: true
+                        pillColor: Theme.accentSubtle
+                        pillBorder: Theme.accentBorder
+                        labelColor: Theme.accent
                     }
                 }
 
@@ -1231,7 +1304,7 @@ Rectangle {
 
                     StudioComboBox {
                         id: scaleCombo
-                        implicitWidth: 100
+                        implicitWidth: panel.roomy ? 100 : 72
                         implicitHeight: 24
                         font.pixelSize: Theme.sizeSection
                         model: ["Auto", "Full", "1/2", "1/4"]
@@ -1265,6 +1338,7 @@ Rectangle {
                     }
 
                     StudioIconButton {
+                        visible: panel.roomy
                         iconName: "camera"
                         buttonSize: 26
                         iconSize: 14
@@ -1291,6 +1365,7 @@ Rectangle {
                     }
 
                     StudioIconButton {
+                        visible: panel.roomy
                         iconName: "blur-bg"
                         buttonSize: 26
                         iconSize: 14
@@ -1305,6 +1380,7 @@ Rectangle {
                     }
 
                     StudioIconButton {
+                        visible: panel.roomy
                         iconName: "aspect-ratio"
                         buttonSize: 26
                         iconSize: 14

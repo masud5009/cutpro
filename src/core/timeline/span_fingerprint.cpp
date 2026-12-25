@@ -115,6 +115,8 @@ private:
         kept.name.clear();
         kept.licenseNote.clear();
         kept.beats.reset();
+        kept.markIn.reset();
+        kept.markOut.reset();
         kept.proxy = ProxyInfo{};
         const auto [size, ticks] = captureMediaFileSignature(asset->filePath);
         extra += std::to_string(size) + "/" + std::to_string(ticks) + ";";

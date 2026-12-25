@@ -40,6 +40,8 @@ add_library(cutpro_app_logic STATIC
     controllers/mask_controller.cpp
     controllers/multicam_controller.h
     controllers/multicam_controller.cpp
+    controllers/source_controller.h
+    controllers/source_controller.cpp
     controllers/performance_controller.h
     controllers/performance_controller.cpp
     controllers/playback_controller.h
@@ -190,6 +192,8 @@ qt_add_qml_module(cutpro_app
         qml/TimelineMarkers.qml
         qml/TimelineRenderBar.qml
         qml/MulticamView.qml
+        qml/SourceMonitorBar.qml
+        qml/SourceMonitorHeader.qml
         qml/MulticamDialog.qml
         qml/ReplaceClipDialog.qml
         qml/PasteAttributesDialog.qml

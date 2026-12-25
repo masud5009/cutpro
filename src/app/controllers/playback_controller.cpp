@@ -3,12 +3,14 @@
 #include <cutpro/core/model/clip.h>
 #include <cutpro/core/timeline/multicam_ops.h>
 #include <cutpro/core/timeline/preview_detail.h>
+#include <cutpro/core/timeline/source_edit.h>
 #include <cutpro/render/graph/render_graph_compiler.h>
 
 #include <QMetaObject>
 #include <QPointer>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <string>
 #include <tuple>
@@ -56,6 +58,7 @@ PlaybackController::PlaybackController(ProjectController& projectController,
 
     connect(&projectController_, &ProjectController::snapshotPublished, this, [this](quint64) {
         updateSequenceMetadataFromSnapshot();
+        Q_EMIT viewTimeChanged(); // The length can be another one
         if (audioPrefetchWorker_) {
             audioPrefetchWorker_->notifyWake();
         }
@@ -69,6 +72,7 @@ PlaybackController::PlaybackController(ProjectController& projectController,
     });
 
     connect(&projectController_, &ProjectController::projectReset, this, [this]() {
+        closeSource();
         pause();
         clearTrimMonitorState();
         frameCache_.clear();
@@ -125,7 +129,7 @@ void PlaybackController::shutdown() {
 }
 
 double PlaybackController::playheadSeconds() const noexcept {
-    return std::max(0.0, clock_.currentTime().toSecondsDouble());
+    return std::max(0.0, currentTime().toSecondsDouble());
 }
 
 audio::BusMeterSnapshot PlaybackController::readMasterMeter() const noexcept {
@@ -153,7 +157,149 @@ QString PlaybackController::timecodeText() const {
     if (const auto snap = projectController_.snapshotPublisher().acquire()) {
         fps = snap->frameRate();
     }
-    return formatTimecodeSmpte(clock_.currentTime(), fps);
+    return formatTimecodeSmpte(currentTime(), fps);
+}
+
+// ---- Source monitor ----
+
+core::RationalTime PlaybackController::currentTime() const noexcept {
+    return sourceActive_ ? core::RationalTime::fromSamples(parkedSample_.load(std::memory_order_acquire),
+                                                           static_cast<std::int64_t>(clock_.sampleRate()))
+                         : clock_.currentTime();
+}
+
+core::RationalTime PlaybackController::sourceTime() const noexcept {
+    return sourceActive_ ? clock_.currentTime()
+                         : core::RationalTime::fromSamples(parkedSample_.load(std::memory_order_acquire),
+                                                           static_cast<std::int64_t>(clock_.sampleRate()));
+}
+
+std::shared_ptr<const core::SequenceSnapshot> PlaybackController::activeSequence() const {
+    return sourceActive_ ? source_ : projectController_.snapshotPublisher().acquire();
+}
+
+std::int64_t PlaybackController::sampleIn(const core::RationalTime& time) const noexcept {
+    return std::max<std::int64_t>(0, time.toSampleIndex(static_cast<std::int64_t>(clock_.sampleRate()), core::RoundingMode::Ceil));
+}
+
+core::RationalTime PlaybackController::lastPosition(const core::SequenceSnapshot& of) const {
+    const core::RationalTime end = of.totalDuration();
+    if (!sourceActive_ || end.value() <= 0) {
+        return end;
+    }
+    // Behind its last frame a source has no picture
+    const std::int64_t frames = end.toFrameIndex(of.frameRate(), core::RoundingMode::Nearest);
+    return core::RationalTime::fromFrames(std::max<std::int64_t>(0, frames - 1), of.frameRate());
+}
+
+void PlaybackController::openSource(std::shared_ptr<const core::SequenceSnapshot> source, const core::RationalTime& at) {
+    if (shutDown_ || source == nullptr) {
+        return;
+    }
+    setSourceActive(false);
+    pause();
+    {
+        const std::scoped_lock lock(sourceMutex_);
+        source_ = std::move(source);
+    }
+    parkedSample_.store(sampleIn(at), std::memory_order_release);
+    setSourceActive(true);
+}
+
+void PlaybackController::updateSource(std::shared_ptr<const core::SequenceSnapshot> source) {
+    if (source_ == nullptr || source == nullptr) {
+        return;
+    }
+    {
+        const std::scoped_lock lock(sourceMutex_);
+        source_ = std::move(source);
+    }
+    if (sourceActive_ && audioPrefetchWorker_) {
+        audioPrefetchWorker_->playInstead(source_);
+    }
+    Q_EMIT viewChanged();
+    requestFrameRefresh();
+}
+
+void PlaybackController::closeSource() {
+    if (source_ == nullptr) {
+        return;
+    }
+    setSourceActive(false);
+    {
+        const std::scoped_lock lock(sourceMutex_);
+        source_.reset();
+    }
+    Q_EMIT viewChanged();
+    requestFrameRefresh();
+}
+
+void PlaybackController::setSourceActive(bool active) {
+    if (active == sourceActive_ || (active && source_ == nullptr)) {
+        return;
+    }
+    pause();
+    const std::int64_t here = clock_.currentSample();
+    const std::int64_t there = parkedSample_.load(std::memory_order_acquire);
+    sourceActive_ = active;
+    parkedSample_.store(here, std::memory_order_release);
+    if (audioPrefetchWorker_) {
+        audioPrefetchWorker_->playInstead(active ? source_ : nullptr);
+    }
+    clock_.seekSamples(there);
+    if (audioPrefetchWorker_) {
+        audioPrefetchWorker_->notifyWake();
+    }
+    lastPlayedFrame_ = -1;
+    Q_EMIT viewChanged();
+    Q_EMIT playheadChanged();
+    Q_EMIT sourceTimeChanged();
+    Q_EMIT viewTimeChanged();
+    submitFrame();
+}
+
+void PlaybackController::setSideBySide(bool on) {
+    if (sideBySide_.exchange(on, std::memory_order_acq_rel) != on) {
+        Q_EMIT viewChanged();
+        requestFrameRefresh();
+    }
+}
+
+double PlaybackController::sourceAspectRatio() const noexcept {
+    return source_ != nullptr && source_->height() > 0
+               ? static_cast<double>(source_->width()) / static_cast<double>(source_->height())
+               : sequenceAspectRatio_;
+}
+
+QString PlaybackController::viewTimecodeText() const {
+    const auto shown = activeSequence();
+    return formatTimecodeSmpte(clock_.currentTime(), shown ? shown->frameRate() : core::kRate30);
+}
+
+double PlaybackController::viewDurationSeconds() const {
+    const auto shown = activeSequence();
+    return shown ? shown->totalDuration().toSecondsDouble() : 0.0;
+}
+
+double PlaybackController::viewFps() const {
+    const auto shown = activeSequence();
+    return (shown ? shown->frameRate() : core::kRate30).toDouble();
+}
+
+void PlaybackController::seekSource(const core::RationalTime& time) {
+    if (source_ != nullptr) {
+        setSourceActive(true);
+        seekActive(time);
+    }
+}
+
+void PlaybackController::timeChanged() {
+    if (sourceActive_) {
+        Q_EMIT sourceTimeChanged();
+    } else {
+        Q_EMIT playheadChanged();
+    }
+    Q_EMIT viewTimeChanged();
 }
 
 render::PreviewScale PlaybackController::effectivePreviewScale() const noexcept {
@@ -222,8 +368,9 @@ std::shared_ptr<const render::RenderFrameDescriptor> PlaybackController::rendere
     }
     // Aims at the middle of the frame, so rounded time stamps do not lead to the one before
     const core::RationalTime at{2 * (frame - it->span.first) + 1, core::Rational{fps.num * 2, fps.den}};
+    const bool backwards = clock_.rate() < 0;
     auto picture = decoderPool_.decodeCachedFrame(frameCache_, core::AssetId{"render:" + it->id}, it->file, "render", at,
-                                                  false, media::VideoDecoderOptions{}, request.stopToken);
+                                                  backwards, media::VideoDecoderOptions{}, request.stopToken);
     if (!picture) {
         return nullptr; // Then the clips are drawn as usual
     }
@@ -489,16 +636,49 @@ void PlaybackController::ensureAudioOutputStarted() {
 }
 
 void PlaybackController::play() {
+    startPlaying(1);
+}
+
+void PlaybackController::setRate(int rate) {
+    if (clock_.rate() != rate) {
+        clock_.setRate(rate); // Also drops the sound that was mixed ahead
+        Q_EMIT playbackRateChanged();
+    }
+}
+
+void PlaybackController::shuttle(int direction) {
+    if (direction == 0) {
+        pause();
+        return;
+    }
+    const int way = direction > 0 ? 1 : -1;
+    if (!clock_.isPlaying()) {
+        startPlaying(way);
+        return;
+    }
+    const int now = clock_.rate();
+    setRate((now > 0) == (way > 0) ? std::clamp(now * 2, -kFastest, kFastest) : way);
+    if (audioPrefetchWorker_) {
+        audioPrefetchWorker_->notifyWake();
+    }
+    adaptiveQuality_.restart();
+}
+
+void PlaybackController::startPlaying(int rate) {
     if (shutDown_ || clock_.isPlaying()) {
         return;
     }
 
-    if (const auto snap = projectController_.snapshotPublisher().acquire()) {
-        const core::RationalTime dur = snap->totalDuration();
-        if (dur.value() > 0 && clock_.currentTime() >= dur) {
+    if (const auto snap = activeSequence()) {
+        const core::RationalTime end = lastPosition(*snap);
+        if (rate > 0 && end.value() > 0 && clock_.currentTime() >= end) {
             clock_.seekSamples(0);
         }
     }
+    if (rate < 0 && clock_.currentSample() <= 0) {
+        return;
+    }
+    setRate(rate);
 
     ensureAudioOutputStarted();
     lastWallTick_ = std::chrono::steady_clock::now();
@@ -515,8 +695,8 @@ void PlaybackController::play() {
 
     playbackTickTimer_.start();
     Q_EMIT playbackStateChanged(true);
-    Q_EMIT playheadChanged();
-    requestFrameRefresh();
+    timeChanged();
+    submitFrame();
 }
 
 void PlaybackController::pause() {
@@ -525,12 +705,13 @@ void PlaybackController::pause() {
     }
 
     clock_.pause();
+    setRate(1);
     playbackTickTimer_.stop();
     Q_EMIT playbackStateChanged(false);
-    Q_EMIT playheadChanged();
+    timeChanged();
 
     // Re-render current paused frame (automatically sharpens to Full resolution if enabled)
-    requestFrameRefresh();
+    submitFrame();
 }
 
 void PlaybackController::togglePlayPause() {
@@ -550,6 +731,21 @@ void PlaybackController::seekSeconds(double seconds) {
 }
 
 void PlaybackController::seekTime(const core::RationalTime& targetTime) {
+    setSourceActive(false);
+    seekActive(targetTime);
+}
+
+void PlaybackController::movePlayhead(const core::RationalTime& time) {
+    if (!sourceActive_) {
+        seekActive(time);
+        return;
+    }
+    parkedSample_.store(sampleIn(time), std::memory_order_release);
+    Q_EMIT playheadChanged();
+    submitFrame();
+}
+
+void PlaybackController::seekActive(const core::RationalTime& targetTime) {
     if (shutDown_) {
         return;
     }
@@ -557,32 +753,32 @@ void PlaybackController::seekTime(const core::RationalTime& targetTime) {
     core::RationalTime clamped =
         (targetTime.value() < 0) ? core::RationalTime{0, targetTime.rate()} : targetTime;
 
-    if (const auto snap = projectController_.snapshotPublisher().acquire()) {
-        const core::RationalTime dur = snap->totalDuration();
-        if (dur.value() > 0 && clamped > dur) {
-            clamped = dur;
+    if (const auto snap = activeSequence()) {
+        const core::RationalTime end = lastPosition(*snap);
+        if (snap->totalDuration().value() > 0 && clamped > end) {
+            clamped = end;
         }
     }
 
-    clock_.seek(clamped);
+    clock_.seekSamples(sampleIn(clamped));
     lastWallTick_ = std::chrono::steady_clock::now();
     fractionalSampleCarry_ = 0.0;
     if (audioPrefetchWorker_) {
         audioPrefetchWorker_->notifyWake();
     }
 
-    Q_EMIT playheadChanged();
-    requestFrameRefresh();
+    timeChanged();
+    submitFrame();
 }
 
 void PlaybackController::seekToStart() {
-    seekTime(core::RationalTime::fromSamples(
+    seekActive(core::RationalTime::fromSamples(
         0, static_cast<std::int64_t>(clock_.sampleRate())));
 }
 
 void PlaybackController::seekToEnd() {
-    if (const auto snap = projectController_.snapshotPublisher().acquire()) {
-        seekTime(snap->totalDuration());
+    if (const auto snap = activeSequence()) {
+        seekActive(snap->totalDuration());
     } else {
         seekToStart();
     }
@@ -597,20 +793,25 @@ void PlaybackController::stepFrames(int deltaFrames) {
     }
 
     core::Rational fps = core::kRate30;
-    if (const auto snap = projectController_.snapshotPublisher().acquire()) {
+    if (const auto snap = activeSequence()) {
         fps = snap->frameRate();
     }
 
     const std::int64_t curFrame = clock_.currentTime().toFrameIndex(fps, core::RoundingMode::Nearest);
     const std::int64_t nextFrame = std::max<std::int64_t>(0, curFrame + deltaFrames);
-    seekTime(core::RationalTime::fromFrames(nextFrame, fps));
+    seekActive(core::RationalTime::fromFrames(nextFrame, fps));
 }
 
 void PlaybackController::requestFrameRefresh() {
-    if (shutDown_) {
-        return;
+    refreshSerial_.fetch_add(1, std::memory_order_acq_rel);
+    submitFrame();
+}
+
+void PlaybackController::submitFrame() {
+    if (!shutDown_) {
+        scrubCoalescer_.submit(sourceActive_ ? core::sourceMonitorSequenceId() : projectController_.activeSequenceId(),
+                               clock_.currentTime());
     }
-    scrubCoalescer_.submit(projectController_.activeSequenceId(), clock_.currentTime());
 }
 
 void PlaybackController::onPlaybackTick() {
@@ -643,16 +844,20 @@ void PlaybackController::onPlaybackTick() {
         }
     }
 
-    if (const auto snap = projectController_.snapshotPublisher().acquire()) {
+    if (const auto snap = activeSequence()) {
         const core::RationalTime dur = snap->totalDuration();
-        if (dur.value() > 0 && clock_.currentTime() >= dur) {
-            clock_.seek(dur);
+        if (clock_.rate() > 0 && dur.value() > 0 && clock_.currentTime() >= dur) {
+            clock_.seekSamples(sampleIn(lastPosition(*snap)));
             pause();
             return;
         }
     }
+    if (clock_.rate() < 0 && clock_.currentSample() <= 0) {
+        pause();
+        return;
+    }
 
-    Q_EMIT playheadChanged();
+    timeChanged();
     requestPlaybackFrame();
 }
 
@@ -663,7 +868,7 @@ void PlaybackController::requestPlaybackFrame() {
     }
     frameWaiting_ = false;
     core::Rational fps = core::kRate30;
-    if (const auto snap = projectController_.snapshotPublisher().acquire()) {
+    if (const auto snap = activeSequence()) {
         fps = snap->frameRate();
     }
     // The export has one picture for each frame of the timeline, so the preview needs no more
@@ -671,7 +876,7 @@ void PlaybackController::requestPlaybackFrame() {
     if (frame == lastPlayedFrame_) {
         return;
     }
-    if (autoQuality_) {
+    if (autoQuality_ && clock_.rate() == 1) { // Faster than normal it skips frames anyway
         const std::int64_t advanced = lastPlayedFrame_ < 0 ? 0 : frame - lastPlayedFrame_;
         const double now = std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
         const int level = adaptiveQuality_.onFrame(advanced, now);
@@ -680,7 +885,7 @@ void PlaybackController::requestPlaybackFrame() {
         }
     }
     lastPlayedFrame_ = frame;
-    requestFrameRefresh();
+    submitFrame();
 }
 
 void PlaybackController::updateSequenceMetadataFromSnapshot() {
@@ -696,10 +901,32 @@ void PlaybackController::updateSequenceMetadataFromSnapshot() {
     }
 }
 
+namespace {
+
+// The middle of the frame at this time. Some files round their time stamps, so that the frame begins
+// a little after its start, and a source is marked by the frame that is seen.
+[[nodiscard]] core::RationalTime middleOfFrame(const core::RationalTime& time, const core::Rational& fps) {
+    return core::RationalTime{2 * time.toFrameIndex(fps, core::RoundingMode::Floor) + 1, core::Rational{fps.num * 2, fps.den}};
+}
+
+} // namespace
+
 void PlaybackController::videoDecodeWorkerLoop(std::stop_token stopToken) {
     QPointer<PlaybackController> self(this);
-    std::shared_ptr<const core::SequenceSnapshot> shrinksOf;
-    std::unordered_map<core::AssetId, int> shrinks;
+    // How small the files may be decoded for a sequence. One for the timeline and one for the source.
+    struct Shrinks {
+        std::shared_ptr<const core::SequenceSnapshot> of;
+        std::unordered_map<core::AssetId, int> files;
+    };
+    std::array<Shrinks, 2> shrinks;
+    // One half of the double picture. The half that does not play is only made again when it changed.
+    struct Half {
+        std::shared_ptr<const core::SequenceSnapshot> of;
+        core::RationalTime at;
+        std::uint64_t serial = 0;
+        std::shared_ptr<const render::RenderFrameDescriptor> picture;
+    };
+    std::array<Half, 2> halves;
 
     while (!stopToken.stop_requested()) {
         auto optReq = scrubCoalescer_.waitForLatest(stopToken);
@@ -712,9 +939,17 @@ void PlaybackController::videoDecodeWorkerLoop(std::stop_token stopToken) {
         const auto idle = [this](void*) { frameInWork_.store(false, std::memory_order_release); };
         const std::unique_ptr<void, decltype(idle)> whileWorking(this, idle);
         const auto snapshot = projectController_.snapshotPublisher().acquire();
-        if (!snapshot) {
+        std::shared_ptr<const core::SequenceSnapshot> source;
+        {
+            const std::scoped_lock lock(sourceMutex_);
+            source = source_;
+        }
+        const bool ofSource = req.sequenceId == core::sourceMonitorSequenceId();
+        if (!snapshot || (ofSource && !source)) {
             continue;
         }
+        const bool backwards = clock_.isPlaying() && clock_.rate() < 0;
+        const std::uint64_t serial = refreshSerial_.load(std::memory_order_acquire);
 
         const render::PreviewScale scale = effectivePreviewScale();
         const bool useProxies = proxiesEnabled_.load(std::memory_order_acquire);
@@ -734,10 +969,15 @@ void PlaybackController::videoDecodeWorkerLoop(std::stop_token stopToken) {
             cameras = multicamMonitor_;
         }
         bool cancelledMidFrame = false;
-        if (snapshot != shrinksOf) {
-            shrinks = core::previewShrinks(*snapshot);
-            shrinksOf = snapshot;
-        }
+        const Shrinks* shrink = nullptr;
+        const auto shrinkFor = [&](const std::shared_ptr<const core::SequenceSnapshot>& of) {
+            Shrinks& s = shrinks[of == source ? 1 : 0];
+            if (s.of != of) {
+                s = {of, core::previewShrinks(*of)};
+            }
+            shrink = &s;
+        };
+        shrinkFor(snapshot);
 
         auto decodePreviewFrame =
             [&](const core::MediaAsset& asset,
@@ -756,7 +996,7 @@ void PlaybackController::videoDecodeWorkerLoop(std::stop_token stopToken) {
             std::string variant = resolved.streamVariantTag;
             if (!resolved.isProxy) {
                 // No more than the canvas can show: a 4K frame on a 1080p canvas needs a quarter of the memory
-                if (const auto it = shrinks.find(asset.id); it != shrinks.end()) {
+                if (const auto it = shrink->files.find(asset.id); it != shrink->files.end()) {
                     decodeOpts.shrink = it->second;
                     variant += "/" + std::to_string(it->second);
                 }
@@ -766,7 +1006,7 @@ void PlaybackController::videoDecodeWorkerLoop(std::stop_token stopToken) {
                                                              resolved.path,
                                                              variant,
                                                              sourcePts,
-                                                             reversePlaybackHint,
+                                                             reversePlaybackHint != backwards,
                                                              decodeOpts,
                                                              req.stopToken);
             if (!decodedRes) {
@@ -843,7 +1083,50 @@ void PlaybackController::videoDecodeWorkerLoop(std::stop_token stopToken) {
                 std::lock_guard<std::mutex> lock(latestFrameMutex_);
                 latestDualFrameDesc_ = std::move(dual);
             }
-        } else if (cameras.has_value()) {
+        } else if (source != nullptr && sideBySide_.load(std::memory_order_acquire)) {
+            const std::array<std::shared_ptr<const core::SequenceSnapshot>, 2> sides{source, snapshot};
+            const std::size_t playing = ofSource ? 0 : 1;
+            for (std::size_t i = 0; i < sides.size() && !cancelledMidFrame; ++i) {
+                const core::SequenceSnapshot& shown = *sides[i];
+                const core::RationalTime at =
+                    i == playing ? req.targetTime
+                                 : core::RationalTime::fromSamples(parkedSample_.load(std::memory_order_acquire),
+                                                                   static_cast<std::int64_t>(clock_.sampleRate()));
+                Half& half = halves[i];
+                if (i != playing && half.picture != nullptr && half.of == sides[i] && half.at == at && half.serial == serial) {
+                    continue;
+                }
+                shrinkFor(sides[i]);
+                auto picture = std::make_shared<render::RenderFrameDescriptor>(render::RenderGraphCompiler::compileWithHints(
+                    shown,
+                    i == 0 ? middleOfFrame(at, shown.frameRate()) : at,
+                    shown.height() > 720 ? std::max(scale, render::PreviewScale::Half) : scale,
+                    decodePreviewFrame,
+                    core::ColorRGBA{0.0f, 0.0f, 0.0f, 1.0f},
+                    lookupPreviewMatte));
+                if (!cancelledMidFrame) {
+                    half = {sides[i], at, serial, std::move(picture)};
+                }
+            }
+            if (cancelledMidFrame || stopToken.stop_requested()) {
+                continue;
+            }
+            // Both halves are as wide as the wider picture needs
+            const std::uint32_t paneH = std::max(halves[0].picture->targetHeight, halves[1].picture->targetHeight);
+            double widest = 0.0;
+            for (const Half& half : halves) {
+                widest = std::max(widest, static_cast<double>(half.picture->targetWidth) / std::max(1U, half.picture->targetHeight));
+            }
+            auto dual = std::make_shared<render::DualRenderFrameDescriptor>();
+            dual->targetWidth = static_cast<std::uint32_t>(std::lround(paneH * widest)) * 2U + 4U;
+            dual->targetHeight = std::max(2U, paneH);
+            dual->clearColor = core::ColorRGBA{0.024f, 0.028f, 0.038f, 1.0f};
+            dual->leftFrame = halves[0].picture;
+            dual->rightFrame = halves[1].picture;
+            std::lock_guard<std::mutex> lock(latestFrameMutex_);
+            latestFrameDesc_ = halves[playing].picture;
+            latestDualFrameDesc_ = std::move(dual);
+        } else if (cameras.has_value() && !ofSource) {
             const render::PreviewScale paneScale =
                 (snapshot->height() > 720) ? render::PreviewScale::Half : scale;
             const auto [paneW, paneH] =
@@ -876,13 +1159,16 @@ void PlaybackController::videoDecodeWorkerLoop(std::stop_token stopToken) {
             latestDualFrameDesc_ = std::move(dual);
         } else {
             // Only while it plays: a still picture is always drawn from the clips themselves
+            const auto& shown = ofSource ? source : snapshot;
+            shrinkFor(shown);
+            halves = {};
             std::shared_ptr<const render::RenderFrameDescriptor> desc =
-                clock_.isPlaying() ? renderedFrame(*snapshot, req, scale) : nullptr;
+                clock_.isPlaying() && !ofSource ? renderedFrame(*snapshot, req, scale) : nullptr;
             if (desc == nullptr) {
                 desc = std::make_shared<render::RenderFrameDescriptor>(
                     render::RenderGraphCompiler::compileWithHints(
-                        *snapshot,
-                        req.targetTime,
+                        *shown,
+                        ofSource ? middleOfFrame(req.targetTime, shown->frameRate()) : req.targetTime,
                         scale,
                         decodePreviewFrame,
                         core::ColorRGBA{0.0f, 0.0f, 0.0f, 1.0f}, // Opaque black: the canvas background of the sequence

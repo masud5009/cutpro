@@ -46,6 +46,7 @@ AppWorkspace::AppWorkspace(std::filesystem::path appDataRoot, QObject* parent)
       clipToolsController_(projectController_, mediaBinModel_, timelineController_),
       markerController_(projectController_, playbackController_),
       multicamController_(projectController_, mediaBinModel_, playbackController_, timelineController_),
+      sourceController_(projectController_, mediaBinModel_, playbackController_, timelineController_),
       shortcutController_(projectController_.appDataRoot()),
       favoritesController_(projectController_.appDataRoot()),
       performanceController_(projectController_, mediaBinModel_, playbackController_, bgRemovalController_.matteCache()),

@@ -60,6 +60,20 @@ class PlaybackController : public QObject {
     Q_PROPERTY(bool masterMuted READ masterMuted WRITE setMasterMuted NOTIFY audioControlsChanged)
     Q_PROPERTY(double sequenceAspectRatio READ sequenceAspectRatio NOTIFY sequenceAspectChanged)
 
+    // The source monitor shares the player with the timeline: one of the two sides plays at a time,
+    // and the other one keeps its place. `playheadSeconds` always belongs to the timeline.
+    Q_PROPERTY(bool sourceOpen READ sourceOpen NOTIFY viewChanged)
+    Q_PROPERTY(bool sourceActive READ sourceActive WRITE setSourceActive NOTIFY viewChanged)
+    Q_PROPERTY(bool sideBySide READ sideBySide WRITE setSideBySide NOTIFY viewChanged)
+    Q_PROPERTY(double sourceAspectRatio READ sourceAspectRatio NOTIFY viewChanged)
+    Q_PROPERTY(double sourceSeconds READ sourceSeconds NOTIFY sourceTimeChanged)
+    // Of the side that plays
+    Q_PROPERTY(QString viewTimecodeText READ viewTimecodeText NOTIFY viewTimeChanged)
+    Q_PROPERTY(double viewDurationSeconds READ viewDurationSeconds NOTIFY viewTimeChanged)
+    Q_PROPERTY(double viewFps READ viewFps NOTIFY viewTimeChanged)
+    // 1 is normal, 2 to 8 faster, below 0 backwards
+    Q_PROPERTY(int playbackRate READ playbackRate NOTIFY playbackRateChanged)
+
     // Dual-Up (`OUT | IN`) Trim Monitor HUD properties (active during Ripple/Roll/Slip/Slide drags)
     Q_PROPERTY(bool isTrimMonitorActive READ isTrimMonitorActive NOTIFY trimMonitorChanged)
     Q_PROPERTY(QString trimToolBadge READ trimToolBadge NOTIFY trimMonitorChanged)
@@ -81,7 +95,8 @@ public:
     ~PlaybackController() override;
 
     [[nodiscard]] bool isPlaying() const noexcept { return clock_.isPlaying(); }
-    [[nodiscard]] core::RationalTime currentTime() const noexcept { return clock_.currentTime(); }
+    // The place on the timeline, also while the source monitor plays
+    [[nodiscard]] core::RationalTime currentTime() const noexcept;
     [[nodiscard]] double playheadSeconds() const noexcept;
     [[nodiscard]] QString timecodeText() const;
 
@@ -128,6 +143,27 @@ public:
     [[nodiscard]] std::shared_ptr<const render::RenderFrameDescriptor> latestFrameDescriptor() const;
     [[nodiscard]] std::shared_ptr<const render::DualRenderFrameDescriptor>
     latestDualFrameDescriptor() const;
+
+    // Shows this sequence, made by `core::makeSourceMonitor`, in the source monitor
+    void openSource(std::shared_ptr<const core::SequenceSnapshot> source, const core::RationalTime& at);
+    // The same file with other details, such as a finished proxy. Keeps the place.
+    void updateSource(std::shared_ptr<const core::SequenceSnapshot> source);
+    void closeSource();
+    [[nodiscard]] bool sourceOpen() const noexcept { return source_ != nullptr; }
+    [[nodiscard]] bool sourceActive() const noexcept { return sourceActive_; }
+    void setSourceActive(bool active);
+    [[nodiscard]] bool sideBySide() const noexcept { return sideBySide_.load(std::memory_order_acquire); }
+    void setSideBySide(bool on);
+    [[nodiscard]] double sourceAspectRatio() const noexcept;
+    [[nodiscard]] core::RationalTime sourceTime() const noexcept;
+    [[nodiscard]] double sourceSeconds() const noexcept { return sourceTime().toSecondsDouble(); }
+    void seekSource(const core::RationalTime& time);
+    [[nodiscard]] QString viewTimecodeText() const;
+    [[nodiscard]] double viewDurationSeconds() const;
+    [[nodiscard]] double viewFps() const;
+
+    static constexpr int kFastest = 8;
+    [[nodiscard]] int playbackRate() const noexcept { return clock_.rate(); }
 
     // How much the pictures in memory may take from now on
     void setMemoryLimits(std::size_t frameCacheBytes, std::size_t gpuTextureBytes);
@@ -180,13 +216,18 @@ public:
     Q_INVOKABLE void play();
     Q_INVOKABLE void pause();
     Q_INVOKABLE void togglePlayPause();
+    // The J, K and L keys: 1 plays forwards, -1 backwards, and the same again doubles the speed. 0 stops.
+    Q_INVOKABLE void shuttle(int direction);
     Q_INVOKABLE void seekSeconds(double seconds);
     Q_INVOKABLE void seekToStart();
     Q_INVOKABLE void seekToEnd();
     Q_INVOKABLE void stepFrames(int deltaFrames);
     Q_INVOKABLE void requestFrameRefresh();
 
+    // Goes to a place on the timeline, and shows the timeline if the source was shown
     void seekTime(const core::RationalTime& targetTime);
+    // The same, but the source monitor stays in front
+    void movePlayhead(const core::RationalTime& time);
     void shutdown();
 
 Q_SIGNALS:
@@ -197,11 +238,25 @@ Q_SIGNALS:
     void audioControlsChanged();
     void sequenceAspectChanged();
     void trimMonitorChanged();
+    void viewChanged();
+    void viewTimeChanged();
+    void sourceTimeChanged();
+    void playbackRateChanged();
     void frameReady();
     void memoryLimitsChanged();
 
 private:
     void onPlaybackTick();
+    void startPlaying(int rate);
+    void setRate(int rate);
+    // What the clock runs on: the source or the timeline
+    [[nodiscard]] std::shared_ptr<const core::SequenceSnapshot> activeSequence() const;
+    // The first sample at or behind a time. The start of a frame can lie between two samples.
+    [[nodiscard]] std::int64_t sampleIn(const core::RationalTime& time) const noexcept;
+    [[nodiscard]] core::RationalTime lastPosition(const core::SequenceSnapshot& of) const;
+    void seekActive(const core::RationalTime& time);
+    void timeChanged();
+    void submitFrame();
     void requestPlaybackFrame();
     [[nodiscard]] std::shared_ptr<const render::RenderFrameDescriptor> renderedFrame(
         const core::SequenceSnapshot& sequence, const core::ScrubRequest& request, render::PreviewScale scale);
@@ -256,6 +311,13 @@ private:
     double masterVolume_ = 1.0;
     bool masterMuted_ = false;
     double sequenceAspectRatio_ = 16.0 / 9.0;
+
+    mutable std::mutex sourceMutex_; // The UI thread writes, the decode worker reads
+    std::shared_ptr<const core::SequenceSnapshot> source_;
+    bool sourceActive_ = false;
+    std::atomic<bool> sideBySide_{false};
+    std::atomic<std::int64_t> parkedSample_{0};    // Where the side is that does not play
+    std::atomic<std::uint64_t> refreshSerial_{0};  // Goes up when a picture must be made anew
 
     bool audioOpenAttempted_ = false;
     bool usingWallClockFallback_ = false;
