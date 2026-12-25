@@ -213,6 +213,7 @@ add_executable(cutpro_export_tests
     export/still_image_test.cpp
     export/stock_media_test.cpp
     export/preview_render_test.cpp
+    export/video_upscaler_test.cpp
 )
 
 target_include_directories(cutpro_export_tests
@@ -263,6 +264,7 @@ add_executable(cutpro_app_tests
     app/object_removal_app_test.cpp
     app/video_beauty_app_test.cpp
     app/relight_app_test.cpp
+    app/upscale_app_test.cpp
 )
 
 target_include_directories(cutpro_app_tests

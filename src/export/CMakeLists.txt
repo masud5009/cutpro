@@ -7,6 +7,7 @@ add_library(cutpro_export STATIC
     encoders/hw_sw_encoder_selector.cpp
     pipeline/export_session.cpp
     pipeline/file_converter.cpp
+    pipeline/video_upscaler.cpp
     pipeline/cover_frame_exporter.cpp
     pipeline/preview_render.cpp
     pipeline/still_image_io.cpp

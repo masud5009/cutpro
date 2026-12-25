@@ -12,6 +12,7 @@ Rectangle {
     signal requestSaveAsTemplate()
     signal requestOpenSequenceSettings()
     signal requestOpenConvertDialog()
+    signal requestOpenUpscaleDialog()
     signal requestMissingFiles()
     signal requestCollect()
     signal requestOpenExportDialog()
@@ -162,6 +163,10 @@ Rectangle {
         StudioMenuItem {
             text: "Convert or Compress Files..."
             onTriggered: bar.requestOpenConvertDialog()
+        }
+        StudioMenuItem {
+            text: "Upscale Video..."
+            onTriggered: bar.requestOpenUpscaleDialog()
         }
     }
 

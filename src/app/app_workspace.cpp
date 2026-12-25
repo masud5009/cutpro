@@ -59,7 +59,8 @@ AppWorkspace::AppWorkspace(std::filesystem::path appDataRoot, QObject* parent)
       previewRenderController_(projectController_, playbackController_, timelineController_),
       mediaBrowserModel_(projectController_, mediaBinModel_),
       projectFilesController_(projectController_, mediaBinModel_, playbackController_, fontController_, imageStudioController_),
-      timelineExchangeController_(projectController_, playbackController_, projectFilesController_) {
+      timelineExchangeController_(projectController_, playbackController_, projectFilesController_),
+      upscaleController_(projectController_, mediaBinModel_, playbackController_, timelineController_) {
     playbackController_.setAlphaMatteCache(bgRemovalController_.matteCache());
     playbackController_.setObjectRemovalCache(videoToolsController_.objectRemovalCache());
     exportController_.setAlphaMatteCache(bgRemovalController_.matteCache());
@@ -134,6 +135,7 @@ void AppWorkspace::shutdown() {
     }
     shutDown_ = true;
     timelineExchangeController_.shutdown();
+    upscaleController_.shutdown();
     projectFilesController_.shutdown();
     previewRenderController_.shutdown();
     exportQueueController_.shutdown();

@@ -5,6 +5,7 @@ add_library(cutpro_render STATIC
     rhi/readback_helper.cpp
     graph/render_graph_compiler.cpp
     passes/compositor.cpp
+    passes/video_upscaler_gpu.cpp
     passes/cube_lut_cache.cpp
     passes/luma_matte_cache.cpp
     passes/mask_rasterizer.cpp
@@ -57,6 +58,7 @@ cutpro_add_rhi_shaders(cutpro_render "cutpro_render_shaders"
         shaders/video_cleanup.frag
         shaders/beauty_retouch.frag
         shaders/relight.frag
+        shaders/video_upscale.frag
         shaders/video_fx_stylize.frag
         shaders/video_fx_overlays.frag
         shaders/stock/stock_quad.vert

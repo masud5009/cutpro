@@ -256,4 +256,158 @@ core::Result<Picture> enlargeWithModel(const Picture& picture, const std::filesy
     return out;
 }
 
+struct VideoUpscaleModelRunner::Impl {
+    std::filesystem::path modelPath;
+    EphemeralModelManager* manager = nullptr;
+    TiledUpscaleModelOptions options;
+    std::optional<OnnxSessionLease> session;
+    std::size_t attemptIndex = 0;
+
+    struct Attempt {
+        Pref pref;
+        int tile;
+    };
+    std::vector<Attempt> ladder;
+
+    Impl(std::filesystem::path path, EphemeralModelManager& mgr, TiledUpscaleModelOptions opts)
+        : modelPath(std::move(path)), manager(&mgr), options(opts) {
+        const int baseTile = std::clamp(options.preferredTileSize, 64, 256);
+        if (options.forceCpu) {
+            ladder = {{Pref::ForceCpu, std::min(baseTile, 128)}, {Pref::ForceCpu, 96}};
+        } else {
+            const Pref gpuPref = options.simulateDmlFailure ? Pref::SimulateDmlFailureForTest : Pref::Auto;
+            ladder = {
+                {gpuPref, baseTile},
+                {gpuPref, 128},
+                {gpuPref, 96},
+                {Pref::ForceCpu, 128},
+                {Pref::ForceCpu, 96},
+            };
+        }
+    }
+
+    void unload() noexcept {
+        session.reset();
+    }
+};
+
+VideoUpscaleModelRunner::VideoUpscaleModelRunner(std::filesystem::path modelPath,
+                                                 EphemeralModelManager& manager,
+                                                 TiledUpscaleModelOptions options)
+    : impl_(std::make_unique<Impl>(std::move(modelPath), manager, options)) {}
+
+VideoUpscaleModelRunner::~VideoUpscaleModelRunner() {
+    unload();
+}
+
+void VideoUpscaleModelRunner::unload() noexcept {
+    if (impl_) {
+        impl_->unload();
+    }
+}
+
+core::Result<Picture> VideoUpscaleModelRunner::upscaleFrame(const Picture& picture,
+                                                            std::stop_token stop,
+                                                            const PictureProgress& onProgress) {
+    if (const auto ok = checkPicture(picture); !ok) return core::Err(ok.error().code, ok.error().message);
+    if (impl_->modelPath.empty() || !std::filesystem::exists(impl_->modelPath)) {
+        return core::Err(core::ErrorCode::NotFound,
+                         "Real-ESRGAN model not found. Place an .onnx file containing 'esrgan' in the models/images folder.");
+    }
+
+    const int w = static_cast<int>(picture.width);
+    const int h = static_cast<int>(picture.height);
+    const int border = std::clamp(impl_->options.overlapBorder, 4, 32);
+    std::string lastErr;
+
+    while (impl_->attemptIndex < impl_->ladder.size()) {
+        if (stop.stop_requested()) return core::Err(core::ErrorCode::Cancelled, "Upscaling cancelled");
+        const auto& att = impl_->ladder[impl_->attemptIndex];
+
+        if (!impl_->session.has_value()) {
+            auto lease = OnnxSessionFactory::acquireSession(impl_->modelPath, att.pref, *impl_->manager);
+            if (!lease) {
+                lastErr = lease.error().message;
+                ++impl_->attemptIndex;
+                continue;
+            }
+            impl_->session = std::move(lease.value());
+            activeTile_ = att.tile;
+            activeProvider_ = (*impl_->session)->activeProvider;
+        }
+
+        try {
+            Ort::Session& s = *(*impl_->session)->session;
+            const std::string inName = nameOf(s, 0, true);
+            const std::string outName = nameOf(s, 0, false);
+            const char* in = inName.c_str();
+            const char* result = outName.c_str();
+            const Ort::MemoryInfo memory = Ort::MemoryInfo::CreateCpu(OrtArenaAllocator, OrtMemTypeDefault);
+            const int sidePx = att.tile + 2 * border;
+            const std::array<std::int64_t, 4> shape{1, 3, sidePx, sidePx};
+            const int columns = (w + att.tile - 1) / att.tile;
+            const int rows = (h + att.tile - 1) / att.tile;
+            Picture out;
+            int factor = 0;
+
+            for (int t = 0; t < columns * rows; ++t) {
+                if (stop.stop_requested()) return core::Err(core::ErrorCode::Cancelled, "Upscaling cancelled");
+                const int tx = (t % columns) * att.tile;
+                const int ty = (t / columns) * att.tile;
+                Picture tile(static_cast<std::uint32_t>(sidePx), static_cast<std::uint32_t>(sidePx));
+                for (int y = 0; y < sidePx; ++y) {
+                    const std::uint8_t* src = picture.row(static_cast<std::uint32_t>(std::clamp(ty - border + y, 0, h - 1)));
+                    std::uint8_t* d = tile.row(static_cast<std::uint32_t>(y));
+                    for (int x = 0; x < sidePx; ++x, d += 4) {
+                        const std::uint8_t* p = src + static_cast<std::size_t>(std::clamp(tx - border + x, 0, w - 1)) * 4U;
+                        std::copy(p, p + 4, d);
+                    }
+                }
+                std::vector<float> planes = toPlanes(tile);
+                Ort::Value input = Ort::Value::CreateTensor<float>(memory, planes.data(), planes.size(), shape.data(), 4);
+                const auto large = s.Run(Ort::RunOptions{nullptr}, &in, &input, 1, &result, 1);
+                const auto size = large[0].GetTensorTypeAndShapeInfo().GetShape();
+                const int scale = size.size() == 4 && size[1] == 3 && size[2] == size[3]
+                                      ? static_cast<int>(size[2] / sidePx)
+                                      : 0;
+                if (scale < 1 || scale > 8 || (factor != 0 && scale != factor)) {
+                    return core::Err(core::ErrorCode::DecodeError, "The upscaling model gave a picture of an unexpected size");
+                }
+                if (factor == 0) {
+                    factor = scale;
+                    if (static_cast<std::uint64_t>(w) * static_cast<std::uint64_t>(h) *
+                            static_cast<std::uint64_t>(scale * scale) >
+                        Picture::kMaxPixels) {
+                        return core::Err(core::ErrorCode::OutOfRange, "The picture is too large for the upscaling model");
+                    }
+                    out = Picture(picture.width * static_cast<std::uint32_t>(scale),
+                                  picture.height * static_cast<std::uint32_t>(scale));
+                }
+                const float* values = large[0].GetTensorData<float>();
+                const auto outSide = static_cast<std::size_t>(sidePx * scale);
+                for (int y = 0; y < std::min(att.tile, h - ty) * scale; ++y) {
+                    std::uint8_t* d = out.row(static_cast<std::uint32_t>(ty * scale + y)) +
+                                      static_cast<std::size_t>(tx * scale) * 4U;
+                    for (int x = 0; x < std::min(att.tile, w - tx) * scale; ++x, d += 4) {
+                        const std::size_t i = static_cast<std::size_t>(border * scale + y) * outSide +
+                                              static_cast<std::size_t>(border * scale + x);
+                        for (std::size_t c = 0; c < 3; ++c) {
+                            d[c] = static_cast<std::uint8_t>(
+                                std::clamp(values[c * outSide * outSide + i], 0.0f, 1.0f) * 255.0f + 0.5f);
+                        }
+                    }
+                }
+                if (onProgress) onProgress(static_cast<double>(t + 1) / static_cast<double>(columns * rows));
+            }
+            return out;
+        } catch (const Ort::Exception& e) {
+            lastErr = e.what();
+            impl_->unload();
+            ++impl_->attemptIndex;
+        }
+    }
+    return core::Err(core::ErrorCode::DecodeError,
+                     lastErr.empty() ? "The upscaling model failed" : ("The picture model failed: " + lastErr));
+}
+
 } // namespace cutpro::ai

@@ -28,6 +28,41 @@ struct ImageModels {
                                                      EphemeralModelManager& manager, std::stop_token stop = {},
                                                      const PictureProgress& onProgress = {});
 
+// Configurable tiled Real-ESRGAN session runner with overlap border & automatic
+// GPU->smaller-tile->CPU fallback ladder for video upscaling.
+// Holds one ONNX session lease while alive; calling `unload()` or destroying the runner releases
+// all model memory immediately (`manager.isLoaded() == false`).
+struct TiledUpscaleModelOptions {
+    int preferredTileSize = 192;
+    int overlapBorder = 12;
+    bool forceCpu = false;
+    bool simulateDmlFailure = false;
+};
+
+class VideoUpscaleModelRunner {
+public:
+    VideoUpscaleModelRunner(std::filesystem::path modelPath,
+                            EphemeralModelManager& manager,
+                            TiledUpscaleModelOptions options = {});
+    ~VideoUpscaleModelRunner();
+
+    VideoUpscaleModelRunner(const VideoUpscaleModelRunner&) = delete;
+    VideoUpscaleModelRunner& operator=(const VideoUpscaleModelRunner&) = delete;
+
+    [[nodiscard]] core::Result<Picture> upscaleFrame(const Picture& picture,
+                                                     std::stop_token stop = {},
+                                                     const PictureProgress& onProgress = {});
+    void unload() noexcept;
+    [[nodiscard]] int tileSizeUsed() const noexcept { return activeTile_; }
+    [[nodiscard]] const std::string& providerUsed() const noexcept { return activeProvider_; }
+
+private:
+    struct Impl;
+    std::unique_ptr<Impl> impl_;
+    int activeTile_ = 0;
+    std::string activeProvider_;
+};
+
 // Finds the subject with a matting model such as MODNet.
 [[nodiscard]] core::Result<Plane> findSubjectWithModel(const Picture& picture, const std::filesystem::path& model, EphemeralModelManager& manager,
                                                        std::stop_token stop = {});

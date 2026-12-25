@@ -183,6 +183,7 @@ Window {
                 exportTimelineDialog.open()
             }
             onRequestOpenConvertDialog: convertDialog.open()
+            onRequestOpenUpscaleDialog: upscaleDialog.open()
             onRequestMissingFiles: missingFilesDialog.open()
             onRequestCollect: collectProjectDialog.open()
             onActionRequested: function(actionId) { root.runAction(actionId) }
@@ -507,6 +508,11 @@ Window {
 
     ConvertDialog {
         id: convertDialog
+        anchors.centerIn: Overlay.overlay
+        workspace: root.workspace
+    }
+    UpscaleDialog {
+        id: upscaleDialog
         anchors.centerIn: Overlay.overlay
         workspace: root.workspace
     }

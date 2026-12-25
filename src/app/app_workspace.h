@@ -32,6 +32,7 @@
 #include "controllers/timeline_controller.h"
 #include "controllers/timeline_exchange_controller.h"
 #include "controllers/transition_preset_controller.h"
+#include "controllers/upscale_controller.h"
 #include "controllers/vfx_controller.h"
 #include "controllers/video_tools_controller.h"
 #include "viewmodels/inspector_model.h"
@@ -60,6 +61,7 @@ class AppWorkspace : public QObject {
     Q_PROPERTY(cutpro::app::ExportController* exporter READ exporter CONSTANT)
     Q_PROPERTY(cutpro::app::ExportQueueController* exportQueue READ exportQueue CONSTANT)
     Q_PROPERTY(cutpro::app::ConvertController* converter READ converter CONSTANT)
+    Q_PROPERTY(cutpro::app::UpscaleController* upscaler READ upscaler CONSTANT)
     Q_PROPERTY(cutpro::app::ShareController* sharing READ sharing CONSTANT)
     Q_PROPERTY(cutpro::app::TemplateController* templates READ templates CONSTANT)
     Q_PROPERTY(cutpro::app::TransitionPresetController* transitionPresets READ transitionPresets CONSTANT)
@@ -103,6 +105,7 @@ public:
     [[nodiscard]] ExportController* exporter() noexcept { return &exportController_; }
     [[nodiscard]] ExportQueueController* exportQueue() noexcept { return &exportQueueController_; }
     [[nodiscard]] ConvertController* converter() noexcept { return &convertController_; }
+    [[nodiscard]] UpscaleController* upscaler() noexcept { return &upscaleController_; }
     [[nodiscard]] ShareController* sharing() noexcept { return &shareController_; }
     [[nodiscard]] TemplateController* templates() noexcept { return &templateController_; }
     [[nodiscard]] TransitionPresetController* transitionPresets() noexcept {
@@ -181,6 +184,7 @@ private:
     MediaBrowserModel mediaBrowserModel_;
     ProjectFilesController projectFilesController_;
     TimelineExchangeController timelineExchangeController_;
+    UpscaleController upscaleController_;
     bool shutDown_ = false;
 };
 

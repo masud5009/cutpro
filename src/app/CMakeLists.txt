@@ -22,6 +22,8 @@ add_library(cutpro_app_logic STATIC
     controllers/color_preset_controller.cpp
     controllers/convert_controller.h
     controllers/convert_controller.cpp
+    controllers/upscale_controller.h
+    controllers/upscale_controller.cpp
     controllers/export_options_model.h
     controllers/export_options_model.cpp
     controllers/export_controller.h
@@ -222,6 +224,7 @@ qt_add_qml_module(cutpro_app
         qml/ExportOptionsPanel.qml
         qml/ExportShareCard.qml
         qml/ConvertDialog.qml
+        qml/UpscaleDialog.qml
         qml/SequenceSettingsDialog.qml
         qml/SaveTemplateDialog.qml
 )
