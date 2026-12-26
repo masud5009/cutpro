@@ -42,6 +42,35 @@ void pumpMs(int ms) {
 
 class TimelinePlayheadDragTest : public ::testing::Test {
 protected:
+    static void SetUpTestSuite() {
+        sSharedQmlDir_ = std::filesystem::temp_directory_path() /
+                         ("cutpro_timeline_test_qml_" +
+                          std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+        const std::filesystem::path srcModuleDir =
+            std::filesystem::path(CUTPRO_QML_IMPORT_DIR) / "CutPro" / "App";
+        const std::filesystem::path dstModuleDir = sSharedQmlDir_ / "CutPro" / "App";
+        std::filesystem::create_directories(dstModuleDir);
+        std::filesystem::copy(srcModuleDir / "qml",
+                              dstModuleDir / "qml",
+                              std::filesystem::copy_options::recursive |
+                                  std::filesystem::copy_options::overwrite_existing);
+        std::ifstream in(srcModuleDir / "qmldir");
+        std::ofstream out(dstModuleDir / "qmldir", std::ios::trunc);
+        std::string line;
+        while (std::getline(in, line)) {
+            if (line.rfind("prefer ", 0) == 0 || line.rfind("typeinfo ", 0) == 0) {
+                continue;
+            }
+            out << line << '\n';
+        }
+    }
+
+    static void TearDownTestSuite() {
+        std::error_code ec;
+        std::filesystem::remove_all(sSharedQmlDir_, ec);
+        sSharedQmlDir_.clear();
+    }
+
     void SetUp() override {
         static std::atomic<int> sSeq{0};
         tempRoot_ = std::filesystem::temp_directory_path() /
@@ -111,28 +140,7 @@ protected:
         seedLongTimeline(*h.workspace);
 
         h.engine = std::make_unique<QQmlEngine>();
-        // Copy CutPro.App QML files + qmldir without `prefer :/qt/qml/...` so the headless test
-        // binary can load the real TimelinePanel.qml and Studio* components directly from disk.
-        const std::filesystem::path srcModuleDir =
-            std::filesystem::path(CUTPRO_QML_IMPORT_DIR) / "CutPro" / "App";
-        const std::filesystem::path dstModuleDir = tempRoot_ / "qml_imports" / "CutPro" / "App";
-        std::filesystem::create_directories(dstModuleDir);
-        std::filesystem::copy(srcModuleDir / "qml",
-                              dstModuleDir / "qml",
-                              std::filesystem::copy_options::recursive |
-                                  std::filesystem::copy_options::overwrite_existing);
-        {
-            std::ifstream in(srcModuleDir / "qmldir");
-            std::ofstream out(dstModuleDir / "qmldir", std::ios::trunc);
-            std::string line;
-            while (std::getline(in, line)) {
-                if (line.rfind("prefer ", 0) == 0 || line.rfind("typeinfo ", 0) == 0) {
-                    continue;
-                }
-                out << line << '\n';
-            }
-        }
-        h.engine->addImportPath(QString::fromStdU16String((tempRoot_ / "qml_imports").u16string()));
+        h.engine->addImportPath(QString::fromStdU16String(sSharedQmlDir_.u16string()));
 
         h.window = std::make_unique<QQuickWindow>();
         h.window->resize(960, 320);
@@ -159,6 +167,7 @@ protected:
         return h;
     }
 
+    inline static std::filesystem::path sSharedQmlDir_;
     std::filesystem::path tempRoot_;
 };
 
@@ -574,10 +583,20 @@ TEST_F(TimelinePlayheadDragTest, FrameGridActuallyDrawsVisibleVerticalLinesOnRul
     EXPECT_GT(laneOn, laneOff + 3.0)
         << "Frame line not visibly painted on track lane at 600 px/s (on=" << laneOn << " off=" << laneOff << ")";
 
+    // Every frame 0..20 (skipping playhead frame 10) must be visibly painted at exact 20 px spacing.
+    for (int f = 0; f <= 20; ++f) {
+        if (f == 10) continue; // playhead needle sits here
+        const double fx = scrollOrigin.x() + std::round(inset + (static_cast<double>(f) / 30.0) * 600.0);
+        const double mx = fx + 10.0;
+        const double onLuma = luma(pxAt(fx, scrollOrigin.y() + 150.0));
+        const double offLuma = luma(pxAt(mx, scrollOrigin.y() + 150.0));
+        EXPECT_GT(onLuma, offLuma + 8.0) << "Missing frame line on lane at frame " << f;
+    }
+
     // Whole-second line at 0.0 s (x = inset) must be strictly stronger than a regular frame line.
     const double sec0X = scrollOrigin.x() + std::round(inset);
     const double secOn = luma(pxAt(sec0X, scrollOrigin.y() + 150.0));
-    EXPECT_GT(secOn, laneOn + 5.0)
+    EXPECT_GT(secOn, laneOn + 10.0)
         << "Second line not stronger than frame line at 600 px/s (sec=" << secOn << " frame=" << laneOn << ")";
 
     // Verify at 260 px/s too (~8.67 px/frame)

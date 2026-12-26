@@ -1974,6 +1974,8 @@ Rectangle {
                         visible: panel.showFrameGrid
 
                         onVisibleChanged: if (visible) requestPaint()
+                        onWidthChanged: if (visible) requestPaint()
+                        onHeightChanged: if (visible) requestPaint()
 
                         onPaint: {
                             var ctx = getContext("2d")
@@ -2005,7 +2007,7 @@ Rectangle {
                             ctx.lineWidth = 1
 
                             // Subtle frame lines (skip exact pixel matches with whole-second lines to avoid double alpha).
-                            ctx.strokeStyle = "rgba(255, 255, 255, 0.07)"
+                            ctx.strokeStyle = "rgba(255, 255, 255, 0.11)"
                             ctx.beginPath()
                             for (var f = firstFrame; f <= lastFrame; ++f) {
                                 var fx = Math.round(panel.timeZeroInsetPx + (f / fps) * pps - timelineScroll.contentX)
@@ -2017,7 +2019,7 @@ Rectangle {
                             }
                             ctx.stroke()
 
-                            ctx.strokeStyle = "rgba(255, 255, 255, 0.22)"
+                            ctx.strokeStyle = "rgba(255, 255, 255, 0.28)"
                             ctx.beginPath()
                             for (var rf = firstFrame; rf <= lastFrame; ++rf) {
                                 var rfx = Math.round(panel.timeZeroInsetPx + (rf / fps) * pps - timelineScroll.contentX)
@@ -2030,7 +2032,7 @@ Rectangle {
                             ctx.stroke()
 
                             // Slightly stronger lines at each whole second.
-                            ctx.strokeStyle = "rgba(255, 255, 255, 0.16)"
+                            ctx.strokeStyle = "rgba(255, 255, 255, 0.26)"
                             ctx.beginPath()
                             for (var i = 0; i < secXs.length; ++i) {
                                 var sPos = secXs[i] + 0.5
@@ -2039,7 +2041,7 @@ Rectangle {
                             }
                             ctx.stroke()
 
-                            ctx.strokeStyle = "rgba(255, 255, 255, 0.40)"
+                            ctx.strokeStyle = "rgba(255, 255, 255, 0.50)"
                             ctx.beginPath()
                             for (var j = 0; j < secXs.length; ++j) {
                                 var rsPos = secXs[j] + 0.5
