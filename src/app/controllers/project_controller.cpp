@@ -51,7 +51,8 @@ ProjectController::ProjectController(std::filesystem::path appDataRoot, QObject*
       appDataRoot_(std::move(appDataRoot)),
       project_(createDefaultStarterProject("Untitled Project")),
       statusMessage_(QStringLiteral("Ready")),
-      autosaveWorker_([this](std::stop_token st) { autosaveWorkerLoop(std::move(st)); }) {
+      autosaveWorker_([this](std::stop_token st) { autosaveWorkerLoop(std::move(st)); }),
+      fileIoWorker_([this](std::stop_token st) { fileIoWorkerLoop(std::move(st)); }) {
     if (appDataRoot_.empty()) {
         usesDefaultAppDataRoot_ = true;
         const QString baseDir =
@@ -64,7 +65,7 @@ ProjectController::ProjectController(std::filesystem::path appDataRoot, QObject*
 
     resetOpenTabsFromProject();
     republishSnapshot();
-    checkRecoveryOnDisk();
+    checkRecoveryOnDisk(true);
 
     autosaveTimer_.setInterval(30000); // 30-second periodic off-thread autosave
     connect(&autosaveTimer_, &QTimer::timeout, this, [this]() { triggerAutosave(false); });
@@ -73,6 +74,8 @@ ProjectController::ProjectController(std::filesystem::path appDataRoot, QObject*
 
 ProjectController::~ProjectController() {
     autosaveTimer_.stop();
+    fileIoWorker_.request_stop();
+    fileIoCv_.notify_all();
     autosaveWorker_.request_stop();
     autosaveCv_.notify_all();
 }
@@ -171,6 +174,13 @@ std::filesystem::path ProjectController::autosaveBackupPath(int index) const {
     return appDataRoot_ / "autosave" / ("recovery_" + std::to_string(index) + ".cutpro");
 }
 
+std::filesystem::path ProjectController::sessionAutosaveBackupPath(int index) const {
+    if (index <= 0) {
+        return appDataRoot_ / "autosave" / "session_latest.cutpro";
+    }
+    return appDataRoot_ / "autosave" / ("session_" + std::to_string(index) + ".cutpro");
+}
+
 void ProjectController::republishSnapshot() {
     const auto pubRes = snapshotPublisher_.publish(project_, activeSequenceId());
     if (pubRes) {
@@ -189,6 +199,7 @@ bool ProjectController::executeCommand(std::unique_ptr<core::ICommand> command) 
         setStatusMessage(QStringLiteral("Edit blocked: ") + stdStrToQString(res.error().message));
         return false;
     }
+    ++editRevision_;
     syncOpenSequenceTabs(prevActive);
     republishSnapshot();
     Q_EMIT projectMutated();
@@ -226,7 +237,9 @@ void ProjectController::loadInstantiatedProject(core::Project project, const QSt
     currentProjectPath_.clear();
     commandStack_.clear();
     commandStack_.markSaved();
-    removeAutosaveFileOnDisk();
+    ++editRevision_;
+    recoveryRecoveredPendingSave_ = false;
+    // Never delete existing recovery files when loading a template; they stay until saved or discarded.
 
     resetOpenTabsFromProject();
     republishSnapshot();
@@ -248,6 +261,7 @@ void ProjectController::setProjectName(const QString& name) {
         return;
     }
     project_.name = trimmed;
+    ++editRevision_;
     Q_EMIT projectMetaChanged();
 }
 
@@ -809,7 +823,9 @@ void ProjectController::newProject(const QString& name) {
     currentProjectPath_.clear();
     commandStack_.clear();
     commandStack_.markSaved();
-    removeAutosaveFileOnDisk();
+    ++editRevision_;
+    recoveryRecoveredPendingSave_ = false;
+    // Never delete existing recovery files on New Project; they stay until saved or discarded.
 
     resetOpenTabsFromProject();
     republishSnapshot();
@@ -819,6 +835,43 @@ void ProjectController::newProject(const QString& name) {
     Q_EMIT projectMetaChanged();
     Q_EMIT undoRedoChanged();
     setStatusMessage(QStringLiteral("Created new project"));
+}
+
+void ProjectController::applyLoadedProject(core::Project loaded,
+                                           const std::filesystem::path& fsPath) {
+    project_ = std::move(loaded);
+    currentProjectPath_ = fsPath;
+    commandStack_.clear();
+    commandStack_.markSaved();
+    ++editRevision_;
+    recoveryRecoveredPendingSave_ = false;
+
+    resetOpenTabsFromProject();
+    republishSnapshot();
+    Q_EMIT projectReset();
+    Q_EMIT activeSequenceChanged();
+    Q_EMIT sequenceTabsChanged();
+    Q_EMIT projectMetaChanged();
+    Q_EMIT undoRedoChanged();
+    setStatusMessage(QStringLiteral("Opened ") + fsPathToQString(fsPath.filename()));
+}
+
+void ProjectController::finalizeSavedProject(const std::filesystem::path& fsPath,
+                                             std::uint64_t savedRevision) {
+    currentProjectPath_ = fsPath;
+    if (editRevision_ == savedRevision) {
+        commandStack_.markSaved();
+    }
+    removeSessionAutosavesOnDisk();
+    // Only remove recovery_*.cutpro if there is NO unresolved old recovery file still waiting.
+    if (!protectLegacyRecovery_.load(std::memory_order_acquire)) {
+        removeAutosaveFileOnDisk();
+        recoveryRecoveredPendingSave_ = false;
+    }
+
+    Q_EMIT projectMetaChanged();
+    Q_EMIT undoRedoChanged();
+    setStatusMessage(QStringLiteral("Saved ") + fsPathToQString(fsPath.filename()));
 }
 
 bool ProjectController::openProjectUrl(const QUrl& fileUrl) {
@@ -834,19 +887,7 @@ bool ProjectController::openProjectPath(const QString& filePath) {
         return false;
     }
 
-    project_ = std::move(loaded.value());
-    currentProjectPath_ = fsPath;
-    commandStack_.clear();
-    commandStack_.markSaved();
-
-    resetOpenTabsFromProject();
-    republishSnapshot();
-    Q_EMIT projectReset();
-    Q_EMIT activeSequenceChanged();
-    Q_EMIT sequenceTabsChanged();
-    Q_EMIT projectMetaChanged();
-    Q_EMIT undoRedoChanged();
-    setStatusMessage(QStringLiteral("Opened ") + fsPathToQString(fsPath.filename()));
+    applyLoadedProject(std::move(loaded.value()), fsPath);
     return true;
 }
 
@@ -870,19 +911,79 @@ bool ProjectController::saveProjectAsPath(const QString& filePath) {
         fsPath.replace_extension(".cutpro");
     }
 
+    const std::uint64_t savedRev = editRevision_;
     const auto saveRes = core::saveProjectToFile(project_, fsPath);
     if (!saveRes) {
         setStatusMessage(QStringLiteral("Save failed: ") + stdStrToQString(saveRes.error().message));
         return false;
     }
 
-    currentProjectPath_ = fsPath;
-    commandStack_.markSaved();
-    removeAutosaveFileOnDisk();
+    finalizeSavedProject(fsPath, savedRev);
+    return true;
+}
 
-    Q_EMIT projectMetaChanged();
-    Q_EMIT undoRedoChanged();
-    setStatusMessage(QStringLiteral("Saved ") + fsPathToQString(fsPath.filename()));
+bool ProjectController::openProjectUrlAsync(const QUrl& fileUrl) {
+    return openProjectAsync(fileUrl.isLocalFile() ? fileUrl.toLocalFile() : fileUrl.toString());
+}
+
+bool ProjectController::openProjectAsync(const QString& filePath) {
+    if (fileIoBusy_) {
+        return false;
+    }
+    const std::filesystem::path fsPath = qStringToFsPath(filePath);
+    if (fsPath.empty()) {
+        return false;
+    }
+
+    fileIoBusy_ = true;
+    fileIoText_ = QStringLiteral("Opening %1...").arg(fsPathToQString(fsPath.filename()));
+    Q_EMIT fileIoStateChanged();
+
+    {
+        std::scoped_lock lock(fileIoMutex_);
+        pendingFileIoJob_ = FileIoJob{FileIoJob::Kind::Open, fsPath, std::nullopt, 0};
+    }
+    fileIoCv_.notify_all();
+    return true;
+}
+
+bool ProjectController::saveProjectAsync() {
+    if (currentProjectPath_.empty()) {
+        return false;
+    }
+    return saveProjectAsAsync(fsPathToQString(currentProjectPath_));
+}
+
+bool ProjectController::saveProjectAsUrlAsync(const QUrl& fileUrl) {
+    return saveProjectAsAsync(fileUrl.isLocalFile() ? fileUrl.toLocalFile() : fileUrl.toString());
+}
+
+bool ProjectController::saveProjectAsAsync(const QString& filePath) {
+    if (fileIoBusy_) {
+        return false;
+    }
+    std::filesystem::path fsPath = qStringToFsPath(filePath);
+    if (fsPath.empty()) {
+        return false;
+    }
+    if (!fsPath.has_extension()) {
+        fsPath.replace_extension(".cutpro");
+    }
+
+    fileIoBusy_ = true;
+    fileIoText_ = QStringLiteral("Saving %1...").arg(fsPathToQString(fsPath.filename()));
+    Q_EMIT fileIoStateChanged();
+
+    {
+        std::scoped_lock lock(fileIoMutex_);
+        pendingFileIoJob_ = FileIoJob{
+            FileIoJob::Kind::Save,
+            fsPath,
+            project_,
+            editRevision_,
+        };
+    }
+    fileIoCv_.notify_all();
     return true;
 }
 
@@ -893,6 +994,7 @@ void ProjectController::undo() {
     const core::SequenceId prevActive = activeSequenceId();
     const auto desc = undoDescription();
     if (commandStack_.undo(project_)) {
+        ++editRevision_;
         syncOpenSequenceTabs(prevActive);
         republishSnapshot();
         Q_EMIT projectMutated();
@@ -908,6 +1010,7 @@ void ProjectController::redo() {
     const core::SequenceId prevActive = activeSequenceId();
     const auto desc = redoDescription();
     if (commandStack_.redo(project_)) {
+        ++editRevision_;
         syncOpenSequenceTabs(prevActive);
         republishSnapshot();
         Q_EMIT projectMutated();
@@ -916,7 +1019,7 @@ void ProjectController::redo() {
     }
 }
 
-void ProjectController::checkRecoveryOnDisk() {
+void ProjectController::checkRecoveryOnDisk(bool isStartup) {
     std::error_code ec;
     const std::filesystem::path dir = appDataRoot_ / "autosave";
     // Clean up any leftover temp files from interrupted autosaves
@@ -930,18 +1033,40 @@ void ProjectController::checkRecoveryOnDisk() {
             }
         }
     }
-    bool exists = false;
+    bool legacyExists = false;
+    bool sessionExists = false;
     for (int i = 0; i < kMaxAutosaveHistory; ++i) {
         ec.clear();
         if (std::filesystem::is_regular_file(autosaveBackupPath(i), ec) && !ec) {
-            exists = true;
+            legacyExists = true;
             break;
         }
     }
-    if (hasRecovery_ != exists) {
-        hasRecovery_ = exists;
+    for (int i = 0; i < kMaxAutosaveHistory; ++i) {
+        ec.clear();
+        if (std::filesystem::is_regular_file(sessionAutosaveBackupPath(i), ec) && !ec) {
+            sessionExists = true;
+            break;
+        }
+    }
+    const bool anyExists = legacyExists || sessionExists;
+    if (isStartup && legacyExists && !recoveryRecoveredPendingSave_) {
+        protectLegacyRecovery_.store(true, std::memory_order_release);
+    }
+    const bool showBanner = anyExists && !recoveryRecoveredPendingSave_;
+    if (hasRecovery_ != showBanner) {
+        hasRecovery_ = showBanner;
         Q_EMIT recoveryStateChanged();
     }
+}
+
+void ProjectController::removeSessionAutosavesOnDisk() {
+    std::error_code ec;
+    for (int i = 0; i < kMaxAutosaveHistory; ++i) {
+        std::filesystem::remove(sessionAutosaveBackupPath(i), ec);
+        ec.clear();
+    }
+    std::filesystem::remove(appDataRoot_ / "autosave" / "session_staged.cutpro", ec);
 }
 
 void ProjectController::removeAutosaveFileOnDisk() {
@@ -952,6 +1077,7 @@ void ProjectController::removeAutosaveFileOnDisk() {
     }
     std::filesystem::remove(appDataRoot_ / "autosave" / "recovery_staged.cutpro", ec);
     ec.clear();
+    removeSessionAutosavesOnDisk();
     const std::filesystem::path dir = appDataRoot_ / "autosave";
     if (std::filesystem::is_directory(dir, ec) && !ec) {
         for (const auto& entry : std::filesystem::directory_iterator(dir, ec)) {
@@ -963,6 +1089,8 @@ void ProjectController::removeAutosaveFileOnDisk() {
             }
         }
     }
+    protectLegacyRecovery_.store(false, std::memory_order_release);
+    recoveryRecoveredPendingSave_ = false;
     if (hasRecovery_) {
         hasRecovery_ = false;
         Q_EMIT recoveryStateChanged();
@@ -987,6 +1115,22 @@ bool ProjectController::recoverFromAutosave() {
         }
         lastError = loaded.error().message;
     }
+    if (!recoveredProject.has_value()) {
+        for (int i = 0; i < kMaxAutosaveHistory; ++i) {
+            const std::filesystem::path recPath = sessionAutosaveBackupPath(i);
+            std::error_code ec;
+            if (!std::filesystem::is_regular_file(recPath, ec) || ec) {
+                continue;
+            }
+            auto loaded = core::loadProjectFromFile(recPath);
+            if (loaded) {
+                recoveredProject = std::move(loaded.value());
+                recoveredSlot = i;
+                break;
+            }
+            lastError = loaded.error().message;
+        }
+    }
 
     if (!recoveredProject.has_value()) {
         setStatusMessage(QStringLiteral("Autosave recovery failed: ") +
@@ -998,8 +1142,15 @@ bool ProjectController::recoverFromAutosave() {
     project_ = std::move(*recoveredProject);
     currentProjectPath_.clear();
     commandStack_.clear();
-    // Execute a no-op / mark dirty or keep recovered state ready for user Save As
-    removeAutosaveFileOnDisk();
+    // Recovered work is unsaved: keep recovery files on disk until saved or explicitly discarded.
+    commandStack_.markUnsaved();
+    ++editRevision_;
+    recoveryRecoveredPendingSave_ = true;
+    protectLegacyRecovery_.store(false, std::memory_order_release);
+    if (hasRecovery_) {
+        hasRecovery_ = false;
+        Q_EMIT recoveryStateChanged();
+    }
     resetOpenTabsFromProject();
     republishSnapshot();
     Q_EMIT projectReset();
@@ -1039,7 +1190,7 @@ void ProjectController::triggerAutosave(bool waitForCompletion) {
         autosaveCv_.wait_for(lock, std::chrono::seconds(5), [&]() {
             return autosaveCompletedSeq_ >= targetSeq;
         });
-        checkRecoveryOnDisk();
+        checkRecoveryOnDisk(false);
     }
 }
 
@@ -1074,19 +1225,24 @@ void ProjectController::autosaveWorkerLoop(std::stop_token stopToken) {
                 return !ec;
 #endif
             };
-            const std::filesystem::path stagedPath = appDataRoot_ / "autosave" / "recovery_staged.cutpro";
+            const bool useSessionSlots = protectLegacyRecovery_.load(std::memory_order_acquire);
+            const std::filesystem::path stagedPath =
+                appDataRoot_ / "autosave" / (useSessionSlots ? "session_staged.cutpro" : "recovery_staged.cutpro");
+            const auto slotPath = [this, useSessionSlots](int i) {
+                return useSessionSlots ? sessionAutosaveBackupPath(i) : autosaveBackupPath(i);
+            };
             const auto saved = core::saveProjectToFile(*snapToSave, stagedPath);
             if (saved) {
                 std::error_code ec;
                 for (int i = kMaxAutosaveHistory - 1; i >= 1; --i) {
-                    const auto src = autosaveBackupPath(i - 1);
-                    const auto dst = autosaveBackupPath(i);
+                    const auto src = slotPath(i - 1);
+                    const auto dst = slotPath(i);
                     if (std::filesystem::is_regular_file(src, ec) && !ec) {
                         (void)atomicReplace(src, dst);
                     }
                     ec.clear();
                 }
-                if (!atomicReplace(stagedPath, autosaveBackupPath(0))) {
+                if (!atomicReplace(stagedPath, slotPath(0))) {
                     std::filesystem::remove(stagedPath, ec);
                 }
             }
@@ -1095,6 +1251,91 @@ void ProjectController::autosaveWorkerLoop(std::stop_token stopToken) {
                 autosaveCompletedSeq_ = std::max(autosaveCompletedSeq_, seq);
             }
             autosaveCv_.notify_all();
+        }
+    }
+}
+
+void ProjectController::fileIoWorkerLoop(std::stop_token stopToken) {
+    while (!stopToken.stop_requested()) {
+        std::optional<FileIoJob> job;
+        {
+            std::unique_lock lock(fileIoMutex_);
+            fileIoCv_.wait(lock, [&]() {
+                return stopToken.stop_requested() || pendingFileIoJob_.has_value();
+            });
+            if (stopToken.stop_requested()) {
+                return;
+            }
+            job = std::move(pendingFileIoJob_);
+            pendingFileIoJob_.reset();
+        }
+
+        if (!job.has_value()) {
+            continue;
+        }
+
+        if (job->kind == FileIoJob::Kind::Open) {
+            auto loaded = core::loadProjectFromFile(job->path);
+            if (stopToken.stop_requested()) {
+                return;
+            }
+            if (loaded) {
+                auto projPtr = std::make_shared<core::Project>(std::move(loaded.value()));
+                const std::filesystem::path pathCopy = job->path;
+                QMetaObject::invokeMethod(
+                    this,
+                    [this, projPtr, pathCopy]() {
+                        fileIoBusy_ = false;
+                        fileIoText_.clear();
+                        applyLoadedProject(std::move(*projPtr), pathCopy);
+                        Q_EMIT fileIoStateChanged();
+                        Q_EMIT fileIoFinished(QStringLiteral("open"), true, QString());
+                    },
+                    Qt::QueuedConnection);
+            } else {
+                const QString errMsg = stdStrToQString(loaded.error().message);
+                QMetaObject::invokeMethod(
+                    this,
+                    [this, errMsg]() {
+                        fileIoBusy_ = false;
+                        fileIoText_.clear();
+                        setStatusMessage(QStringLiteral("Failed to open project: ") + errMsg);
+                        Q_EMIT fileIoStateChanged();
+                        Q_EMIT fileIoFinished(QStringLiteral("open"), false, errMsg);
+                    },
+                    Qt::QueuedConnection);
+            }
+        } else {
+            const auto saveRes = core::saveProjectToFile(*job->snapshot, job->path);
+            if (stopToken.stop_requested()) {
+                return;
+            }
+            if (saveRes) {
+                const std::filesystem::path pathCopy = job->path;
+                const std::uint64_t rev = job->editRevision;
+                QMetaObject::invokeMethod(
+                    this,
+                    [this, pathCopy, rev]() {
+                        fileIoBusy_ = false;
+                        fileIoText_.clear();
+                        finalizeSavedProject(pathCopy, rev);
+                        Q_EMIT fileIoStateChanged();
+                        Q_EMIT fileIoFinished(QStringLiteral("save"), true, QString());
+                    },
+                    Qt::QueuedConnection);
+            } else {
+                const QString errMsg = stdStrToQString(saveRes.error().message);
+                QMetaObject::invokeMethod(
+                    this,
+                    [this, errMsg]() {
+                        fileIoBusy_ = false;
+                        fileIoText_.clear();
+                        setStatusMessage(QStringLiteral("Save failed: ") + errMsg);
+                        Q_EMIT fileIoStateChanged();
+                        Q_EMIT fileIoFinished(QStringLiteral("save"), false, errMsg);
+                    },
+                    Qt::QueuedConnection);
+            }
         }
     }
 }

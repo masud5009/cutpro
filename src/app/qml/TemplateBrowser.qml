@@ -14,6 +14,7 @@ ColumnLayout {
     property bool withMusic: true
     signal saveRequested()
     signal mediaRequested()
+    signal requestApplyTemplate(string templateId, string templateName, bool withMusic)
 
     spacing: Theme.sp8
 
@@ -33,69 +34,6 @@ ColumnLayout {
     Connections {
         target: browser.templates
         function onTemplatesChanged() { browser.revision++ }
-    }
-
-    Popup {
-        id: confirmApplyTemplatePopup
-        property string pendingTemplateId: ""
-        property string pendingTemplateName: ""
-
-        anchors.centerIn: Overlay.overlay
-        modal: true
-        focus: true
-        width: 390
-        padding: 16
-
-        background: Rectangle {
-            radius: Theme.radiusModal
-            color: Theme.bgPopup
-            border.color: Theme.borderStrong
-            border.width: 1
-        }
-
-        contentItem: ColumnLayout {
-            spacing: 12
-
-            Text {
-                textFormat: Text.PlainText
-                text: "Apply Template '" + confirmApplyTemplatePopup.pendingTemplateName + "'?"
-                color: Theme.textPrimary
-                font.family: Theme.fontUi
-                font.pixelSize: Theme.sizeHeading
-                font.weight: Font.DemiBold
-                Layout.fillWidth: true
-                wrapMode: Text.WordWrap
-            }
-
-            Text {
-                text: "Your current project has unsaved edits. Applying a template starts a fresh timeline from this template."
-                color: Theme.textSecondary
-                font.family: Theme.fontUi
-                font.pixelSize: Theme.sizeBody
-                Layout.fillWidth: true
-                wrapMode: Text.WordWrap
-            }
-
-            RowLayout {
-                Layout.fillWidth: true
-                spacing: 8
-                Item { Layout.fillWidth: true }
-
-                StudioButton {
-                    text: "Cancel"
-                    onClicked: confirmApplyTemplatePopup.close()
-                }
-
-                StudioButton {
-                    primary: true
-                    text: "Apply Template"
-                    onClicked: {
-                        browser.useTemplate(confirmApplyTemplatePopup.pendingTemplateId)
-                        confirmApplyTemplatePopup.close()
-                    }
-                }
-            }
-        }
     }
 
     FileDialog {
@@ -368,13 +306,9 @@ ColumnLayout {
                     cursorShape: Qt.PointingHandCursor
                     onClicked: function(mouse) {
                         void(mouse)
-                        if (browser.workspace.project.isDirty) {
-                            confirmApplyTemplatePopup.pendingTemplateId = cell.modelData.templateId
-                            confirmApplyTemplatePopup.pendingTemplateName = cell.modelData.name
-                            confirmApplyTemplatePopup.open()
-                        } else {
-                            browser.useTemplate(cell.modelData.templateId)
-                        }
+                        browser.requestApplyTemplate(cell.modelData.templateId,
+                                                     cell.modelData.name,
+                                                     browser.withMusic)
                     }
                 }
 

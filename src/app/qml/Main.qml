@@ -17,12 +17,106 @@ Window {
     color: Theme.bgCanvas
 
     property bool allowCloseDuringExport: false
+    property bool allowCloseConfirmed: false
+    property string pendingActionKind: ""
+    property string pendingTemplateId: ""
+    property string pendingTemplateName: ""
+    property bool pendingTemplateWithMusic: true
+    property bool waitingSaveForPendingAction: false
+
+    function clearPendingAction() {
+        pendingActionKind = ""
+        pendingTemplateId = ""
+        pendingTemplateName = ""
+        pendingTemplateWithMusic = true
+        waitingSaveForPendingAction = false
+    }
+
+    function executePendingAction() {
+        var kind = pendingActionKind
+        var tid = pendingTemplateId
+        var tmusic = pendingTemplateWithMusic
+        clearPendingAction()
+        if (kind === "close") {
+            allowCloseConfirmed = true
+            root.close()
+        } else if (kind === "new") {
+            root.workspace.project.newProject("Untitled Project")
+        } else if (kind === "open") {
+            openProjectDialog.open()
+        } else if (kind === "template") {
+            if (root.workspace.templates.applyTemplate(tid) && tmusic &&
+                root.workspace.templates.musicId.length > 0) {
+                root.workspace.audioStudio.useAsBackground(root.workspace.templates.musicId)
+            }
+        }
+    }
+
+    function requestGuardedAction(kind, tmplId, tmplName, tmplMusic) {
+        if (root.workspace.project.isFileIoBusy) {
+            return
+        }
+        pendingActionKind = kind
+        pendingTemplateId = tmplId || ""
+        pendingTemplateName = tmplName || ""
+        pendingTemplateWithMusic = Boolean(tmplMusic)
+        waitingSaveForPendingAction = false
+        if (!root.workspace.project.isDirty) {
+            executePendingAction()
+            return
+        }
+        unsavedChangesDialog.open()
+    }
+
+    function unsavedActionSummary() {
+        if (pendingActionKind === "close") return "closing CutPro"
+        if (pendingActionKind === "new") return "creating a new project"
+        if (pendingActionKind === "open") return "opening another project"
+        if (pendingActionKind === "template") return "applying template '" + pendingTemplateName + "'"
+        return "continuing"
+    }
+
+    Connections {
+        target: root.workspace.project
+        function onFileIoFinished(operation, success, errorMessage) {
+            if (operation === "save") {
+                if (success) {
+                    if (root.waitingSaveForPendingAction) {
+                        root.waitingSaveForPendingAction = false
+                        root.executePendingAction()
+                    }
+                } else {
+                    root.clearPendingAction()
+                    fileIoErrorDialog.errorTitle = "Save Failed"
+                    fileIoErrorDialog.errorBody = errorMessage.length > 0
+                                                  ? errorMessage
+                                                  : "Could not save the project file."
+                    fileIoErrorDialog.open()
+                }
+            } else if (operation === "open" && !success) {
+                fileIoErrorDialog.errorTitle = "Open Failed"
+                fileIoErrorDialog.errorBody = errorMessage.length > 0
+                                              ? errorMessage
+                                              : "Could not open the selected project file."
+                fileIoErrorDialog.open()
+            }
+        }
+    }
 
     onClosing: function(close) {
+        if (root.workspace.project.isFileIoBusy) {
+            close.accepted = false
+            return
+        }
         if (!root.allowCloseDuringExport &&
             (root.workspace.exporter.isExporting || root.workspace.exportQueue.isWorking)) {
             close.accepted = false
             closeExportConfirmDialog.open()
+            return
+        }
+        if (!root.allowCloseConfirmed && root.workspace.project.isDirty) {
+            close.accepted = false
+            root.requestGuardedAction("close", "", "", false)
             return
         }
         root.workspace.previewWindow.flushGeometry()
@@ -33,7 +127,7 @@ Window {
         title: "Open CutPro Project"
         fileMode: FileDialog.OpenFile
         nameFilters: ["CutPro Project (*.cutpro)", "All Files (*)"]
-        onAccepted: root.workspace.project.openProjectUrl(selectedFile)
+        onAccepted: root.workspace.project.openProjectUrlAsync(selectedFile)
     }
 
     FileDialog {
@@ -41,7 +135,12 @@ Window {
         title: "Save CutPro Project As"
         fileMode: FileDialog.SaveFile
         nameFilters: ["CutPro Project (*.cutpro)"]
-        onAccepted: root.workspace.project.saveProjectAsUrl(selectedFile)
+        onAccepted: root.workspace.project.saveProjectAsUrlAsync(selectedFile)
+        onRejected: {
+            if (root.waitingSaveForPendingAction) {
+                root.clearPendingAction()
+            }
+        }
     }
 
     readonly property bool isTextInputFocused: (root.activeFocusItem instanceof TextEdit) ||
@@ -53,10 +152,10 @@ Window {
         switch (actionId) {
         case "project.save":
             if (w.project.currentFilePath.length === 0) saveProjectAsDialog.open()
-            else w.project.saveProject()
+            else w.project.saveProjectAsync()
             break
         case "project.saveAs":       saveProjectAsDialog.open(); break
-        case "project.open":         openProjectDialog.open(); break
+        case "project.open":         root.requestGuardedAction("open", "", "", false); break
         case "project.export":       exportDialog.open(); break
         case "project.undo":         w.project.undo(); break
         case "project.redo":         w.project.redo(); break
@@ -163,7 +262,8 @@ Window {
         TopBar {
             Layout.fillWidth: true
             workspace: root.workspace
-            onRequestOpenProject: openProjectDialog.open()
+            onRequestNewProject: root.requestGuardedAction("new", "", "", false)
+            onRequestOpenProject: root.requestGuardedAction("open", "", "", false)
             onRequestSaveProjectAs: saveProjectAsDialog.open()
             onRequestSaveAsTemplate: {
                 saveTemplateDialog.prepareForOpen()
@@ -190,6 +290,56 @@ Window {
             onRequestMissingFiles: missingFilesDialog.open()
             onRequestCollect: collectProjectDialog.open()
             onActionRequested: function(actionId) { root.runAction(actionId) }
+        }
+
+        // Off-UI-Thread Project Open / Save Progress Banner
+        Rectangle {
+            objectName: "fileIoBanner"
+            Layout.fillWidth: true
+            Layout.preferredHeight: 30
+            visible: root.workspace.project.isFileIoBusy
+            color: Theme.accentSubtle
+            border.color: Theme.accentBorder
+            border.width: 1
+
+            RowLayout {
+                anchors.fill: parent
+                anchors.leftMargin: 12
+                anchors.rightMargin: 12
+                spacing: 10
+
+                Rectangle {
+                    id: ioPulseTrack
+                    implicitWidth: 92
+                    implicitHeight: 4
+                    radius: 2
+                    color: Theme.bgRecessed
+                    clip: true
+
+                    Rectangle {
+                        id: ioPulseBar
+                        width: 34
+                        height: parent.height
+                        radius: 2
+                        color: Theme.accent
+
+                        SequentialAnimation on x {
+                            running: root.workspace.project.isFileIoBusy
+                            loops: Animation.Infinite
+                            NumberAnimation { from: -34; to: 92; duration: 900; easing.type: Easing.InOutQuad }
+                        }
+                    }
+                }
+
+                Text {
+                    text: root.workspace.project.fileIoText
+                    color: Theme.textPrimary
+                    font.family: Theme.fontUi
+                    font.pixelSize: Theme.sizeSection
+                    Layout.fillWidth: true
+                    elide: Text.ElideRight
+                }
+            }
         }
 
         // Subtle Crash-Recovery Autosave Banner
@@ -398,6 +548,9 @@ Window {
                         saveTemplateDialog.prepareForOpen()
                         saveTemplateDialog.open()
                     }
+                    onRequestApplyTemplate: function(tid, tname, withMusic) {
+                        root.requestGuardedAction("template", tid, tname, withMusic)
+                    }
                     onRequestMissingFiles: missingFilesDialog.open()
                     onRequestCollect: collectProjectDialog.open()
                 }
@@ -595,6 +748,91 @@ Window {
         id: exportTimelineDialog
         anchors.centerIn: Overlay.overlay
         workspace: root.workspace
+    }
+
+    StudioDialog {
+        id: unsavedChangesDialog
+        objectName: "unsavedChangesDialog"
+        property bool handlingChoice: false
+        title: "Save Changes?"
+        iconName: "warning"
+        subtitle: "Your project '" + root.workspace.project.projectName +
+                  "' has unsaved edits. Save before " + root.unsavedActionSummary() + "?"
+        width: 470
+
+        onOpened: handlingChoice = false
+        onClosed: {
+            if (!handlingChoice) {
+                root.clearPendingAction()
+            }
+            handlingChoice = false
+        }
+
+        RowLayout {
+            Layout.fillWidth: true
+            spacing: 8
+
+            Item { Layout.fillWidth: true }
+
+            StudioButton {
+                objectName: "unsavedCancelBtn"
+                text: "Cancel"
+                controlHeight: 30
+                onClicked: unsavedChangesDialog.close()
+            }
+
+            StudioButton {
+                objectName: "unsavedDontSaveBtn"
+                text: "Don't Save"
+                danger: true
+                controlHeight: 30
+                onClicked: {
+                    unsavedChangesDialog.handlingChoice = true
+                    unsavedChangesDialog.close()
+                    root.executePendingAction()
+                }
+            }
+
+            StudioButton {
+                objectName: "unsavedSaveBtn"
+                text: "Save"
+                primary: true
+                controlHeight: 30
+                onClicked: {
+                    unsavedChangesDialog.handlingChoice = true
+                    unsavedChangesDialog.close()
+                    root.waitingSaveForPendingAction = true
+                    if (root.workspace.project.currentFilePath.length === 0) {
+                        saveProjectAsDialog.open()
+                    } else if (!root.workspace.project.saveProjectAsync()) {
+                        root.clearPendingAction()
+                    }
+                }
+            }
+        }
+    }
+
+    StudioDialog {
+        id: fileIoErrorDialog
+        objectName: "fileIoErrorDialog"
+        property string errorTitle: "File Error"
+        property string errorBody: ""
+        title: fileIoErrorDialog.errorTitle
+        iconName: "warning"
+        subtitle: fileIoErrorDialog.errorBody
+        width: 450
+
+        RowLayout {
+            Layout.fillWidth: true
+            spacing: 8
+            Item { Layout.fillWidth: true }
+            StudioButton {
+                text: "OK"
+                primary: true
+                controlHeight: 30
+                onClicked: fileIoErrorDialog.close()
+            }
+        }
     }
 
     StudioDialog {

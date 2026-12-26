@@ -11,6 +11,7 @@
 #include <QUrl>
 #include <QVariantList>
 
+#include <atomic>
 #include <condition_variable>
 #include <filesystem>
 #include <memory>
@@ -36,6 +37,8 @@ class ProjectController : public QObject {
     Q_PROPERTY(QString redoDescription READ redoDescription NOTIFY undoRedoChanged)
     Q_PROPERTY(bool hasRecoveryAvailable READ hasRecoveryAvailable NOTIFY recoveryStateChanged)
     Q_PROPERTY(QString recoveryFilePath READ recoveryFilePath NOTIFY recoveryStateChanged)
+    Q_PROPERTY(bool isFileIoBusy READ isFileIoBusy NOTIFY fileIoStateChanged)
+    Q_PROPERTY(QString fileIoText READ fileIoText NOTIFY fileIoStateChanged)
     Q_PROPERTY(QString memoryProfileText READ memoryProfileText CONSTANT)
     Q_PROPERTY(QString statusMessage READ statusMessage NOTIFY statusMessageChanged)
     Q_PROPERTY(QString activeSequenceId READ activeSequenceIdString NOTIFY activeSequenceChanged)
@@ -77,6 +80,7 @@ public:
 
     [[nodiscard]] std::filesystem::path autosaveFilePath() const;
     [[nodiscard]] std::filesystem::path autosaveBackupPath(int index) const;
+    [[nodiscard]] std::filesystem::path sessionAutosaveBackupPath(int index) const;
 
     // Executes an undoable command on `project_`, republishes `SequenceSnapshot`, and emits signals.
     bool executeCommand(std::unique_ptr<core::ICommand> command);
@@ -101,6 +105,8 @@ public:
     [[nodiscard]] QString redoDescription() const;
     [[nodiscard]] bool hasRecoveryAvailable() const noexcept { return hasRecovery_; }
     [[nodiscard]] QString recoveryFilePath() const;
+    [[nodiscard]] bool isFileIoBusy() const noexcept { return fileIoBusy_; }
+    [[nodiscard]] QString fileIoText() const { return fileIoText_; }
     [[nodiscard]] QString memoryProfileText() const;
     [[nodiscard]] QString statusMessage() const { return statusMessage_; }
     [[nodiscard]] QString activeSequenceIdString() const;
@@ -154,6 +160,13 @@ public:
     Q_INVOKABLE bool saveProjectAsUrl(const QUrl& fileUrl);
     Q_INVOKABLE bool saveProjectAsPath(const QString& filePath);
 
+    // Off-UI-thread async open/save (keeps atomic temp+replace semantics and emits progress signals).
+    Q_INVOKABLE bool openProjectUrlAsync(const QUrl& fileUrl);
+    Q_INVOKABLE bool openProjectAsync(const QString& filePath);
+    Q_INVOKABLE bool saveProjectAsync();
+    Q_INVOKABLE bool saveProjectAsUrlAsync(const QUrl& fileUrl);
+    Q_INVOKABLE bool saveProjectAsAsync(const QString& filePath);
+
     Q_INVOKABLE void undo();
     Q_INVOKABLE void redo();
 
@@ -170,6 +183,8 @@ Q_SIGNALS:
     void undoRedoChanged();
     void snapshotPublished(quint64 version);
     void recoveryStateChanged();
+    void fileIoStateChanged();
+    void fileIoFinished(const QString& operation, bool success, const QString& errorMessage);
     void statusMessageChanged();
     void activeSequenceChanged();
     void sequenceTabsChanged();
@@ -180,9 +195,13 @@ private:
     void resetOpenTabsFromProject();
     void syncOpenSequenceTabs(const core::SequenceId& previousActive);
     void republishSnapshot();
-    void checkRecoveryOnDisk();
+    void checkRecoveryOnDisk(bool isStartup = false);
+    void removeSessionAutosavesOnDisk();
     void removeAutosaveFileOnDisk();
+    void applyLoadedProject(core::Project loaded, const std::filesystem::path& fsPath);
+    void finalizeSavedProject(const std::filesystem::path& fsPath, std::uint64_t savedRevision);
     void autosaveWorkerLoop(std::stop_token stopToken);
+    void fileIoWorkerLoop(std::stop_token stopToken);
 
     std::filesystem::path appDataRoot_;
     bool usesDefaultAppDataRoot_ = false;
@@ -194,8 +213,13 @@ private:
     std::vector<core::SequenceId> openSequenceTabs_;
     std::uint64_t nextNewSeqCounter_ = 2;
     std::uint64_t canvasDragEpoch_ = 1;
+    std::uint64_t editRevision_ = 0;
 
     bool hasRecovery_ = false;
+    bool recoveryRecoveredPendingSave_ = false;
+    std::atomic<bool> protectLegacyRecovery_{false};
+    bool fileIoBusy_ = false;
+    QString fileIoText_;
     QString statusMessage_;
     QTimer autosaveTimer_;
 
@@ -206,6 +230,19 @@ private:
     std::uint64_t autosaveRequestSeq_ = 0;
     std::uint64_t autosaveCompletedSeq_ = 0;
     std::jthread autosaveWorker_;
+
+    // Dedicated off-UI-thread project Open / Save worker
+    struct FileIoJob {
+        enum class Kind { Open, Save };
+        Kind kind = Kind::Open;
+        std::filesystem::path path;
+        std::optional<core::Project> snapshot;
+        std::uint64_t editRevision = 0;
+    };
+    std::mutex fileIoMutex_;
+    std::condition_variable fileIoCv_;
+    std::optional<FileIoJob> pendingFileIoJob_;
+    std::jthread fileIoWorker_;
 };
 
 } // namespace cutpro::app

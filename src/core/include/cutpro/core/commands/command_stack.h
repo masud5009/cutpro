@@ -32,6 +32,7 @@ public:
     [[nodiscard]] std::string redoDescription() const;
 
     void markSaved() noexcept { savedCursor_ = cursor_; }
+    void markUnsaved() noexcept { savedCursor_.reset(); }
     [[nodiscard]] bool isDirty() const noexcept {
         return !savedCursor_.has_value() || *savedCursor_ != cursor_;
     }

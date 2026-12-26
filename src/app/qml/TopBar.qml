@@ -7,6 +7,7 @@ import CutPro.App
 Rectangle {
     id: bar
     required property var workspace
+    signal requestNewProject()
     signal requestOpenProject()
     signal requestSaveProjectAs()
     signal requestSaveAsTemplate()
@@ -100,7 +101,7 @@ Rectangle {
 
         StudioMenuItem {
             text: "New Project"
-            onTriggered: bar.workspace.project.newProject("Untitled Project")
+            onTriggered: bar.requestNewProject()
         }
         StudioMenuItem {
             text: "Open Project..."
@@ -114,7 +115,7 @@ Rectangle {
                 if (bar.workspace.project.currentFilePath.length === 0) {
                     bar.requestSaveProjectAs()
                 } else {
-                    bar.workspace.project.saveProject()
+                    bar.workspace.project.saveProjectAsync()
                 }
             }
         }

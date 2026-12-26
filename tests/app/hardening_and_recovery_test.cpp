@@ -81,13 +81,15 @@ TEST_F(HardeningRecoveryTest, RotatingAutosaveRecoversFromDamagedEmptyAndTruncat
         std::ofstream f(pc->autosaveBackupPath(1), std::ios::binary | std::ios::trunc);
         f << "{\"schemaVersion\":1,\"name\":\"HalfWr";
     }
-    // Backup #2 stays intact! Should automatically recover from #2.
+    // Backup #2 stays intact! Should automatically recover from #2 and keep it until saved/discarded.
     ASSERT_TRUE(pc->recoverFromAutosave());
     EXPECT_NE(pc->statusMessage().indexOf(QStringLiteral("older backup")), -1);
+    EXPECT_TRUE(pc->isDirty());
+    EXPECT_TRUE(fs::exists(pc->autosaveBackupPath(2)));
 
     // Corrupt ALL slots -> recovery fails cleanly without crashing or losing open project
-    {
-        std::ofstream f(pc->autosaveBackupPath(0), std::ios::binary | std::ios::trunc);
+    for (int i = 0; i < ProjectController::kMaxAutosaveHistory; ++i) {
+        std::ofstream f(pc->autosaveBackupPath(i), std::ios::binary | std::ios::trunc);
         f << "not json at all {{{";
     }
     EXPECT_FALSE(pc->recoverFromAutosave());

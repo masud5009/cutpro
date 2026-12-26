@@ -9,6 +9,7 @@ Rectangle {
     id: panel
     required property var workspace
     signal requestOpenSaveTemplateDialog()
+    signal requestApplyTemplate(string templateId, string templateName, bool withMusic)
     signal requestMissingFiles()
     signal requestCollect()
 
@@ -1190,6 +1191,9 @@ Rectangle {
                 workspace: panel.workspace
                 onSaveRequested: panel.requestOpenSaveTemplateDialog()
                 onMediaRequested: importMediaDialog.open()
+                onRequestApplyTemplate: function(tid, tname, withMusic) {
+                    panel.requestApplyTemplate(tid, tname, withMusic)
+                }
             }
 
             // -----------------------------------------------------
