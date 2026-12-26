@@ -1,3 +1,4 @@
+#include <cutpro/ai/runtime/app_data_path.h>
 #include <cutpro/ai/runtime/ephemeral_model_manager.h>
 
 #pragma warning(push, 0)
@@ -5,7 +6,6 @@
 #pragma warning(pop)
 
 #include <algorithm>
-#include <cstdlib>
 #include <system_error>
 
 namespace cutpro::ai {
@@ -15,24 +15,6 @@ namespace {
 [[nodiscard]] std::string fsPathToUtf8(const std::filesystem::path& p) {
     const std::u8string u8 = p.u8string();
     return std::string(reinterpret_cast<const char*>(u8.data()), u8.size());
-}
-
-[[nodiscard]] std::filesystem::path detectOsLocalAppDataDir() {
-#if defined(_WIN32)
-    char* buf = nullptr;
-    std::size_t len = 0;
-    if (_dupenv_s(&buf, &len, "LOCALAPPDATA") == 0 && buf != nullptr) {
-        std::string val(buf);
-        std::free(buf);
-        if (!val.empty()) {
-            return std::filesystem::path(std::u8string(val.begin(), val.end())) / "CutPro";
-        }
-    }
-    if (buf != nullptr) {
-        std::free(buf);
-    }
-#endif
-    return std::filesystem::current_path() / "cutpro_data";
 }
 
 void silentWhisperLogCallback(enum ggml_log_level, const char*, void*) {
@@ -93,7 +75,7 @@ const WhisperModelPreset* EphemeralModelManager::findWhisperPreset(
 std::filesystem::path EphemeralModelManager::defaultWhisperModelsDirectory(
     const std::filesystem::path& appDataRoot) {
     const std::filesystem::path base =
-        appDataRoot.empty() ? detectOsLocalAppDataDir() : appDataRoot;
+        appDataRoot.empty() ? defaultAppDataRoot() : appDataRoot;
     return base / "models" / "whisper";
 }
 

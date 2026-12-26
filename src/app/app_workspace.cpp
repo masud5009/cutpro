@@ -1,5 +1,10 @@
 #include "app_workspace.h"
 
+#include <cutpro/ai/runtime/app_data_path.h>
+
+#include <QMetaObject>
+#include <QPointer>
+
 #include <utility>
 
 namespace cutpro::app {
@@ -123,6 +128,33 @@ AppWorkspace::AppWorkspace(std::filesystem::path appDataRoot, QObject* parent)
         playbackController_.requestFrameRefresh();
         inspectorModel_.notifyFontsChanged();
     });
+
+    if (projectController_.usesDefaultAppDataRoot()) {
+        const std::filesystem::path legacyRoot = ai::legacyAppDataRoot();
+        const std::filesystem::path targetRoot = projectController_.appDataRoot();
+        if (ai::isNestedLegacyTarget(legacyRoot, targetRoot)) {
+            QPointer<AppWorkspace> self(this);
+            legacyMigrationThread_ = std::jthread([self, legacyRoot, targetRoot](std::stop_token st) {
+                const ai::LegacyMigrationResult migrated =
+                    ai::migrateLegacyModels(legacyRoot, targetRoot, st);
+                if (migrated.movedFiles > 0 && !st.stop_requested()) {
+                    QMetaObject::invokeMethod(
+                        self.data(),
+                        [self]() {
+                            if (!self || self->shutDown_) {
+                                return;
+                            }
+                            self->captionController_.refreshModelStatus();
+                            self->captionController_.refreshTranslationModels();
+                            self->bgRemovalController_.refreshModelStatus();
+                            self->imageStudioController_.refreshModels();
+                            self->upscaleController_.refreshModelStatus();
+                        },
+                        Qt::QueuedConnection);
+                }
+            });
+        }
+    }
 }
 
 AppWorkspace::~AppWorkspace() {
@@ -134,6 +166,10 @@ void AppWorkspace::shutdown() {
         return;
     }
     shutDown_ = true;
+    if (legacyMigrationThread_.joinable()) {
+        legacyMigrationThread_.request_stop();
+        legacyMigrationThread_.join();
+    }
     timelineExchangeController_.shutdown();
     upscaleController_.shutdown();
     projectFilesController_.shutdown();

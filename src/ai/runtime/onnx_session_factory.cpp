@@ -1,3 +1,4 @@
+#include <cutpro/ai/runtime/app_data_path.h>
 #include <cutpro/ai/runtime/onnx_session_factory.h>
 
 #pragma warning(push, 0)
@@ -9,7 +10,6 @@
 
 #include <algorithm>
 #include <cctype>
-#include <cstdlib>
 #include <system_error>
 #include <thread>
 
@@ -29,24 +29,6 @@ namespace {
         out.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(c))));
     }
     return out;
-}
-
-[[nodiscard]] std::filesystem::path detectOsLocalAppData() {
-#if defined(_WIN32)
-    char* buf = nullptr;
-    std::size_t len = 0;
-    if (_dupenv_s(&buf, &len, "LOCALAPPDATA") == 0 && buf != nullptr) {
-        std::string val(buf);
-        std::free(buf);
-        if (!val.empty()) {
-            return std::filesystem::path(std::u8string(val.begin(), val.end())) / "CutPro";
-        }
-    }
-    if (buf != nullptr) {
-        std::free(buf);
-    }
-#endif
-    return std::filesystem::current_path() / "cutpro_data";
 }
 
 // Lightweight process-wide `Ort::Env` (~few KB logger/allocator registry; zero model weights!).
@@ -138,7 +120,7 @@ const OnnxMattingModelPreset* OnnxSessionFactory::findMattingPreset(
 std::filesystem::path OnnxSessionFactory::defaultMattingModelsDirectory(
     const std::filesystem::path& appDataRoot) {
     const std::filesystem::path base =
-        appDataRoot.empty() ? detectOsLocalAppData() : appDataRoot;
+        appDataRoot.empty() ? defaultAppDataRoot() : appDataRoot;
     return base / "models" / "matting";
 }
 

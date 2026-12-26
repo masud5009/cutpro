@@ -1,5 +1,6 @@
 add_library(cutpro_ai STATIC
     ai_module.cpp
+    runtime/app_data_path.cpp
     runtime/ephemeral_model_manager.cpp
     runtime/onnx_session_factory.cpp
     captions/audio_extractor_16k.cpp

@@ -72,6 +72,7 @@ public:
         return memoryBudgets_;
     }
     [[nodiscard]] const std::filesystem::path& appDataRoot() const noexcept { return appDataRoot_; }
+    [[nodiscard]] bool usesDefaultAppDataRoot() const noexcept { return usesDefaultAppDataRoot_; }
     static constexpr int kMaxAutosaveHistory = 5;
 
     [[nodiscard]] std::filesystem::path autosaveFilePath() const;
@@ -184,6 +185,7 @@ private:
     void autosaveWorkerLoop(std::stop_token stopToken);
 
     std::filesystem::path appDataRoot_;
+    bool usesDefaultAppDataRoot_ = false;
     std::filesystem::path currentProjectPath_;
     core::MemoryBudgetManager memoryBudgets_;
     core::Project project_;

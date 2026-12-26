@@ -43,6 +43,7 @@
 #include <QObject>
 
 #include <filesystem>
+#include <thread>
 
 namespace cutpro::app {
 
@@ -185,6 +186,7 @@ private:
     ProjectFilesController projectFilesController_;
     TimelineExchangeController timelineExchangeController_;
     UpscaleController upscaleController_;
+    std::jthread legacyMigrationThread_;
     bool shutDown_ = false;
 };
 

@@ -166,6 +166,7 @@ endif()
 
 # Qt-free AI Auto Captions (`whisper.cpp`), Background Removal (`ONNX Runtime`) & EphemeralModelManager tests
 add_executable(cutpro_ai_tests
+    ai/app_data_path_test.cpp
     ai/image_engines_test.cpp
     ai/speech_and_translation_test.cpp
     ai/whisper_captions_test.cpp

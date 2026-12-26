@@ -53,6 +53,7 @@ ProjectController::ProjectController(std::filesystem::path appDataRoot, QObject*
       statusMessage_(QStringLiteral("Ready")),
       autosaveWorker_([this](std::stop_token st) { autosaveWorkerLoop(std::move(st)); }) {
     if (appDataRoot_.empty()) {
+        usesDefaultAppDataRoot_ = true;
         const QString baseDir =
             QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation);
         appDataRoot_ = qStringToFsPath(baseDir.isEmpty() ? QStringLiteral("./cutpro_data") : baseDir);
