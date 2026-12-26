@@ -77,6 +77,7 @@ var
   Form: TForm;
   InfoLabel: TNewStaticText;
   CacheCheck: TNewCheckBox;
+  CacheDetailLabel: TNewStaticText;
   OkBtn: TNewButton;
   CancelBtn: TNewButton;
 begin
@@ -92,14 +93,14 @@ begin
     Form.Position := poScreenCenter;
     Form.Caption := 'Uninstall CutPro';
     Form.ClientWidth := ScaleX(460);
-    Form.ClientHeight := ScaleY(176);
+    Form.ClientHeight := ScaleY(196);
 
     InfoLabel := TNewStaticText.Create(Form);
     InfoLabel.Parent := Form;
     InfoLabel.Left := ScaleX(16);
     InfoLabel.Top := ScaleY(16);
     InfoLabel.Width := ScaleX(428);
-    InfoLabel.Height := ScaleY(58);
+    InfoLabel.Height := ScaleY(56);
     InfoLabel.WordWrap := True;
     InfoLabel.Caption :=
       'Uninstalling removes only CutPro program files and shortcuts. ' +
@@ -111,17 +112,25 @@ begin
     CacheCheck.Left := ScaleX(16);
     CacheCheck.Top := ScaleY(82);
     CacheCheck.Width := ScaleX(428);
-    CacheCheck.Height := ScaleY(36);
-    CacheCheck.WordWrap := True;
+    CacheCheck.Height := ScaleY(20);
     CacheCheck.Checked := False;
-    CacheCheck.Caption :=
-      'Also delete regenerable cache files (thumbnails, waveforms, proxies, ' +
-      'mattes, renders, cache, and Qt shader cache).';
+    CacheCheck.Caption := 'Also delete regenerable CutPro cache files';
+
+    CacheDetailLabel := TNewStaticText.Create(Form);
+    CacheDetailLabel.Parent := Form;
+    CacheDetailLabel.Left := ScaleX(34);
+    CacheDetailLabel.Top := ScaleY(104);
+    CacheDetailLabel.Width := ScaleX(410);
+    CacheDetailLabel.Height := ScaleY(36);
+    CacheDetailLabel.WordWrap := True;
+    CacheDetailLabel.Caption :=
+      'Deletes only thumbnails, waveforms, proxies, mattes, renders, cache, ' +
+      'and Qt shader cache (qtpipelinecache-*).';
 
     OkBtn := TNewButton.Create(Form);
     OkBtn.Parent := Form;
     OkBtn.Left := ScaleX(282);
-    OkBtn.Top := ScaleY(134);
+    OkBtn.Top := ScaleY(154);
     OkBtn.Width := ScaleX(78);
     OkBtn.Height := ScaleY(26);
     OkBtn.Caption := 'Uninstall';
@@ -131,7 +140,7 @@ begin
     CancelBtn := TNewButton.Create(Form);
     CancelBtn.Parent := Form;
     CancelBtn.Left := ScaleX(366);
-    CancelBtn.Top := ScaleY(134);
+    CancelBtn.Top := ScaleY(154);
     CancelBtn.Width := ScaleX(78);
     CancelBtn.Height := ScaleY(26);
     CancelBtn.Caption := 'Cancel';

@@ -74,16 +74,22 @@ private:
         std::chrono::steady_clock::time_point usedAt = std::chrono::steady_clock::now();
     };
 
+    struct CheckOutResult {
+        std::unique_ptr<VideoDecoder> decoder;
+        std::uint64_t clearEpoch = 0;
+    };
+
     [[nodiscard]] static std::string makeKey(const std::filesystem::path& filePath,
                                              HwAccelMode mode);
     // Takes an idle decoder that fits, and closes one of the same file that makes another size
-    [[nodiscard]] std::unique_ptr<VideoDecoder> checkOut(const std::string& key, int shrink);
+    [[nodiscard]] CheckOutResult checkOut(const std::string& key, int shrink);
 
     std::size_t maxOpenDecoders_ = 8;
     mutable std::mutex mutex_;
     // Front = MRU, Back = LRU
     std::list<IdleEntry> idleList_;
     std::size_t activeLeases_ = 0;
+    std::uint64_t clearEpoch_ = 0;
     std::uint64_t evictions_ = 0;
     std::uint64_t reuseHits_ = 0;
 };

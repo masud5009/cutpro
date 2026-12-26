@@ -149,7 +149,10 @@ public:
                 sum += r * r + g * g + c * c;
             }
             n += to - from + 1;
-            if (sum > limit * static_cast<float>((2 * kReach + 1) * (2 * kReach + 1))) return std::numeric_limits<float>::max();
+            const float patchArea = static_cast<float>((2 * kReach + 1) * (2 * kReach + 1));
+            if (limit < std::numeric_limits<float>::max() / patchArea && sum > limit * patchArea) {
+                return std::numeric_limits<float>::max();
+            }
         }
         return sum / static_cast<float>(n);
     }

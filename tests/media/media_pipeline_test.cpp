@@ -287,6 +287,53 @@ TEST_F(MediaPipelineTestFixture, DecoderPoolEvictsLruHandlesAndReusesSequentialD
     EXPECT_GE(pool.reuseHitCount(), 1u);
 }
 
+TEST_F(MediaPipelineTestFixture, DecoderPoolClearDiscardsInFlightDecodersInsteadOfRepooling) {
+    test::SyntheticVideoConfig cfg;
+    cfg.width = 160;
+    cfg.height = 120;
+    cfg.timeBase = AVRational{1, 30};
+    std::vector<test::SyntheticFrameSpec> frames;
+    for (int i = 0; i < 60; ++i) {
+        frames.push_back({i, 1, static_cast<uint8_t>(40 + (i % 180)), 128, 128});
+    }
+    const auto clipPath = tempDir_ / "pool_clear_inflight.mkv";
+    ASSERT_TRUE(test::writeSyntheticFfv1Mkv(clipPath, cfg, frames));
+
+    DecoderPool pool(/*maxOpenDecoders=*/4);
+    bool observedInFlightClear = false;
+    for (int attempt = 0; attempt < 20 && !observedInFlightClear; ++attempt) {
+        std::stop_source stopSource;
+        std::atomic<bool> done{false};
+        std::thread worker([&]() {
+            (void)pool.decodeRange(clipPath,
+                                   core::RationalTime{0, core::kRate30},
+                                   core::RationalTime{59, core::kRate30},
+                                   60,
+                                   {},
+                                   stopSource.get_token());
+            done.store(true, std::memory_order_release);
+        });
+
+        while (!done.load(std::memory_order_acquire)) {
+            if (pool.activeLeaseCount() > 0) {
+                pool.clear();
+                observedInFlightClear = true;
+                stopSource.request_stop();
+                break;
+            }
+            std::this_thread::yield();
+        }
+        worker.join();
+    }
+
+    EXPECT_TRUE(observedInFlightClear);
+    pool.clear();
+    EXPECT_EQ(pool.activeLeaseCount(), 0u);
+    EXPECT_EQ(pool.idleDecoderCount(), 0u);
+    std::error_code ec;
+    EXPECT_TRUE(std::filesystem::remove(clipPath, ec)) << ec.message();
+}
+
 TEST_F(MediaPipelineTestFixture, FrameCacheEnforcesStrictByteCapLruVfrLookupAndConcurrency) {
     auto makeSyntheticNv12 = [](std::int64_t ptsMs, std::int64_t durMs, std::uint32_t w, std::uint32_t h) {
         auto f = std::make_shared<VideoFrame>();

@@ -14,7 +14,7 @@ std::string DecoderPool::makeKey(const std::filesystem::path& filePath, HwAccelM
            std::to_string(static_cast<int>(mode));
 }
 
-std::unique_ptr<VideoDecoder> DecoderPool::checkOut(const std::string& key, int shrink) {
+DecoderPool::CheckOutResult DecoderPool::checkOut(const std::string& key, int shrink) {
     std::scoped_lock lock(mutex_);
     std::unique_ptr<VideoDecoder> found;
     for (auto it = idleList_.begin(); it != idleList_.end();) {
@@ -38,7 +38,7 @@ std::unique_ptr<VideoDecoder> DecoderPool::checkOut(const std::string& key, int 
         }
     }
     ++activeLeases_;
-    return found;
+    return CheckOutResult{std::move(found), clearEpoch_};
 }
 
 core::Result<std::shared_ptr<const VideoFrame>> DecoderPool::decodeFrame(
@@ -47,14 +47,22 @@ core::Result<std::shared_ptr<const VideoFrame>> DecoderPool::decodeFrame(
     const VideoDecoderOptions& options,
     std::stop_token stopToken) {
     const std::string key = makeKey(filePath, options.hwMode);
-    std::unique_ptr<VideoDecoder> checkedOut = checkOut(key, options.shrink);
+    CheckOutResult checkedOutRes = checkOut(key, options.shrink);
+    std::unique_ptr<VideoDecoder> checkedOut = std::move(checkedOutRes.decoder);
+    const std::uint64_t checkoutEpoch = checkedOutRes.clearEpoch;
 
-    // RAII guard ensures activeLeases_ and checkedOut decoder return cleanly even on errors
+    // RAII guard ensures activeLeases_ and checkedOut decoder return cleanly even on errors.
+    // If `clear()` ran while this lease was active, drop the decoder immediately instead of
+    // returning it to `idleList_` so closed-project file handles are never retained.
     auto returnGuard = [&](VideoDecoder* dec) {
         std::scoped_lock lock(mutex_);
         --activeLeases_;
         if (dec != nullptr) {
             std::unique_ptr<VideoDecoder> owned(dec);
+            if (checkoutEpoch != clearEpoch_) {
+                ++evictions_;
+                return;
+            }
             while (!idleList_.empty() &&
                    (idleList_.size() + activeLeases_ + 1) > maxOpenDecoders_) {
                 idleList_.pop_back();
@@ -90,13 +98,19 @@ core::Result<std::vector<std::shared_ptr<const VideoFrame>>> DecoderPool::decode
     const VideoDecoderOptions& options,
     std::stop_token stopToken) {
     const std::string key = makeKey(filePath, options.hwMode);
-    std::unique_ptr<VideoDecoder> checkedOut = checkOut(key, options.shrink);
+    CheckOutResult checkedOutRes = checkOut(key, options.shrink);
+    std::unique_ptr<VideoDecoder> checkedOut = std::move(checkedOutRes.decoder);
+    const std::uint64_t checkoutEpoch = checkedOutRes.clearEpoch;
 
     auto returnGuard = [&](VideoDecoder* dec) {
         std::scoped_lock lock(mutex_);
         --activeLeases_;
         if (dec != nullptr) {
             std::unique_ptr<VideoDecoder> owned(dec);
+            if (checkoutEpoch != clearEpoch_) {
+                ++evictions_;
+                return;
+            }
             while (!idleList_.empty() &&
                    (idleList_.size() + activeLeases_ + 1) > maxOpenDecoders_) {
                 idleList_.pop_back();
@@ -220,6 +234,7 @@ void DecoderPool::closeUnusedFor(std::chrono::milliseconds time) {
 
 void DecoderPool::clear() {
     std::scoped_lock lock(mutex_);
+    ++clearEpoch_;
     idleList_.clear();
 }
 
