@@ -71,7 +71,8 @@ TimelineController::TimelineController(
 }
 
 void TimelineController::setPixelsPerSecond(double pps) {
-    const double clamped = std::clamp(pps, 10.0, 500.0);
+    // Allow zooming up to 1200 px/s so 60 fps timelines reach 20 px/frame (24 fps: 50 px/frame).
+    const double clamped = std::clamp(pps, 10.0, 1200.0);
     if (std::abs(clamped - pixelsPerSecond_) < 1e-4) {
         return;
     }
@@ -355,14 +356,15 @@ double TimelineController::previewSnapSeconds(double rawSeconds,
                                               const QString& excludeClipId,
                                               double thresholdPx) {
     const double clampedSec = std::max(0.0, rawSeconds);
+    const core::RationalTime frameAligned = secondsToSequenceFrames(clampedSec);
     if (!snappingEnabled_) {
         clearSnapGuide();
-        return clampedSec;
+        return frameAligned.toSecondsDouble();
     }
 
     const core::Sequence* seq = projectController_.activeSequence();
     if (seq == nullptr) {
-        return clampedSec;
+        return frameAligned.toSecondsDouble();
     }
 
     core::SnapBuildOptions opts;
@@ -413,7 +415,7 @@ double TimelineController::previewSnapSeconds(double rawSeconds,
     }
 
     clearSnapGuide();
-    return clampedSec;
+    return query.toSecondsDouble();
 }
 
 void TimelineController::clearSnapGuide() {

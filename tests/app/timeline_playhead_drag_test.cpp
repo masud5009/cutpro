@@ -1,5 +1,6 @@
 #include "app_workspace.h"
 
+#include <cutpro/core/commands/nesting_commands.h>
 #include <cutpro/core/commands/timeline_commands.h>
 #include <cutpro/core/model/clip.h>
 
@@ -379,6 +380,125 @@ TEST_F(TimelinePlayheadDragTest, LeftInsetKeepsPlayheadHeadVisibleAndEverythingA
     EXPECT_GE(needle->x() - 5.5, 0.0);
     sendMouse(*h.window, QEvent::MouseButtonRelease, h.timelineScroll->mapToScene(QPointF(-25.0, 12.0)),
               Qt::LeftButton, Qt::NoButton);
+
+    h.window.reset();
+    h.engine.reset();
+    h.workspace->shutdown();
+}
+
+TEST_F(TimelinePlayheadDragTest, FrameGridUsesSequenceFpsVisibilityThresholdZoomAndFrameSnapping) {
+    Harness h = loadPanel();
+    ASSERT_NE(h.panel, nullptr);
+    ASSERT_NE(h.timelineScroll, nullptr);
+
+    QQuickItem* grid = h.panel->findChild<QQuickItem*>(QStringLiteral("frameGridCanvas"));
+    QQuickItem* needle = h.panel->findChild<QQuickItem*>(QStringLiteral("playheadNeedle"));
+    ASSERT_NE(grid, nullptr);
+    ASSERT_NE(needle, nullptr);
+
+    const double inset = h.panel->property("timeZeroInsetPx").toDouble();
+    EXPECT_FALSE(grid->isEnabled());
+    EXPECT_LT(grid->z(), needle->z());
+
+    // 1. Default 30 fps sequence: hidden below 6 px/frame, visible at >= 6 px/frame.
+    h.workspace->timeline()->setPixelsPerSecond(170.0); // 5.67 px/frame
+    pumpMs(20);
+    EXPECT_FALSE(h.panel->property("showFrameGrid").toBool());
+    EXPECT_FALSE(grid->isVisible());
+
+    h.workspace->timeline()->setPixelsPerSecond(180.0); // 6.00 px/frame
+    pumpMs(20);
+    EXPECT_TRUE(h.panel->property("showFrameGrid").toBool());
+    EXPECT_TRUE(grid->isVisible());
+    // Viewport-virtualized: grid width matches viewport, not full 60s+ canvas.
+    EXPECT_DOUBLE_EQ(grid->width(), h.timelineScroll->width());
+
+    // 2. Clicking between frames snaps playhead to nearest exact frame boundary (30 fps).
+    h.workspace->timeline()->setPixelsPerSecond(300.0); // 10 px/frame
+    pumpMs(20);
+    const double betweenFramesX = inset + 5.4 * 10.0; // between frame 5 and 6
+    const QPointF clickPt = h.timelineScroll->mapToScene(QPointF(betweenFramesX, 12.0));
+    sendMouse(*h.window, QEvent::MouseButtonPress, clickPt);
+    sendMouse(*h.window, QEvent::MouseButtonRelease, clickPt, Qt::LeftButton, Qt::NoButton);
+    EXPECT_NEAR(h.workspace->playback()->playheadSeconds(), 5.0 / 30.0, 1e-4);
+    EXPECT_DOUBLE_EQ(needle->x(), std::round(inset + (5.0 / 30.0) * 300.0));
+
+    // Left/Right arrow stepping lands on exact frame lines.
+    h.workspace->playback()->stepFrames(1);
+    pumpMs(15);
+    EXPECT_NEAR(h.workspace->playback()->playheadSeconds(), 6.0 / 30.0, 1e-4);
+    EXPECT_DOUBLE_EQ(needle->x(), std::round(inset + (6.0 / 30.0) * 300.0));
+    h.workspace->playback()->stepFrames(-1);
+    pumpMs(15);
+    EXPECT_NEAR(h.workspace->playback()->playheadSeconds(), 5.0 / 30.0, 1e-4);
+
+    // Clip/marker drag snap helper rounds to exact frame boundary even when snapping is OFF.
+    h.workspace->timeline()->setSnappingEnabled(false);
+    EXPECT_NEAR(h.workspace->timeline()->previewSnapSeconds(5.4 / 30.0, QString{}, 8.0),
+                5.0 / 30.0, 1e-5);
+    h.workspace->timeline()->setSnappingEnabled(true);
+
+    // 3. Switch to 60 fps sequence: requires higher zoom (max zoom reaches 1200 px/s = 20 px/frame).
+    core::Sequence seq60;
+    seq60.id = core::SequenceId{"seq_60fps"};
+    seq60.name = "60fps Test";
+    seq60.frameRate = core::Rational{60, 1};
+    seq60.width = 1920;
+    seq60.height = 1080;
+    seq60.sampleRate = 48000;
+    core::Track v60;
+    v60.id = core::TrackId{"v60"};
+    v60.name = "V1";
+    v60.type = core::TrackType::Video;
+    seq60.tracks.push_back(std::move(v60));
+    ASSERT_TRUE(h.workspace->project()->executeCommand(
+        std::make_unique<core::CreateSequenceCommand>(std::move(seq60), true)));
+    pumpMs(20);
+
+    EXPECT_DOUBLE_EQ(h.panel->property("sequenceFps").toDouble(), 60.0);
+    h.workspace->timeline()->setPixelsPerSecond(300.0); // 5 px/frame at 60 fps -> hidden
+    pumpMs(20);
+    EXPECT_FALSE(h.panel->property("showFrameGrid").toBool());
+
+    h.workspace->timeline()->setPixelsPerSecond(1200.0); // 20 px/frame at 60 fps -> clearly visible
+    pumpMs(20);
+    EXPECT_DOUBLE_EQ(h.workspace->timeline()->pixelsPerSecond(), 1200.0);
+    EXPECT_TRUE(h.panel->property("showFrameGrid").toBool());
+
+    h.workspace->playback()->seekToNearestFrameSeconds(0.0);
+    h.workspace->playback()->stepFrames(1);
+    pumpMs(15);
+    EXPECT_NEAR(h.workspace->playback()->playheadSeconds(), 1.0 / 60.0, 1e-4);
+    EXPECT_DOUBLE_EQ(needle->x(), std::round(inset + (1.0 / 60.0) * 1200.0));
+
+    // 4. Switch to 23.976 fps (24000/1001) sequence and verify exact frame rate + stepping.
+    core::Sequence seq23976;
+    seq23976.id = core::SequenceId{"seq_23976"};
+    seq23976.name = "23.976 Test";
+    seq23976.frameRate = core::Rational{24000, 1001};
+    seq23976.width = 1920;
+    seq23976.height = 1080;
+    seq23976.sampleRate = 48000;
+    core::Track v23;
+    v23.id = core::TrackId{"v23"};
+    v23.name = "V1";
+    v23.type = core::TrackType::Video;
+    seq23976.tracks.push_back(std::move(v23));
+    ASSERT_TRUE(h.workspace->project()->executeCommand(
+        std::make_unique<core::CreateSequenceCommand>(std::move(seq23976), true)));
+    pumpMs(20);
+
+    const double fps23976 = 24000.0 / 1001.0;
+    EXPECT_NEAR(h.panel->property("sequenceFps").toDouble(), fps23976, 1e-6);
+    h.workspace->timeline()->setPixelsPerSecond(150.0); // 6.26 px/frame -> visible
+    pumpMs(20);
+    EXPECT_TRUE(h.panel->property("showFrameGrid").toBool());
+
+    h.workspace->playback()->seekToNearestFrameSeconds(0.0);
+    h.workspace->playback()->stepFrames(1);
+    pumpMs(15);
+    EXPECT_NEAR(h.workspace->playback()->playheadSeconds(), 1.0 / fps23976, 1e-4);
+    EXPECT_DOUBLE_EQ(needle->x(), std::round(inset + (1.0 / fps23976) * 150.0));
 
     h.window.reset();
     h.engine.reset();

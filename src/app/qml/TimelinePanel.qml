@@ -17,6 +17,10 @@ Rectangle {
     }
 
     readonly property double pps: panel.workspace.timeline.pixelsPerSecond
+    readonly property double sequenceFps: Math.max(1.0, panel.workspace.timeline.sequenceFps)
+    readonly property double frameSpacingPx: pps / sequenceFps
+    // Hide frame grid lines once frames are closer than 6 px apart.
+    readonly property bool showFrameGrid: frameSpacingPx >= 6.0
     readonly property int headerWidth: 136
     readonly property int rulerHeight: 24
     readonly property int laneHeight: 50
@@ -745,10 +749,14 @@ Rectangle {
                     id: zoomSlider
                     implicitWidth: 84
                     implicitHeight: 16
-                    from: 10.0
-                    to: 260.0
-                    value: panel.workspace.timeline.pixelsPerSecond
-                    onMoved: panel.workspace.timeline.pixelsPerSecond = value
+                    from: 0.0
+                    to: 1.0
+                    // Log scale across 10..1200 px/s keeps normal editing zoom smooth while
+                    // still reaching frame-level zoom on 60 fps timelines.
+                    value: Math.max(0.0, Math.min(1.0,
+                        Math.log(Math.max(10.0, panel.workspace.timeline.pixelsPerSecond) / 10.0) /
+                        Math.log(120.0)))
+                    onMoved: panel.workspace.timeline.pixelsPerSecond = 10.0 * Math.pow(120.0, value)
 
                     background: Rectangle {
                         x: zoomSlider.leftPadding
@@ -1075,7 +1083,7 @@ Rectangle {
                 function seekFromViewportX(viewportX) {
                     if (panel.pps <= 0.0) return
                     var clampedX = Math.max(0.0, Math.min(width, viewportX))
-                    panel.workspace.playback.seekSeconds(panel.canvasXToSeconds(contentX + clampedX))
+                    panel.workspace.playback.seekToNearestFrameSeconds(panel.canvasXToSeconds(contentX + clampedX))
                 }
 
                 function beginPlayheadDrag(viewportX) {
@@ -1168,15 +1176,27 @@ Rectangle {
                 onContentXChanged: {
                     panel.workspace.timeline.updateViewportWindow(Math.max(0.0, contentX - panel.timeZeroInsetPx), width)
                     rulerCanvas.requestPaint()
+                    if (panel.showFrameGrid) frameGridCanvas.requestPaint()
                 }
                 onWidthChanged: {
                     panel.workspace.timeline.updateViewportWindow(Math.max(0.0, contentX - panel.timeZeroInsetPx), width)
                     rulerCanvas.requestPaint()
+                    if (panel.showFrameGrid) frameGridCanvas.requestPaint()
+                }
+                onHeightChanged: {
+                    if (panel.showFrameGrid) frameGridCanvas.requestPaint()
                 }
 
                 Connections {
                     target: panel.workspace.timeline
-                    function onZoomChanged() { rulerCanvas.requestPaint() }
+                    function onZoomChanged() {
+                        rulerCanvas.requestPaint()
+                        if (panel.showFrameGrid) frameGridCanvas.requestPaint()
+                    }
+                    function onTimelineMetricsChanged() {
+                        rulerCanvas.requestPaint()
+                        if (panel.showFrameGrid) frameGridCanvas.requestPaint()
+                    }
                 }
 
                 Item {
@@ -1229,14 +1249,16 @@ Rectangle {
                                     ctx.fillStyle = "#94A0B8"
                                     ctx.fillText(lbl, localX + 4, 13)
 
-                                    ctx.strokeStyle = "#1E232E"
-                                    for (var m = 1; m < minorDivs; ++m) {
-                                        var mx = Math.round(panel.timeZeroInsetPx + (s + m * minorStep) * pps - timelineScroll.contentX) + 0.5
-                                        if (mx >= 0 && mx <= width) {
-                                            ctx.beginPath()
-                                            ctx.moveTo(mx, height - 4)
-                                            ctx.lineTo(mx, height)
-                                            ctx.stroke()
+                                    if (!panel.showFrameGrid) {
+                                        ctx.strokeStyle = "#1E232E"
+                                        for (var m = 1; m < minorDivs; ++m) {
+                                            var mx = Math.round(panel.timeZeroInsetPx + (s + m * minorStep) * pps - timelineScroll.contentX) + 0.5
+                                            if (mx >= 0 && mx <= width) {
+                                                ctx.beginPath()
+                                                ctx.moveTo(mx, height - 4)
+                                                ctx.lineTo(mx, height)
+                                                ctx.stroke()
+                                            }
                                         }
                                     }
                                 }
@@ -1319,7 +1341,7 @@ Rectangle {
                                         anchors.fill: parent
                                         onClicked: function(mouse) {
                                             panel.workspace.timeline.clearSelection()
-                                            panel.workspace.playback.seekSeconds(panel.canvasXToSeconds(mouse.x))
+                                            panel.workspace.playback.seekToNearestFrameSeconds(panel.canvasXToSeconds(mouse.x))
                                         }
                                     }
 
@@ -1935,6 +1957,96 @@ Rectangle {
                                     }
                                 }
                             }
+                        }
+                    }
+
+                    // Viewport-virtualized frame-level grid lines over ruler ticks + track area (including clips).
+                    // Shown only when frame spacing >= 6 px; whole-second lines are slightly stronger.
+                    Canvas {
+                        id: frameGridCanvas
+                        objectName: "frameGridCanvas"
+                        x: timelineScroll.contentX
+                        y: 0
+                        width: timelineScroll.width
+                        height: timelineScroll.height
+                        z: 25
+                        enabled: false
+                        visible: panel.showFrameGrid
+
+                        onVisibleChanged: if (visible) requestPaint()
+
+                        onPaint: {
+                            var ctx = getContext("2d")
+                            ctx.clearRect(0, 0, width, height)
+                            if (!panel.showFrameGrid) return
+
+                            var pps = panel.pps
+                            var fps = panel.sequenceFps
+                            if (pps <= 0 || fps <= 0) return
+
+                            var viewStartPx = timelineScroll.contentX - panel.timeZeroInsetPx
+                            var firstFrame = Math.max(0, Math.floor((viewStartPx / pps) * fps))
+                            var lastFrame = Math.ceil(((viewStartPx + width) / pps) * fps)
+                            if (lastFrame - firstFrame > 2000) return
+
+                            var firstSec = Math.max(0, Math.floor(viewStartPx / pps))
+                            var lastSec = Math.ceil((viewStartPx + width) / pps)
+                            var secPxSet = {}
+                            var secXs = []
+                            for (var s = firstSec; s <= lastSec; ++s) {
+                                var sx = Math.round(panel.timeZeroInsetPx + s * pps - timelineScroll.contentX)
+                                if (sx >= 0 && sx <= width) {
+                                    secPxSet[sx] = true
+                                    secXs.push(sx)
+                                }
+                            }
+
+                            var rulerH = panel.rulerHeight
+                            ctx.lineWidth = 1
+
+                            // Subtle frame lines (skip exact pixel matches with whole-second lines to avoid double alpha).
+                            ctx.strokeStyle = "rgba(255, 255, 255, 0.07)"
+                            ctx.beginPath()
+                            for (var f = firstFrame; f <= lastFrame; ++f) {
+                                var fx = Math.round(panel.timeZeroInsetPx + (f / fps) * pps - timelineScroll.contentX)
+                                if (fx >= 0 && fx <= width && !secPxSet[fx]) {
+                                    var fPos = fx + 0.5
+                                    ctx.moveTo(fPos, rulerH)
+                                    ctx.lineTo(fPos, height)
+                                }
+                            }
+                            ctx.stroke()
+
+                            ctx.strokeStyle = "rgba(255, 255, 255, 0.22)"
+                            ctx.beginPath()
+                            for (var rf = firstFrame; rf <= lastFrame; ++rf) {
+                                var rfx = Math.round(panel.timeZeroInsetPx + (rf / fps) * pps - timelineScroll.contentX)
+                                if (rfx >= 0 && rfx <= width && !secPxSet[rfx]) {
+                                    var rfPos = rfx + 0.5
+                                    ctx.moveTo(rfPos, rulerH - 6)
+                                    ctx.lineTo(rfPos, rulerH)
+                                }
+                            }
+                            ctx.stroke()
+
+                            // Slightly stronger lines at each whole second.
+                            ctx.strokeStyle = "rgba(255, 255, 255, 0.16)"
+                            ctx.beginPath()
+                            for (var i = 0; i < secXs.length; ++i) {
+                                var sPos = secXs[i] + 0.5
+                                ctx.moveTo(sPos, rulerH)
+                                ctx.lineTo(sPos, height)
+                            }
+                            ctx.stroke()
+
+                            ctx.strokeStyle = "rgba(255, 255, 255, 0.40)"
+                            ctx.beginPath()
+                            for (var j = 0; j < secXs.length; ++j) {
+                                var rsPos = secXs[j] + 0.5
+                                ctx.moveTo(rsPos, rulerH - 10)
+                                ctx.lineTo(rsPos, rulerH)
+                            }
+                            ctx.stroke()
                         }
                     }
 
