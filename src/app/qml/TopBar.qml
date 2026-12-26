@@ -269,6 +269,28 @@ Rectangle {
         workspace: bar.workspace
     }
 
+    AboutDialog {
+        id: aboutDialog
+        workspace: bar.workspace
+    }
+
+    StudioMenu {
+        id: helpMenu
+        y: bar.height - 2
+
+        StudioMenuItem {
+            text: "Keyboard Shortcuts..."
+            onTriggered: bar.actionRequested("app.shortcuts")
+        }
+        MenuSeparator {
+            contentItem: Rectangle { implicitHeight: 1; color: Theme.divider }
+        }
+        StudioMenuItem {
+            text: "About & Open Source Licenses..."
+            onTriggered: aboutDialog.open()
+        }
+    }
+
     StudioMenu {
         id: sequenceMenu
         y: bar.height - 2
@@ -405,6 +427,15 @@ Rectangle {
                 onClicked: {
                     sequenceMenu.x = x
                     sequenceMenu.open()
+                }
+            }
+
+            HeaderMenuBtn {
+                text: "Help"
+                checked: helpMenu.visible
+                onClicked: {
+                    helpMenu.x = x
+                    helpMenu.open()
                 }
             }
 

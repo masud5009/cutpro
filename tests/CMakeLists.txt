@@ -267,6 +267,7 @@ add_executable(cutpro_app_tests
     app/relight_app_test.cpp
     app/upscale_app_test.cpp
     app/hardening_and_recovery_test.cpp
+    app/release_metadata_test.cpp
 )
 
 target_include_directories(cutpro_app_tests

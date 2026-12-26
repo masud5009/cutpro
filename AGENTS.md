@@ -138,7 +138,7 @@ Never write throwaway MVP shortcuts that require rewriting the project schema la
 - Everything is free, offline and deterministic: no paid APIs, no GPL, AGPL or non-commercial code or models. Never download a file or model or add a dependency without asking the user first. Record every new dependency or model in docs/THIRD_PARTY_LICENSES.md.
 - User interface: use Theme.qml and the Studio* components, monochrome icons through StudioIcon.qml plus assets/icons/<name>.svg, no emojis, short and plain English texts.
 - Windows-only APIs stay behind abstract interfaces.
-- Test gate: build without errors, /W4 warnings or QML warnings from CutPro code; 100% of ctest passes; "cutpro_app.exe --smoke-exit" returns 0 with empty stderr; "git diff --check" is clean. Add GoogleTest tests for all new behaviour. Never delete, skip or loosen a test to make it pass.
+- Test gate: build without errors, /W4 warnings or QML warnings from CutPro code; 100% of ctest passes; "CutPro.exe --smoke-exit" returns 0 with empty stderr; "git diff --check" is clean. Add GoogleTest tests for all new behaviour. Never delete, skip or loosen a test to make it pass.
 - Try the new feature in the real running app, not only in tests.
 - When the gate passes, commit and push to main. Never force-push. Never commit build output, models, media files or secrets.
 - Then stop and report: what was added, files changed, real test results, manual check steps, and honest limits, including everything that was not tested. Never claim a check that was not run. Wait for the user before starting other work.
@@ -151,5 +151,5 @@ cmake --build --preset local-debug
 ctest --preset local-debug --output-on-failure -j 6
 ```
 
-- Running `build\debug\cutpro_app.exe` needs `D:\dev\Qt\6.8.3\msvc2022_64\bin` on `PATH`.
+- Running `build\debug\CutPro.exe` needs `D:\dev\Qt\6.8.3\msvc2022_64\bin` on `PATH`.
 - `CMakeUserPresets.json` is local and not in git.

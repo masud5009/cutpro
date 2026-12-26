@@ -92,6 +92,10 @@ class AppWorkspace : public QObject {
     Q_PROPERTY(cutpro::app::MediaBrowserModel* mediaBrowser READ mediaBrowser CONSTANT)
     Q_PROPERTY(cutpro::app::ProjectFilesController* files READ files CONSTANT)
     Q_PROPERTY(cutpro::app::TimelineExchangeController* timelineExchange READ timelineExchange CONSTANT)
+    Q_PROPERTY(QString appVersion READ appVersion CONSTANT)
+    Q_PROPERTY(QString ffmpegVersion READ ffmpegVersion CONSTANT)
+    Q_PROPERTY(QString ffmpegLicense READ ffmpegLicense CONSTANT)
+    Q_PROPERTY(QString ffmpegConfiguration READ ffmpegConfiguration CONSTANT)
 
 public:
     explicit AppWorkspace(std::filesystem::path appDataRoot = {}, QObject* parent = nullptr);
@@ -142,6 +146,11 @@ public:
     [[nodiscard]] TimelineExchangeController* timelineExchange() noexcept {
         return &timelineExchangeController_;
     }
+
+    [[nodiscard]] QString appVersion() const;
+    [[nodiscard]] QString ffmpegVersion() const;
+    [[nodiscard]] QString ffmpegLicense() const;
+    [[nodiscard]] QString ffmpegConfiguration() const;
 
     // Stops all background audio, decode, export, proxy, and autosave threads cleanly before exit.
     void shutdown();

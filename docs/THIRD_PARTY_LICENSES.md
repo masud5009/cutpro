@@ -14,12 +14,12 @@ This document records all third-party libraries, tools, and codec dependencies l
 | **FFmpeg** (`avutil`, `avcodec`, `avformat`, `swscale`, `swresample`) | `9.1` (vcpkg port) | **LGPL v2.1+** | Dynamic (`avcodec-*.dll`, `avformat-*.dll`, `avutil-*.dll`, `swscale-*.dll`, `swresample-*.dll`) | `vcpkg` (`"default-features": false`) | Demuxing, muxing, software/hardware codec wrappers (`d3d11va`, `d3d12va`, `dxva2`, `mediafoundation`), pixel scaling, audio resampling (`cutpro_media`, `cutpro_export`). Built strictly **without** `--enable-gpl` and **without** `--enable-nonfree` (enforced by `ctest`). |
 | **AMD AMF Headers** (`amd-amf`) | `1.5.3` | **MIT** | Header-only (loads AMD driver DLL dynamically at runtime) | `vcpkg` (`ffmpeg[amf]`) | Hardware H.264/HEVC/AV1 acceleration on AMD Radeon integrated & discrete GPUs. |
 | **Intel oneVPL Dispatcher** (`libvpl`) | `2.17.0` | **MIT** | Dynamic (`vpl.dll`) | `vcpkg` (`ffmpeg[qsv]`) | Intel Quick Sync Video (`QSV`) hardware decode/encode dispatcher on Intel UHD / Iris Xe / Arc GPUs. |
-| **zlib** | `1.3.x` (vcpkg) | **Zlib** | Dynamic (`zlib1.dll`) | `vcpkg` (`ffmpeg[zlib]`) | Lossless stream compression (PNG images, compressed MP4/MOV metadata atoms). |
+| **zlib** | `1.3.x` (vcpkg) | **Zlib** | Dynamic (`libz.dll`) | `vcpkg` (`ffmpeg[zlib]`) | Lossless stream compression (PNG images, compressed MP4/MOV metadata atoms). |
 | **nlohmann/json** (`nlohmann-json`) | `3.12.0` | **MIT** | Header-only | `vcpkg` | Versioned project, template, and autosave JSON serialization in `cutpro_core`. |
 | **miniaudio** (`miniaudio.h`) | `0.11.26` | **MIT-0 / Unlicense** | Header-only (compiled privately inside `cutpro_audio` via `MINIAUDIO_IMPLEMENTATION`) | `vcpkg` | Low-latency WASAPI shared-mode audio output & device enumeration (`cutpro_audio`). Built with `MA_NO_DECODING`/`MA_NO_ENCODING` (codec duties stay in LGPL FFmpeg). |
 | **whisper.cpp** (`whisper-cpp`) | `1.8.6` | **MIT** | Dynamic (`whisper.dll`) | `vcpkg` (`"default-features": false`) | On-device multilingual speech-to-text & word-level timestamp alignment for Auto Captions (`cutpro_ai`). Loaded ephemerally per job via `EphemeralModelManager` and freed immediately on completion/cancel (`0 MB` idle RAM). |
 | **GGML** (`ggml`) | `1.2.0` | **MIT** | Dynamic (`ggml.dll`, `ggml-base.dll`, `ggml-cpu.dll`) | `vcpkg` (dependency of `whisper-cpp`) | Quantized tensor runtime (`Q5_1` / `Q8_0` / `F16`) backing `whisper.cpp` on CPU without Vulkan/CUDA/GPL dependencies. |
-| **Whisper GGML Model Weights** (`ggml-tiny-q5_1.bin`, `ggml-base-q5_1.bin`, `ggml-small-q5_1.bin`) | OpenAI Whisper v1–v3 quantized GGML | **MIT** | User-local data files (`%LOCALAPPDATA%/CutPro/models/whisper/`) — *not embedded in binary* | User-supplied / on-demand download | Multilingual speech recognition weights (derived from MIT-licensed OpenAI Whisper checkpoints converted to GGML format). |
+| **Whisper GGML Model Weights** (`ggml-tiny-q5_1.bin`, `ggml-base-q5_1.bin`, `ggml-small-q5_1.bin`) | OpenAI Whisper v1–v3 quantized GGML | **MIT** | User-local data files (`%LOCALAPPDATA%/CutPro/CutPro/models/whisper/`) — *not embedded in binary* | User-supplied / on-demand download | Multilingual speech recognition weights (derived from MIT-licensed OpenAI Whisper checkpoints converted to GGML format). |
 | **ONNX Runtime (DirectML + CPU)** (`Microsoft.ML.OnnxRuntime.DirectML`) | `1.24.4` | **MIT** | Dynamic (`onnxruntime.dll`, `onnxruntime_providers_shared.dll`) | Official Microsoft NuGet prebuilt (`cmake/OnnxRuntimeDirectML.cmake`, SHA256-pinned) | On-device AI Background Removal (`cutpro_ai`) with `DmlExecutionProvider` GPU acceleration and automatic `CPUExecutionProvider` fallback. Destroyed ephemerally after each job (`0 MB` idle RAM). |
 | **Microsoft DirectML** (`Microsoft.AI.DirectML`) | `1.15.4` | **MIT** | Dynamic (`DirectML.dll`) | Official Microsoft NuGet prebuilt (`cmake/OnnxRuntimeDirectML.cmake`, SHA256-pinned) | Hardware-accelerated DirectX 12 ML operator runtime across AMD Radeon, Intel UHD / Iris Xe / Arc, and NVIDIA GPUs on Windows. |
 | **GoogleTest** (`gtest`) | `1.18.0` | **BSD-3-Clause** | Linked into test binaries only *(not shipped in end-user installer)* | `vcpkg` | Automated unit & integration testing (`ctest`). |
@@ -38,7 +38,7 @@ This document records all third-party libraries, tools, and codec dependencies l
 
 ## 2b. AI Video Matting Model Weights License Policy (Step 3.2)
 
-CutPro strictly permits **commercial-friendly Apache-2.0 / MIT / BSD** ONNX matting models (placed by the user in `%LOCALAPPDATA%/CutPro/models/matting/`):
+CutPro strictly permits **commercial-friendly Apache-2.0 / MIT / BSD** ONNX matting models (placed by the user in `%LOCALAPPDATA%/CutPro/CutPro/models/matting/`):
 
 - **Permitted Models**:
   - **`MODNet`** (`modnet_photographic_portrait_matting.onnx`) — **Apache-2.0**
@@ -116,8 +116,8 @@ No library was added for these features.
 
 Before distributing any binary build of CutPro:
 1. Keep all **Qt 6** (`Qt6*.dll` and plugin `.dll`s) and **FFmpeg** (`av*.dll`, `sw*.dll`) libraries as standalone shared `.dll` files alongside `CutPro.exe` (never statically linked into proprietary executables).
-2. Bundle the full text of **LGPL v2.1**, **LGPL v3.0**, **MIT**, **BSD-2-Clause**, **BSD-3-Clause**, and **Zlib** licenses in the installation directory (`licenses/`) and Inno Setup installer.
-3. Provide FFmpeg's exact build configuration string (`avcodec_configuration()`) and `vcpkg` version notice in the `About -> Open Source Licenses` dialog and `THIRD_PARTY_LICENSES.md`.
+2. Bundle the full text of **LGPL v2.1**, **LGPL v3.0** (plus companion **GPL v3.0** referenced by LGPL v3.0 Section 0 — CutPro uses zero GPL code), **MIT**, **BSD-2-Clause**, **BSD-3-Clause**, and **Zlib** licenses in the installation directory (`licenses/`) and Inno Setup installer.
+3. Provide FFmpeg's exact build configuration string (`avcodec_configuration()`) and `vcpkg` version notice in the `Help -> About & Open Source Licenses` dialog and `THIRD_PARTY_LICENSES.md`.
 
 ---
 

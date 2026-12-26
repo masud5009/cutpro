@@ -1,0 +1,200 @@
+; CutPro Windows Desktop Installer (Inno Setup 6)
+; Configured by CMake into build/<config>/installer/CutPro.iss.
+;
+; Uninstall policy:
+; - Default uninstall removes ONLY {app}, shortcuts, and this installer's
+;   Add/Remove Programs entry. User projects, exported Videos/Pictures/Documents,
+;   and %LOCALAPPDATA%\CutPro\CutPro are NEVER touched.
+; - An opt-in checkbox (unchecked by default) or /CLEAN_CACHE=1 removes ONLY
+;   regenerable cache folders (thumbnails, waveforms, proxies, mattes, renders,
+;   cache) and Qt's qtpipelinecache-* shader cache folders under
+;   %LOCALAPPDATA%\CutPro\cache.
+
+#define MyAppName "CutPro"
+#define MyAppVersion "@PROJECT_VERSION@"
+#define MyAppPublisher "CutPro"
+#define MyAppExeName "CutPro.exe"
+
+[Setup]
+AppId={{8F3B7D5A-9C4E-4B1E-A8D2-6E5C1B0F4A92}
+AppName={#MyAppName}
+AppVersion={#MyAppVersion}
+AppPublisher={#MyAppPublisher}
+DefaultDirName={autopf}\{#MyAppName}
+DefaultGroupName={#MyAppName}
+PrivilegesRequired=lowest
+PrivilegesRequiredOverridesAllowed=dialog
+ArchitecturesAllowed=x64compatible
+ArchitecturesInstallIn64BitMode=x64compatible
+DisableProgramGroupPage=yes
+OutputDir=@CUTPRO_INSTALLER_OUTPUT_DIR_NATIVE@
+OutputBaseFilename=CutPro-Setup-{#MyAppVersion}-win64
+Compression=lzma2/max
+SolidCompression=yes
+WizardStyle=modern
+UninstallDisplayIcon={app}\{#MyAppExeName}
+UninstallDisplayName={#MyAppName} {#MyAppVersion}
+LicenseFile=@CUTPRO_SOURCE_DIR_NATIVE@\licenses\LGPL-3.0.txt
+
+[Languages]
+Name: "english"; MessagesFile: "compiler:Default.isl"
+
+[Tasks]
+Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
+
+[Files]
+Source: "@CUTPRO_STAGING_DIR_NATIVE@\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+
+[Icons]
+Name: "{group}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"
+Name: "{group}\Uninstall {#MyAppName}"; Filename: "{uninstallexe}"
+Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; Tasks: desktopicon
+
+[Run]
+Filename: "{app}\{#MyAppExeName}"; Description: "{cm:LaunchProgram,{#StringChange(MyAppName, '&', '&&')}}"; Flags: nowait postinstall skipifsilent
+
+[Code]
+var
+  RemoveCachesOnUninstall: Boolean;
+
+function HasCleanCacheParam(): Boolean;
+var
+  I: Integer;
+begin
+  Result := False;
+  for I := 1 to ParamCount do
+  begin
+    if CompareText(ParamStr(I), '/CLEAN_CACHE=1') = 0 then
+    begin
+      Result := True;
+      Exit;
+    end;
+  end;
+end;
+
+function InitializeUninstall(): Boolean;
+var
+  Form: TForm;
+  InfoLabel: TNewStaticText;
+  CacheCheck: TNewCheckBox;
+  OkBtn: TNewButton;
+  CancelBtn: TNewButton;
+begin
+  RemoveCachesOnUninstall := HasCleanCacheParam();
+  Result := True;
+
+  if RemoveCachesOnUninstall or UninstallSilent then
+    Exit;
+
+  Form := TForm.Create(nil);
+  try
+    Form.BorderStyle := bsDialog;
+    Form.Position := poScreenCenter;
+    Form.Caption := 'Uninstall CutPro';
+    Form.ClientWidth := ScaleX(460);
+    Form.ClientHeight := ScaleY(176);
+
+    InfoLabel := TNewStaticText.Create(Form);
+    InfoLabel.Parent := Form;
+    InfoLabel.Left := ScaleX(16);
+    InfoLabel.Top := ScaleY(16);
+    InfoLabel.Width := ScaleX(428);
+    InfoLabel.Height := ScaleY(58);
+    InfoLabel.WordWrap := True;
+    InfoLabel.Caption :=
+      'Uninstalling removes only CutPro program files and shortcuts. ' +
+      'Your projects, exports, recordings, images, presets, templates, fonts, ' +
+      'autosaves, settings, and AI models will not be deleted.';
+
+    CacheCheck := TNewCheckBox.Create(Form);
+    CacheCheck.Parent := Form;
+    CacheCheck.Left := ScaleX(16);
+    CacheCheck.Top := ScaleY(82);
+    CacheCheck.Width := ScaleX(428);
+    CacheCheck.Height := ScaleY(36);
+    CacheCheck.WordWrap := True;
+    CacheCheck.Checked := False;
+    CacheCheck.Caption :=
+      'Also delete regenerable cache files (thumbnails, waveforms, proxies, ' +
+      'mattes, renders, cache, and Qt shader cache).';
+
+    OkBtn := TNewButton.Create(Form);
+    OkBtn.Parent := Form;
+    OkBtn.Left := ScaleX(282);
+    OkBtn.Top := ScaleY(134);
+    OkBtn.Width := ScaleX(78);
+    OkBtn.Height := ScaleY(26);
+    OkBtn.Caption := 'Uninstall';
+    OkBtn.Default := True;
+    OkBtn.ModalResult := mrOk;
+
+    CancelBtn := TNewButton.Create(Form);
+    CancelBtn.Parent := Form;
+    CancelBtn.Left := ScaleX(366);
+    CancelBtn.Top := ScaleY(134);
+    CancelBtn.Width := ScaleX(78);
+    CancelBtn.Height := ScaleY(26);
+    CancelBtn.Caption := 'Cancel';
+    CancelBtn.Cancel := True;
+    CancelBtn.ModalResult := mrCancel;
+
+    if Form.ShowModal = mrOk then
+    begin
+      RemoveCachesOnUninstall := CacheCheck.Checked;
+      Result := True;
+    end
+    else
+    begin
+      Result := False;
+    end;
+  finally
+    Form.Free;
+  end;
+end;
+
+procedure RemoveRegenerableCaches();
+var
+  AppDataDir: String;
+  QtCacheDir: String;
+  FindRec: TFindRec;
+  SubDir: String;
+begin
+  AppDataDir := ExpandConstant('{localappdata}\CutPro\CutPro');
+  DelTree(AppDataDir + '\thumbnails', True, True, True);
+  DelTree(AppDataDir + '\waveforms', True, True, True);
+  DelTree(AppDataDir + '\proxies', True, True, True);
+  DelTree(AppDataDir + '\mattes', True, True, True);
+  DelTree(AppDataDir + '\renders', True, True, True);
+  DelTree(AppDataDir + '\cache', True, True, True);
+
+  { Remove ONLY Qt pipeline shader cache folders (qtpipelinecache-*), never other files. }
+  QtCacheDir := ExpandConstant('{localappdata}\CutPro\cache');
+  if DirExists(QtCacheDir) then
+  begin
+    if FindFirst(QtCacheDir + '\qtpipelinecache-*', FindRec) then
+    begin
+      try
+        repeat
+          if ((FindRec.Attributes and FILE_ATTRIBUTE_DIRECTORY) <> 0) and
+             (FindRec.Name <> '.') and (FindRec.Name <> '..') then
+          begin
+            SubDir := QtCacheDir + '\' + FindRec.Name;
+            DelTree(SubDir, True, True, True);
+          end;
+        until not FindNext(FindRec);
+      finally
+        FindClose(FindRec);
+      end;
+    end;
+    { Remove the parent Qt cache folder only if it is now completely empty. }
+    RemoveDir(QtCacheDir);
+  end;
+end;
+
+procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
+begin
+  if (CurUninstallStep = usPostUninstall) and RemoveCachesOnUninstall then
+  begin
+    RemoveRegenerableCaches();
+  end;
+end;

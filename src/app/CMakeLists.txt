@@ -134,6 +134,7 @@ cutpro_set_project_warnings(cutpro_app_logic)
 qt_add_executable(cutpro_app WIN32
     main.cpp
 )
+set_target_properties(cutpro_app PROPERTIES OUTPUT_NAME "CutPro")
 
 set_source_files_properties(qml/theme/Theme.qml
     PROPERTIES
@@ -228,6 +229,7 @@ qt_add_qml_module(cutpro_app
         qml/UpscaleDialog.qml
         qml/SequenceSettingsDialog.qml
         qml/SaveTemplateDialog.qml
+        qml/AboutDialog.qml
 )
 
 target_link_libraries(cutpro_app
@@ -261,4 +263,63 @@ if(WIN32 AND CUTPRO_WINDEPLOYQT_EXECUTABLE)
         COMMENT "Deploying Qt 6 LGPLv3 runtime DLLs and QML plugins for cutpro_app"
         VERBATIM
     )
+endif()
+
+# Install CutPro.exe + dynamic LGPL/MIT runtime DLLs (for CMake install, CPack portable ZIP, and Inno Setup)
+install(TARGETS cutpro_app
+    RUNTIME DESTINATION .
+)
+
+if(WIN32)
+    # Non-Debug MSVC CRT runtime DLLs (Debug CRTs are not redistributable).
+    if(NOT CMAKE_BUILD_TYPE STREQUAL "Debug")
+        set(CMAKE_INSTALL_SYSTEM_RUNTIME_LIBS_SKIP TRUE)
+        set(CMAKE_INSTALL_DEBUG_LIBRARIES FALSE)
+        include(InstallRequiredSystemLibraries)
+        if(CMAKE_INSTALL_SYSTEM_RUNTIME_LIBS)
+            install(PROGRAMS ${CMAKE_INSTALL_SYSTEM_RUNTIME_LIBS} DESTINATION .)
+        endif()
+    endif()
+
+    # Deploy vcpkg runtime DLLs (FFmpeg LGPL, whisper, ggml, libvpl, libz), excluding test/build tools.
+    if(CMAKE_BUILD_TYPE STREQUAL "Debug")
+        set(_cutpro_vcpkg_bin_dir "${CMAKE_BINARY_DIR}/vcpkg_installed/${VCPKG_TARGET_TRIPLET}/debug/bin")
+    else()
+        set(_cutpro_vcpkg_bin_dir "${CMAKE_BINARY_DIR}/vcpkg_installed/${VCPKG_TARGET_TRIPLET}/bin")
+    endif()
+
+    install(CODE "
+        set(_cutpro_dest \"\$ENV{DESTDIR}\${CMAKE_INSTALL_PREFIX}\")
+        file(GLOB _cutpro_vcpkg_dlls \"${_cutpro_vcpkg_bin_dir}/*.dll\")
+        foreach(_dll IN LISTS _cutpro_vcpkg_dlls)
+            get_filename_component(_dll_name \"\${_dll}\" NAME)
+            if(NOT _dll_name MATCHES \"^(gtest|gmock|pkgconf)\")
+                file(INSTALL DESTINATION \"\${_cutpro_dest}\" TYPE SHARED_LIBRARY FILES \"\${_dll}\")
+            endif()
+        endforeach()
+    ")
+
+    if(CUTPRO_WINDEPLOYQT_EXECUTABLE)
+        if(CMAKE_BUILD_TYPE STREQUAL "Debug")
+            set(_cutpro_windeployqt_mode "--debug")
+        else()
+            set(_cutpro_windeployqt_mode "--release")
+        endif()
+        install(CODE "
+            set(_cutpro_dest \"\$ENV{DESTDIR}\${CMAKE_INSTALL_PREFIX}\")
+            set(_cutpro_exe \"\${_cutpro_dest}/CutPro.exe\")
+            execute_process(
+                COMMAND \"${CUTPRO_WINDEPLOYQT_EXECUTABLE}\"
+                    ${_cutpro_windeployqt_mode}
+                    --no-translations
+                    --no-compiler-runtime
+                    --qmldir \"${CMAKE_CURRENT_SOURCE_DIR}/qml\"
+                    \"\${_cutpro_exe}\"
+                RESULT_VARIABLE _cutpro_wdq_rc
+            )
+            if(NOT _cutpro_wdq_rc EQUAL 0)
+                message(FATAL_ERROR \"windeployqt failed with exit code \${_cutpro_wdq_rc} for \${_cutpro_exe}\")
+            endif()
+        ")
+    endif()
 endif()

@@ -1,6 +1,8 @@
 #include "app_workspace.h"
 
 #include <cutpro/ai/runtime/app_data_path.h>
+#include <cutpro/core/version.h>
+#include <cutpro/media/ffmpeg_info.h>
 
 #include <QMetaObject>
 #include <QPointer>
@@ -198,6 +200,23 @@ void AppWorkspace::shutdown() {
     convertController_.shutdown();
     exportController_.shutdown();
     playbackController_.shutdown();
+}
+
+QString AppWorkspace::appVersion() const {
+    const std::string_view v = core::versionString();
+    return QString::fromUtf8(v.data(), static_cast<qsizetype>(v.size()));
+}
+
+QString AppWorkspace::ffmpegVersion() const {
+    return QString::fromStdString(media::ffmpegVersion());
+}
+
+QString AppWorkspace::ffmpegLicense() const {
+    return QString::fromStdString(media::ffmpegLicense());
+}
+
+QString AppWorkspace::ffmpegConfiguration() const {
+    return QString::fromStdString(media::ffmpegConfiguration());
 }
 
 } // namespace cutpro::app
