@@ -7,7 +7,9 @@
 #include <gtest/gtest.h>
 
 #include <QCoreApplication>
+#include <QDir>
 #include <QElapsedTimer>
+#include <QImage>
 #include <QMouseEvent>
 #include <QQmlComponent>
 #include <QQmlEngine>
@@ -499,6 +501,96 @@ TEST_F(TimelinePlayheadDragTest, FrameGridUsesSequenceFpsVisibilityThresholdZoom
     pumpMs(15);
     EXPECT_NEAR(h.workspace->playback()->playheadSeconds(), 1.0 / fps23976, 1e-4);
     EXPECT_DOUBLE_EQ(needle->x(), std::round(inset + (1.0 / fps23976) * 150.0));
+
+    h.window.reset();
+    h.engine.reset();
+    h.workspace->shutdown();
+}
+
+TEST_F(TimelinePlayheadDragTest, FrameGridActuallyDrawsVisibleVerticalLinesOnRulerTracksAndClips) {
+    Harness h = loadPanel();
+    ASSERT_NE(h.panel, nullptr);
+    ASSERT_NE(h.timelineScroll, nullptr);
+
+    QQuickItem* grid = h.panel->findChild<QQuickItem*>(QStringLiteral("frameGridCanvas"));
+    ASSERT_NE(grid, nullptr);
+
+    const double inset = h.panel->property("timeZeroInsetPx").toDouble();
+    const double fps = h.panel->property("sequenceFps").toDouble();
+    ASSERT_DOUBLE_EQ(fps, 30.0);
+
+    // Put playhead at frame 10 so its needle doesn't overlap our sampled frames (1..5).
+    h.workspace->playback()->seekToNearestFrameSeconds(10.0 / 30.0);
+
+    const QString outDir = qEnvironmentVariable("CUTPRO_SAVE_FRAME_GRID_DIR");
+    auto luma = [](const QColor& c) {
+        return 0.2126 * c.red() + 0.7152 * c.green() + 0.0722 * c.blue();
+    };
+
+    auto captureAndCheck = [&](double pps, const QString& name) -> QImage {
+        h.workspace->timeline()->setPixelsPerSecond(pps);
+        pumpMs(150);
+        const QImage img = h.window->grabWindow();
+        EXPECT_FALSE(img.isNull());
+        if (!img.isNull() && !outDir.isEmpty()) {
+            QDir().mkpath(outDir);
+            EXPECT_TRUE(img.save(outDir + QLatin1Char('/') + name));
+        }
+        return img;
+    };
+
+    // 1. Capture at 260 px/s (~8.67 px/frame) and 600 px/s (20 px/frame) + zoomed-out 100 px/s.
+    const QImage img100 = captureAndCheck(100.0, QStringLiteral("timeline_100pps.png"));
+    const QImage img260 = captureAndCheck(260.0, QStringLiteral("timeline_260pps.png"));
+    const QImage img600 = captureAndCheck(600.0, QStringLiteral("timeline_600pps.png"));
+    (void)img100;
+
+    // 2. Verify actual rendered pixels at 600 px/s (20 px/frame) over:
+    //    - ruler bottom tick area (y = scrollOrigin.y + 20)
+    //    - first track clip area (y = scrollOrigin.y + 49)
+    //    - empty track area below clip (y = scrollOrigin.y + 150)
+    const QPointF scrollOrigin = h.timelineScroll->mapToScene(QPointF(0.0, 0.0));
+    const double dpr = img600.devicePixelRatio();
+    auto pxAt = [&](double sceneX, double sceneY) -> QColor {
+        return img600.pixelColor(static_cast<int>(std::llround(sceneX * dpr)),
+                                 static_cast<int>(std::llround(sceneY * dpr)));
+    };
+
+    // Compare frame 2 (x = inset + 2*20) vs midpoint between frame 2 and 3 (x = inset + 2.5*20)
+    const double frame2X = scrollOrigin.x() + std::round(inset + (2.0 / 30.0) * 600.0);
+    const double midX = scrollOrigin.x() + std::round(inset + (2.5 / 30.0) * 600.0);
+
+    const double rulerOn = luma(pxAt(frame2X, scrollOrigin.y() + 21.0));
+    const double rulerOff = luma(pxAt(midX, scrollOrigin.y() + 21.0));
+    const double clipOn = luma(pxAt(frame2X, scrollOrigin.y() + 49.0));
+    const double clipOff = luma(pxAt(midX, scrollOrigin.y() + 49.0));
+    const double laneOn = luma(pxAt(frame2X, scrollOrigin.y() + 150.0));
+    const double laneOff = luma(pxAt(midX, scrollOrigin.y() + 150.0));
+
+    EXPECT_GT(rulerOn, rulerOff + 5.0)
+        << "Frame line not visibly painted on ruler at 600 px/s (on=" << rulerOn << " off=" << rulerOff << ")";
+    EXPECT_GT(clipOn, clipOff + 3.0)
+        << "Frame line not visibly painted over clip at 600 px/s (on=" << clipOn << " off=" << clipOff << ")";
+    EXPECT_GT(laneOn, laneOff + 3.0)
+        << "Frame line not visibly painted on track lane at 600 px/s (on=" << laneOn << " off=" << laneOff << ")";
+
+    // Whole-second line at 0.0 s (x = inset) must be strictly stronger than a regular frame line.
+    const double sec0X = scrollOrigin.x() + std::round(inset);
+    const double secOn = luma(pxAt(sec0X, scrollOrigin.y() + 150.0));
+    EXPECT_GT(secOn, laneOn + 5.0)
+        << "Second line not stronger than frame line at 600 px/s (sec=" << secOn << " frame=" << laneOn << ")";
+
+    // Verify at 260 px/s too (~8.67 px/frame)
+    const double dpr260 = img260.devicePixelRatio();
+    auto px260 = [&](double sceneX, double sceneY) -> QColor {
+        return img260.pixelColor(static_cast<int>(std::llround(sceneX * dpr260)),
+                                 static_cast<int>(std::llround(sceneY * dpr260)));
+    };
+    const double f2_260 = scrollOrigin.x() + std::round(inset + (2.0 / 30.0) * 260.0);
+    const double m2_260 = f2_260 + 4.0;
+    EXPECT_GT(luma(px260(f2_260, scrollOrigin.y() + 150.0)),
+              luma(px260(m2_260, scrollOrigin.y() + 150.0)) + 3.0)
+        << "Frame line not visibly painted on track lane at 260 px/s";
 
     h.window.reset();
     h.engine.reset();
