@@ -178,7 +178,7 @@ ColumnLayout {
         }
         VoiceSlider {
             visible: tab.voice.denoiseOn
-            label: "Noise Reduction"
+            label: "Spectral Noise Reduction"
             field: "denoiseStrength"
             percent: true
             defaultValue: 50

@@ -760,7 +760,7 @@ QString AudioMixerController::denoiseModelPath() const {
 
 QString AudioMixerController::denoiseModelFileName() const {
     const QString full = denoiseModelPath();
-    return full.isEmpty() ? QStringLiteral("Built-in Spectral Fallback")
+    return full.isEmpty() ? QStringLiteral("Built-in Spectral Noise Reduction")
                           : QFileInfo(full).fileName();
 }
 

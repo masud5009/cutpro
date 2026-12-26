@@ -529,5 +529,40 @@ TEST_F(ExportSuiteTest, ProblemsLeaveTheFilesAlone) {
     EXPECT_FALSE(probe(folder_ / "x.mp4").audio.has_value());
 }
 
+TEST(EncoderAdviceTest, SuggestsActualSupportedCodecAndHandlesNoneGracefully) {
+    {
+        const auto adv = adviseUnsupportedEncoder(
+            Codec::Av1, Box::Mp4, {1920, 1080}, core::kRate30, {Codec::Hevc, Codec::H264});
+        EXPECT_NE(adv.message.find("cannot encode AV1"), std::string::npos);
+        EXPECT_NE(adv.message.find("H.264"), std::string::npos);
+        EXPECT_NE(adv.message.find("H.265"), std::string::npos);
+        ASSERT_TRUE(adv.suggestedCodec.has_value());
+        EXPECT_EQ(*adv.suggestedCodec, Codec::H264);
+        ASSERT_TRUE(adv.suggestedContainer.has_value());
+        EXPECT_EQ(*adv.suggestedContainer, Box::Mp4);
+    }
+
+    {
+        const auto adv = adviseUnsupportedEncoder(
+            Codec::H264, Box::Mp4, {3840, 2160}, core::kRate60, {Codec::ProRes});
+        EXPECT_NE(adv.message.find("cannot encode H.264"), std::string::npos);
+        EXPECT_NE(adv.message.find("ProRes (MOV)"), std::string::npos);
+        ASSERT_TRUE(adv.suggestedCodec.has_value());
+        EXPECT_EQ(*adv.suggestedCodec, Codec::ProRes);
+        ASSERT_TRUE(adv.suggestedContainer.has_value());
+        EXPECT_EQ(*adv.suggestedContainer, Box::Mov);
+    }
+
+    {
+        const auto adv = adviseUnsupportedEncoder(
+            Codec::Hevc, Box::Mp4, {7680, 4320}, core::kRate60, {});
+        EXPECT_NE(adv.message.find("cannot encode H.265"), std::string::npos);
+        EXPECT_NE(adv.message.find("smaller resolution"), std::string::npos);
+        EXPECT_FALSE(adv.suggestedCodec.has_value());
+        EXPECT_EQ(adv.message.find("x264"), std::string::npos);
+        EXPECT_EQ(adv.message.find("x265"), std::string::npos);
+    }
+}
+
 } // namespace
 } // namespace cutpro::export_engine

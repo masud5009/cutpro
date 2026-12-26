@@ -1,6 +1,5 @@
 import QtQuick
 import QtQuick.Controls
-import QtQuick.Dialogs
 import QtQuick.Layouts
 import CutPro.App
 
@@ -12,13 +11,7 @@ Rectangle {
     border.color: Theme.borderSubtle
     border.width: 1
 
-    FileDialog {
-        id: denoiseOnnxDialog
-        title: "Select Permissive ONNX Audio Denoise Model (.onnx)"
-        fileMode: FileDialog.OpenFile
-        nameFilters: ["ONNX Audio Models (*.onnx)", "All Files (*)"]
-        onAccepted: mixerRoot.workspace.audioMixer.setDenoiseModelFileUrl(selectedFile)
-    }
+    // Noise reduction uses the built-in spectral reducer (no AI model is installed or downloaded).
 
     ColumnLayout {
         anchors.fill: parent
@@ -940,10 +933,10 @@ Rectangle {
                                 StudioComboBox {
                                     Layout.fillWidth: true
                                     implicitHeight: 24
-                                    model: ["Off", "Spectral STFT", "AI (.onnx)"]
-                                    currentIndex: mixerRoot.workspace.audioMixer.denoiseMode
+                                    model: ["Off", "Spectral Noise Reduction"]
+                                    currentIndex: mixerRoot.workspace.audioMixer.denoiseMode === 0 ? 0 : 1
                                     onActivated: function(idx) {
-                                        mixerRoot.workspace.audioMixer.denoiseMode = idx
+                                        mixerRoot.workspace.audioMixer.denoiseMode = idx === 0 ? 0 : 1
                                     }
                                 }
 
@@ -962,28 +955,17 @@ Rectangle {
                                     }
                                 }
 
-                                RowLayout {
+                                Text {
+                                    objectName: "spectralDenoiseNote"
+                                    visible: mixerRoot.workspace.audioMixer.denoiseMode !== 0
+                                    text: mixerRoot.workspace.audioMixer.denoiseMode === 2
+                                          ? "Legacy AI setting uses built-in spectral noise reduction (no AI model installed)."
+                                          : "Built-in spectral noise reduction (no AI model required)."
+                                    color: Theme.textMuted
+                                    font.family: Theme.fontUi
+                                    font.pixelSize: Theme.sizeMicro
+                                    wrapMode: Text.WordWrap
                                     Layout.fillWidth: true
-                                    visible: mixerRoot.workspace.audioMixer.denoiseMode === 2
-                                    spacing: 6
-
-                                    Text {
-                                        text: mixerRoot.workspace.audioMixer.denoiseModelFileName
-                                        color: Theme.textMuted
-                                        font.family: Theme.fontMono
-                                        font.pixelSize: Theme.sizeMicro
-                                        elide: Text.ElideMiddle
-                                        Layout.fillWidth: true
-                                    }
-
-                                    StudioButton {
-                                        text: "Model"
-                                        iconName: "folder"
-                                        iconSize: 12
-                                        controlHeight: 22
-                                        fontPixelSize: Theme.sizeMicro
-                                        onClicked: denoiseOnnxDialog.open()
-                                    }
                                 }
 
                                 Item { Layout.fillHeight: true }

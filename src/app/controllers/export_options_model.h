@@ -34,6 +34,8 @@ class ExportOptionsModel : public QObject {
     Q_PROPERTY(QString summary READ summary NOTIFY changed)
     Q_PROPERTY(QString sizeText READ sizeText NOTIFY changed)
     Q_PROPERTY(QString problem READ problem NOTIFY changed)
+    Q_PROPERTY(QString suggestedCodec READ suggestedCodec NOTIFY changed)
+    Q_PROPERTY(QString suggestedCodecLabel READ suggestedCodecLabel NOTIFY changed)
     Q_PROPERTY(QString note READ note NOTIFY changed)
     // Lists of {value, label, available}
     Q_PROPERTY(QVariantList containers READ containers CONSTANT)
@@ -83,6 +85,9 @@ public:
     [[nodiscard]] QString sizeText() const;
     // Why this cannot be exported, or nothing
     [[nodiscard]] QString problem() const;
+    [[nodiscard]] QString suggestedCodec() const;
+    [[nodiscard]] QString suggestedCodecLabel() const;
+    Q_INVOKABLE void useSuggestedCodec();
     // What the choices do not bring, or nothing
     [[nodiscard]] QString note() const;
     [[nodiscard]] QVariantList containers() const;
@@ -96,6 +101,7 @@ Q_SIGNALS:
     void choicesChanged();
 
 private:
+    [[nodiscard]] export_engine::UnsupportedEncoderAdvice currentEncoderAdvice() const;
     void apply(export_engine::ExportOptions next);
     void refresh();
     void checkSupport();

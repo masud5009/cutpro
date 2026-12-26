@@ -254,17 +254,68 @@ QString ExportOptionsModel::sizeText() const {
     return QStringLiteral("About %1 for %2").arg(fileSizeText(export_engine::estimatedBytes(s.value(), source_.seconds)), durationText(source_.seconds));
 }
 
+export_engine::UnsupportedEncoderAdvice ExportOptionsModel::currentEncoderAdvice() const {
+    const auto s = export_engine::resolveExport(options_, source_);
+    if (!s || !s->hasVideo()) {
+        return {};
+    }
+    const auto encoder = export_engine::knownEncoder({s->videoCodec, {s->width, s->height}, s->frameRate});
+    if (!encoder.has_value() || !encoder->empty()) {
+        return {};
+    }
+    std::vector<VideoCodecPreference> availableAlts;
+    for (const VideoCodecPreference cand : {VideoCodecPreference::H264,
+                                            VideoCodecPreference::Hevc,
+                                            VideoCodecPreference::ProRes,
+                                            VideoCodecPreference::Av1}) {
+        if (cand == s->videoCodec) {
+            continue;
+        }
+        const auto altKnown = export_engine::knownEncoder({cand, {s->width, s->height}, s->frameRate});
+        if (altKnown.has_value() && !altKnown->empty()) {
+            availableAlts.push_back(cand);
+        }
+    }
+    return export_engine::adviseUnsupportedEncoder(
+        s->videoCodec, s->container, {s->width, s->height}, s->frameRate, availableAlts);
+}
+
 QString ExportOptionsModel::problem() const {
     const auto s = export_engine::resolveExport(options_, source_);
     if (!s) return QString::fromStdString(s.error().message);
-    if (s->hasVideo()) {
-        const auto encoder = export_engine::knownEncoder({s->videoCodec, {s->width, s->height}, s->frameRate});
-        if (encoder.has_value() && encoder->empty()) {
-            return QStringLiteral("This computer cannot encode %1 at %2 x %3 and %4 fps. Choose H.264 or a smaller size.")
-                .arg(nameOf(kCodecs, s->videoCodec, true)).arg(s->width).arg(s->height).arg(frameRateText(s->frameRate));
-        }
+    const auto advice = currentEncoderAdvice();
+    return QString::fromStdString(advice.message);
+}
+
+QString ExportOptionsModel::suggestedCodec() const {
+    const auto advice = currentEncoderAdvice();
+    return advice.suggestedCodec.has_value() ? nameOf(kCodecs, *advice.suggestedCodec) : QString();
+}
+
+QString ExportOptionsModel::suggestedCodecLabel() const {
+    const auto advice = currentEncoderAdvice();
+    if (!advice.suggestedCodec.has_value()) {
+        return {};
     }
-    return {};
+    QString label = nameOf(kCodecs, *advice.suggestedCodec, true);
+    if (advice.suggestedContainer.has_value() && *advice.suggestedContainer != options_.container) {
+        label += QStringLiteral(" (") + nameOf(kContainers, *advice.suggestedContainer, true) +
+                 QStringLiteral(")");
+    }
+    return label;
+}
+
+void ExportOptionsModel::useSuggestedCodec() {
+    const auto advice = currentEncoderAdvice();
+    if (!advice.suggestedCodec.has_value()) {
+        return;
+    }
+    ExportOptions next = options_;
+    if (advice.suggestedContainer.has_value()) {
+        next.container = *advice.suggestedContainer;
+    }
+    next.videoCodec = *advice.suggestedCodec;
+    apply(std::move(next));
 }
 
 QString ExportOptionsModel::note() const {
@@ -302,6 +353,13 @@ void ExportOptionsModel::refresh() {
         for (const VideoCodecPreference codec : export_engine::codecsOf(options_.container)) {
             codecs.push_back(choice(nameOf(kCodecs, codec), nameOf(kCodecs, codec, true), available(codec, options_.shortSide),
                                       QStringLiteral("not on this computer")));
+        }
+        // Also probe ProRes (MOV) so we can suggest it when MP4 codecs are unavailable.
+        const auto currentKnown = export_engine::knownEncoder(
+            {options_.videoCodec, export_engine::scaledSize(source_.width, source_.height, options_.shortSide), rate});
+        if (currentKnown.has_value() && currentKnown->empty() &&
+            options_.videoCodec != VideoCodecPreference::ProRes) {
+            (void)available(VideoCodecPreference::ProRes, options_.shortSide);
         }
         const QString why = QStringLiteral("not with ") + nameOf(kCodecs, options_.videoCodec, true);
         sizes.push_back(choice(QStringLiteral("0"), sourceWord_, available(options_.videoCodec, 0), why));

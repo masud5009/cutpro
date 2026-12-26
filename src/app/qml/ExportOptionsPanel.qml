@@ -86,6 +86,51 @@ ColumnLayout {
         }
     }
 
+    // Clear inline warning and 1-click fallback when the chosen codec is unsupported on this PC.
+    Rectangle {
+        objectName: "encoderAdviceBanner"
+        visible: panel.options.hasPicture && panel.options.problem.length > 0
+        Layout.fillWidth: true
+        implicitHeight: adviceRow.implicitHeight + 16
+        radius: Theme.radiusControl
+        color: Theme.warningSubtle
+        border.color: Theme.warning
+        border.width: 1
+
+        RowLayout {
+            id: adviceRow
+            anchors.fill: parent
+            anchors.margins: 8
+            spacing: 8
+
+            StudioIcon {
+                name: "warning"
+                size: 14
+                iconColor: Theme.warning
+                Layout.alignment: Qt.AlignTop
+            }
+
+            Text {
+                Layout.fillWidth: true
+                text: panel.options.problem
+                color: "#FDE68A"
+                font.family: Theme.fontUi
+                font.pixelSize: Theme.sizeSection
+                wrapMode: Text.WordWrap
+            }
+
+            StudioButton {
+                objectName: "switchSuggestedCodecBtn"
+                visible: panel.options.suggestedCodecLabel.length > 0
+                primary: true
+                controlHeight: 24
+                fontPixelSize: Theme.sizeMicro
+                text: "Use " + panel.options.suggestedCodecLabel
+                onClicked: panel.options.useSuggestedCodec()
+            }
+        }
+    }
+
     // How large the file becomes
     ColumnLayout {
         visible: panel.options.hasPicture

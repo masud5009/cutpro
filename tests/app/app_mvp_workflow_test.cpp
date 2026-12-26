@@ -2517,6 +2517,7 @@ TEST_F(AppMvpWorkflowTest,
     mixer->setDenoiseMode(static_cast<int>(core::NoiseReductionMode::Spectral));
     mixer->setDenoiseStrength(0.60);
     EXPECT_EQ(mixer->denoiseMode(), static_cast<int>(core::NoiseReductionMode::Spectral));
+    EXPECT_EQ(mixer->denoiseModelFileName(), QStringLiteral("Built-in Spectral Noise Reduction"));
     EXPECT_NEAR(mixer->denoiseStrength(), 0.60, 1e-4);
 
     mixer->selectBus(masterId);

@@ -4,6 +4,7 @@
 
 #include <optional>
 #include <string>
+#include <vector>
 
 namespace cutpro::export_engine {
 
@@ -16,10 +17,25 @@ struct EncoderQuestion {
     [[nodiscard]] friend bool operator==(const EncoderQuestion&, const EncoderQuestion&) noexcept = default;
 };
 
+struct UnsupportedEncoderAdvice {
+    std::string message;
+    std::optional<VideoCodecPreference> suggestedCodec;
+    std::optional<ExportContainer> suggestedContainer;
+};
+
 // The name of the encoder, empty when none can do it, or nothing when it was not tried yet.
 [[nodiscard]] std::optional<std::string> knownEncoder(const EncoderQuestion& question);
 
 // Tries it unless the answer is known. Takes a moment: not for the UI thread.
 std::string findEncoder(const EncoderQuestion& question);
+
+// Pure helper formatting a clear, honest message when a codec is unavailable on this PC,
+// suggesting the best available alternative codec (or container, e.g., MOV for ProRes).
+[[nodiscard]] UnsupportedEncoderAdvice adviseUnsupportedEncoder(
+    VideoCodecPreference requestedCodec,
+    ExportContainer requestedContainer,
+    PictureSize size,
+    core::Rational frameRate,
+    const std::vector<VideoCodecPreference>& availableAlternatives);
 
 } // namespace cutpro::export_engine

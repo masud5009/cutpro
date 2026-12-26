@@ -1,5 +1,7 @@
 #include <cutpro/export/encoders/hw_sw_encoder_selector.h>
 
+#include <cutpro/export/encoders/encoder_support.h>
+
 #include <algorithm>
 #include <array>
 #include <cstring>
@@ -271,9 +273,62 @@ core::Result<SelectedVideoEncoder> HwSwEncoderSelector::openVideoEncoder(
         }
     }
 
-    return core::Err(core::ErrorCode::NotFound,
-                     "This computer cannot encode " + std::string(codecName(settings.videoCodec)) + " at " +
-                         std::to_string(evenW) + " x " + std::to_string(evenH) + ". Try a smaller size or H.264.");
+    std::vector<VideoCodecPreference> alternatives;
+    constexpr std::array<VideoCodecPreference, 4> kProbeOrder{
+        VideoCodecPreference::H264,
+        VideoCodecPreference::Hevc,
+        VideoCodecPreference::ProRes,
+        VideoCodecPreference::Av1,
+    };
+    for (const VideoCodecPreference alt : kProbeOrder) {
+        if (alt == settings.videoCodec) {
+            continue;
+        }
+        const auto altNames = candidateVideoEncoderNames(alt, HwEncoderPreference::Auto);
+        bool found = false;
+        for (const char* altEncName : altNames) {
+            const AVCodec* altCodec = avcodec_find_encoder_by_name(altEncName);
+            if (altCodec == nullptr) {
+                continue;
+            }
+            ExportCodecContextPtr altCtx(avcodec_alloc_context3(altCodec));
+            if (!altCtx) {
+                continue;
+            }
+            altCtx->width = evenW;
+            altCtx->height = evenH;
+            altCtx->time_base = encTb;
+            altCtx->framerate = encFps;
+            altCtx->pix_fmt = (alt == VideoCodecPreference::ProRes)
+                                  ? AV_PIX_FMT_YUV422P10LE
+                                  : AV_PIX_FMT_NV12;
+            if (!videoEncoderSupportsPixFmt(altCodec, altCtx->pix_fmt)) {
+                altCtx->pix_fmt = AV_PIX_FMT_YUV420P;
+            }
+            if (alt == VideoCodecPreference::ProRes) {
+                altCtx->bit_rate = 0;
+                altCtx->gop_size = 1;
+                (void)av_opt_set_int(altCtx->priv_data, "profile", static_cast<int>(ProResProfile::Standard), 0);
+            } else {
+                altCtx->bit_rate = static_cast<int64_t>(std::max<std::uint64_t>(250'000ULL, settings.videoBitrateBps));
+            }
+            if (avcodec_open2(altCtx.get(), altCodec, nullptr) == 0) {
+                found = true;
+                break;
+            }
+        }
+        if (found) {
+            alternatives.push_back(alt);
+        }
+    }
+
+    const UnsupportedEncoderAdvice advice = adviseUnsupportedEncoder(
+        settings.videoCodec,
+        settings.container,
+        PictureSize{static_cast<std::uint32_t>(evenW), static_cast<std::uint32_t>(evenH)},
+        settings.frameRate,
+        alternatives);
+    return core::Err(core::ErrorCode::NotFound, advice.message);
 }
 
 core::Result<SelectedAudioEncoder> HwSwEncoderSelector::openAudioEncoder(
