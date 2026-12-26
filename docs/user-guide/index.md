@@ -25,7 +25,7 @@ Welcome to the CutPro user guide. Every panel, tool, menu, dialog, and shortcut 
 3. **[Timeline & Precision Editing](timeline-and-editing.md)**
    - Resizing the timeline panel and scrolling 10+ tracks
    - Sequence tabs, playhead, left inset, and frame-level grid
-   - Timeline toolbar and "More" menu
+   - [Timeline toolbar and "More" menu](timeline-toolbar.md): one entry with pictures for every tool
    - Track headers (Target, Mute/Hide, Solo, Lock, Sync-Lock, Magnetic)
    - Edit tools (`V`, `B`, `N`, `Y`, `U`) and J/L-cut split trims
    - Clip context menu and operations
@@ -81,6 +81,8 @@ Welcome to the CutPro user guide. Every panel, tool, menu, dialog, and shortcut 
    - Uninstall and cache cleanup policy
    - Common problems and fixes
    - Honest list of current limitations
+
+The guide is being extended so that every tool has its own entry. The [checklist](checklist.md) shows what is done.
 
 ---
 

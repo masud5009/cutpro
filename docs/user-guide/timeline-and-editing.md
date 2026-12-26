@@ -34,28 +34,30 @@ Across the very top of the Timeline panel:
 
 ## Timeline Toolbar
 
+Every button and every **More** action has its own entry with pictures, steps, and values on the **[Timeline Toolbar](timeline-toolbar.md)** page. This table is a short overview.
+
 | Control | Action | Shortcut |
 | :--- | :--- | :--- |
-| **Select & Move** | Default move, select, and edge trim tool | `V` |
-| **Ripple Trim** | Trims a clip edge and shifts later clips to keep gaps closed | `B` |
-| **Rolling Edit** | Moves a cut point between two touching clips without changing total length | `N` |
-| **Slip** | Shifts the source in/out window inside a clip without moving its timeline slot | `Y` |
-| **Slide** | Moves a clip between neighbors while trimming their adjacent edges | `U` |
-| **Scissors (Split)** | Splits the clip(s) at the playhead | `S` or `Ctrl+B` |
-| **Trash (Delete)** | Deletes selected clip or transition (`Shift+Del` ripple deletes and closes the gap) | `Del` / `Shift+Del` |
-| **Duplicate** | Duplicates the selected clip(s) | `Ctrl+D` |
-| **Marker** | Adds a timeline marker at the playhead | `M` |
-| **Camera View** | Opens multi-camera angle cutting (visible when multicam clips exist) | `Alt+C` |
-| **Freeze Frame** | Inserts a 3-second freeze frame at the playhead | — |
-| **Group / Ungroup** | Groups or ungroups selected clips so they move together | `Ctrl+G` / `Ctrl+Shift+G` |
-| **Nest** | Wraps selected clips into a compound nested sequence | `Ctrl+Shift+N` |
-| **Adjustment Layer** | Inserts an adjustment layer above `V1` affecting all lower video tracks | `Ctrl+Alt+A` |
-| **Stabilize** | Analyzes and stabilizes the selected video clip | — |
-| **Detect Scene Cuts** | Automatically scans and splits scene cuts on the selected video clip | — |
-| **Keyframe Curves** | Opens the Cubic Bezier Curve Editor beside the timeline | `Shift+K` |
-| **More** | Quick menu for Freeze Frame, Cross Dissolve, Group/Ungroup, Nest, Adjustment Layer, Multi-Camera Clip, Render Selected Clips, and Delete All Renders | — |
-| **Linked A/V Selection** | Keeps linked video and audio clips selected together (hold `Alt` while trimming for J/L-cut split edits) | — |
-| **Snapping** | Turns magnetic snap-to-edge/playhead/marker guides on or off | — |
+| [**Select & Move**](timeline-toolbar.md#select-move) | Default move, select, and edge trim tool | `V` |
+| [**Ripple Trim**](timeline-toolbar.md#ripple-trim) | Trims a clip edge and shifts later clips to keep gaps closed | `B` |
+| [**Rolling Edit**](timeline-toolbar.md#rolling-edit) | Moves a cut point between two touching clips without changing total length | `N` |
+| [**Slip**](timeline-toolbar.md#slip) | Shifts the source in/out window inside a clip without moving its timeline slot | `Y` |
+| [**Slide**](timeline-toolbar.md#slide) | Moves a clip between neighbors while trimming their adjacent edges | `U` |
+| [**Scissors (Split)**](timeline-toolbar.md#split) | Splits the clip(s) at the playhead | `S` or `Ctrl+B` |
+| [**Trash (Delete)**](timeline-toolbar.md#delete) | Deletes the clip selected last, with its linked sound, or the selected transition (`Shift+Del` ripple deletes and closes the gap) | `Del` / `Shift+Del` |
+| [**Duplicate**](timeline-toolbar.md#duplicate) | Duplicates the selected clip(s) | `Ctrl+D` |
+| [**Marker**](timeline-toolbar.md#add-marker) | Adds a timeline marker at the playhead | `M` |
+| [**Camera View**](timeline-toolbar.md#camera-view) | Opens multi-camera angle cutting (visible when multicam clips exist) | `Alt+C` |
+| [**Freeze Frame**](timeline-toolbar.md#freeze-frame) | Inserts a 3-second freeze frame at the playhead | — |
+| [**Group / Ungroup**](timeline-toolbar.md#group-ungroup) | Groups or ungroups selected clips so that edits go to all of them | `Ctrl+G` / `Ctrl+Shift+G` |
+| [**Nest**](timeline-toolbar.md#nest) | Wraps selected clips into a compound nested sequence | `Ctrl+Shift+N` |
+| [**Adjustment Layer**](timeline-toolbar.md#adjustment-layer) | Inserts an adjustment layer above `V1` affecting all lower video tracks | `Ctrl+Alt+A` |
+| [**Stabilize**](timeline-toolbar.md#stabilize) | Analyzes and stabilizes the selected video clip | — |
+| [**Detect Scene Cuts**](timeline-toolbar.md#detect-scenes) | Automatically scans and splits scene cuts on the selected video clip | — |
+| [**Keyframe Curves**](timeline-toolbar.md#keyframe-curves) | Opens the Cubic Bezier Curve Editor beside the timeline | `Shift+K` |
+| [**More**](timeline-toolbar.md#more) | Menu for Freeze Frame, Reverse Clip, Cross Dissolve, Group/Ungroup, Nest, Adjustment Layer, Multi-Camera Clip, Stabilize, Detect Scenes, Render Slow Parts, Render Selected Clips, Delete All Renders, and Ripple Delete | — |
+| [**Linked A/V Selection**](timeline-toolbar.md#linked-selection) | Handles linked picture and sound together when dragging, duplicating, nesting, and detecting scenes (hold `Alt` while trimming for J/L-cut split edits) | — |
+| [**Snapping**](timeline-toolbar.md#snapping) | Turns magnetic snap-to-edge/playhead/marker guides on or off | — |
 
 ## Track Headers
 
@@ -96,7 +98,7 @@ Right-click a clip on the timeline to access:
 ## Preview Render Bar for Heavy Sections
 
 When parts of your timeline have many layers or heavy effects:
-- Press `Shift+Return` (or use **More → Render Selected Clips**) to pre-render slow sections into `%LOCALAPPDATA%\CutPro\CutPro\renders` (hard cap: `2 GB`).
+- Press `Shift+Return` (or use **More → Render Slow Parts**) to pre-render slow sections, or select clips and use **More → Render Selected Clips**. Renders are kept in `%LOCALAPPDATA%\CutPro\CutPro\renders` (hard cap: `2 GB`).
 - The bar above the ruler shows unrendered heavy sections and rendered green sections.
 - Any edit to a rendered section invalidates it automatically (undoing restores it). **Exports always render freshly from original files.**
 
