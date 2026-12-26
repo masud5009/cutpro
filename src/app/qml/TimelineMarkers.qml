@@ -8,6 +8,7 @@ Item {
     id: lane
     required property var workspace
     required property double pps
+    property double startInsetPx: 0.0
     required property int rulerHeight
     // Visible part, to leave out flags that are far away
     required property double viewX
@@ -33,7 +34,7 @@ Item {
             readonly property double at: flag.dragSeconds >= 0 ? flag.dragSeconds : Number(flag.modelData.seconds)
             readonly property string name: String(flag.modelData.name)
 
-            x: Math.round(flag.at * lane.pps)
+            x: Math.round(lane.startInsetPx + flag.at * lane.pps)
             width: 1
             height: lane.height
             visible: flag.x > lane.viewX - 200 && flag.x < lane.viewX + lane.viewWidth + 20
@@ -136,7 +137,7 @@ Item {
             nameField.text = String(marker.name)
             noteField.text = String(marker.note)
             editor.x = Math.max(lane.viewX + 4, Math.min(lane.viewX + lane.viewWidth - editor.width - 4,
-                                                         Number(marker.seconds) * lane.pps + 10))
+                                                         lane.startInsetPx + Number(marker.seconds) * lane.pps + 10))
             editor.y = lane.rulerHeight + 4
             editor.open()
             nameField.forceActiveFocus()

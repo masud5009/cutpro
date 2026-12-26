@@ -8,6 +8,7 @@ Item {
     id: bar
     required property var workspace
     required property double pps
+    property double startInsetPx: 0.0
     // Visible part, to leave out what is far away
     required property double viewX
     required property double viewWidth
@@ -20,8 +21,8 @@ Item {
             id: part
             required property var modelData
 
-            x: Math.round(Number(part.modelData.start) * bar.pps)
-            width: Math.max(2, Math.round(Number(part.modelData.end) * bar.pps) - part.x)
+            x: Math.round(bar.startInsetPx + Number(part.modelData.start) * bar.pps)
+            width: Math.max(2, Math.round(bar.startInsetPx + Number(part.modelData.end) * bar.pps) - part.x)
             height: bar.height
             visible: part.x < bar.viewX + bar.viewWidth && part.x + part.width > bar.viewX
             color: part.modelData.done ? Theme.success : Theme.warning

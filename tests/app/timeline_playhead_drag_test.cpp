@@ -282,5 +282,108 @@ TEST_F(TimelinePlayheadDragTest, PlayheadAndRulerDragKeepTimelineStillAndEdgeAut
     h.workspace->shutdown();
 }
 
+TEST_F(TimelinePlayheadDragTest, LeftInsetKeepsPlayheadHeadVisibleAndEverythingAlignedAtZeroAndZoom) {
+    Harness h = loadPanel();
+    ASSERT_NE(h.panel, nullptr);
+    ASSERT_NE(h.timelineScroll, nullptr);
+
+    const double inset = h.panel->property("timeZeroInsetPx").toDouble();
+    ASSERT_GE(inset, 5.5) << "Left inset must fit at least half of the 11px playhead head";
+
+    // Place a marker at 0.0 s and another at 5.0 s, and a cover flag at 0.0 s
+    ASSERT_FALSE(h.workspace->markers()->add(0.0).isEmpty());
+    ASSERT_FALSE(h.workspace->markers()->add(5.0).isEmpty());
+    ASSERT_TRUE(h.workspace->project()->setCoverFrameTime(core::RationalTime{0, core::kRate30}));
+    pumpMs(30);
+
+    QQuickItem* needle = h.panel->findChild<QQuickItem*>(QStringLiteral("playheadNeedle"));
+    ASSERT_NE(needle, nullptr);
+
+    // At 00:00 the entire 11px head (x - 5.5 .. x + 5.5) must stay inside the viewport (>= 0)
+    h.workspace->playback()->seekSeconds(0.0);
+    pumpMs(20);
+    EXPECT_DOUBLE_EQ(needle->x(), std::round(inset));
+    EXPECT_GE(needle->x() - 5.5, 0.0);
+
+    // Clicking inside the left inset (left of 00:00) clamps to 0.0 (never negative)
+    const QPointF insideInsetRuler = h.timelineScroll->mapToScene(QPointF(1.0, 12.0));
+    sendMouse(*h.window, QEvent::MouseButtonPress, insideInsetRuler);
+    sendMouse(*h.window, QEvent::MouseButtonRelease, insideInsetRuler, Qt::LeftButton, Qt::NoButton);
+    EXPECT_DOUBLE_EQ(h.workspace->playback()->playheadSeconds(), 0.0);
+
+    // Clicking empty track lane inside the left inset also clamps to 0.0
+    const QPointF insideInsetLane = h.timelineScroll->mapToScene(QPointF(1.0, 100.0));
+    sendMouse(*h.window, QEvent::MouseButtonPress, insideInsetLane);
+    sendMouse(*h.window, QEvent::MouseButtonRelease, insideInsetLane, Qt::LeftButton, Qt::NoButton);
+    EXPECT_DOUBLE_EQ(h.workspace->playback()->playheadSeconds(), 0.0);
+
+    // Click-to-seek at inset + 2 * pps lands at exact 2.0 s
+    const double pps0 = h.panel->property("pps").toDouble();
+    const QPointF twoSecPt = h.timelineScroll->mapToScene(QPointF(inset + 2.0 * pps0, 12.0));
+    sendMouse(*h.window, QEvent::MouseButtonPress, twoSecPt);
+    sendMouse(*h.window, QEvent::MouseButtonRelease, twoSecPt, Qt::LeftButton, Qt::NoButton);
+    EXPECT_NEAR(h.workspace->playback()->playheadSeconds(), 2.0, 0.02);
+
+    // Verify helper alignment for snap/clips/markers at 0s and 5s across zoom in / zoom out / fit
+    auto checkAlignedAtZoom = [&]() {
+        const double pps = h.panel->property("pps").toDouble();
+        h.workspace->playback()->seekSeconds(0.0);
+        pumpMs(20);
+        EXPECT_DOUBLE_EQ(needle->x(), std::round(inset));
+        EXPECT_DOUBLE_EQ(h.timelineScroll->property("contentX").toDouble(), 0.0);
+
+        h.workspace->playback()->seekSeconds(5.0);
+        pumpMs(20);
+        EXPECT_DOUBLE_EQ(needle->x(), std::round(inset + 5.0 * pps));
+
+        QVariant xAt0;
+        QVariant xAt5;
+        QMetaObject::invokeMethod(h.panel, "secondsToCanvasX", Q_RETURN_ARG(QVariant, xAt0),
+                                  Q_ARG(QVariant, 0.0));
+        QMetaObject::invokeMethod(h.panel, "secondsToCanvasX", Q_RETURN_ARG(QVariant, xAt5),
+                                  Q_ARG(QVariant, 5.0));
+        EXPECT_DOUBLE_EQ(xAt0.toDouble(), inset);
+        EXPECT_DOUBLE_EQ(xAt5.toDouble(), inset + 5.0 * pps);
+
+        QVariant secNeg;
+        QMetaObject::invokeMethod(h.panel, "canvasXToSeconds", Q_RETURN_ARG(QVariant, secNeg),
+                                  Q_ARG(QVariant, 0.0));
+        EXPECT_DOUBLE_EQ(secNeg.toDouble(), 0.0);
+
+        // Snap guide at 0.0 s must match the playhead and inset exactly
+        EXPECT_DOUBLE_EQ(h.workspace->timeline()->previewSnapSeconds(0.02, "", 8.0), 0.0);
+        QQuickItem* snapLine = h.panel->findChild<QQuickItem*>(QStringLiteral("snapGuideLine"));
+        ASSERT_NE(snapLine, nullptr);
+        EXPECT_TRUE(snapLine->isVisible());
+        EXPECT_DOUBLE_EQ(snapLine->x(), std::round(inset));
+        h.workspace->timeline()->clearSnapGuide();
+    };
+
+    checkAlignedAtZoom();
+    h.workspace->timeline()->zoomIn();
+    pumpMs(20);
+    checkAlignedAtZoom();
+    h.workspace->timeline()->zoomOut();
+    pumpMs(20);
+    checkAlignedAtZoom();
+    QMetaObject::invokeMethod(h.panel, "fitTimelineToWindow");
+    pumpMs(20);
+    checkAlignedAtZoom();
+
+    // Dragging the playhead past the left edge must clamp to 00:00 and keep head visible
+    const QPointF startPt = h.timelineScroll->mapToScene(QPointF(inset + 60.0, 12.0));
+    sendMouse(*h.window, QEvent::MouseButtonPress, startPt);
+    sendMouse(*h.window, QEvent::MouseMove, h.timelineScroll->mapToScene(QPointF(-25.0, 12.0)));
+    EXPECT_DOUBLE_EQ(h.workspace->playback()->playheadSeconds(), 0.0);
+    EXPECT_DOUBLE_EQ(needle->x(), std::round(inset));
+    EXPECT_GE(needle->x() - 5.5, 0.0);
+    sendMouse(*h.window, QEvent::MouseButtonRelease, h.timelineScroll->mapToScene(QPointF(-25.0, 12.0)),
+              Qt::LeftButton, Qt::NoButton);
+
+    h.window.reset();
+    h.engine.reset();
+    h.workspace->shutdown();
+}
+
 } // namespace
 } // namespace cutpro::app

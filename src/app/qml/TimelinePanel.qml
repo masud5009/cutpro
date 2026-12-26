@@ -20,8 +20,19 @@ Rectangle {
     readonly property int headerWidth: 136
     readonly property int rulerHeight: 24
     readonly property int laneHeight: 50
+    // Left padding before 00:00 so the 11px playhead head (5.5px half-width) is never clipped at 00:00.
+    readonly property double timeZeroInsetPx: 8.0
     readonly property double contentDurationSec: Math.max(30.0, panel.workspace.timeline.totalDurationSeconds + 15.0)
-    readonly property double canvasWidthPx: Math.max(timelineScroll.width, contentDurationSec * pps)
+    readonly property double canvasWidthPx: Math.max(timelineScroll.width, timeZeroInsetPx + contentDurationSec * pps)
+
+    function secondsToCanvasX(sec) {
+        return panel.timeZeroInsetPx + Math.max(0.0, sec) * panel.pps
+    }
+
+    function canvasXToSeconds(canvasX) {
+        if (panel.pps <= 0.0) return 0.0
+        return Math.max(0.0, (canvasX - panel.timeZeroInsetPx) / panel.pps)
+    }
 
     color: Theme.bgPanel
     border.color: Theme.borderSubtle
@@ -29,7 +40,7 @@ Rectangle {
 
     function fitTimelineToWindow() {
         var dur = Math.max(4.0, panel.workspace.timeline.totalDurationSeconds + 2.0)
-        var availW = Math.max(240.0, timelineScroll.width - 32.0)
+        var availW = Math.max(240.0, timelineScroll.width - panel.timeZeroInsetPx - 32.0)
         panel.workspace.timeline.pixelsPerSecond = Math.max(10.0, Math.min(260.0, availW / dur))
         timelineScroll.contentX = 0
     }
@@ -1064,7 +1075,7 @@ Rectangle {
                 function seekFromViewportX(viewportX) {
                     if (panel.pps <= 0.0) return
                     var clampedX = Math.max(0.0, Math.min(width, viewportX))
-                    panel.workspace.playback.seekSeconds(Math.max(0.0, (contentX + clampedX) / panel.pps))
+                    panel.workspace.playback.seekSeconds(panel.canvasXToSeconds(contentX + clampedX))
                 }
 
                 function beginPlayheadDrag(viewportX) {
@@ -1155,11 +1166,11 @@ Rectangle {
                 }
 
                 onContentXChanged: {
-                    panel.workspace.timeline.updateViewportWindow(contentX, width)
+                    panel.workspace.timeline.updateViewportWindow(Math.max(0.0, contentX - panel.timeZeroInsetPx), width)
                     rulerCanvas.requestPaint()
                 }
                 onWidthChanged: {
-                    panel.workspace.timeline.updateViewportWindow(contentX, width)
+                    panel.workspace.timeline.updateViewportWindow(Math.max(0.0, contentX - panel.timeZeroInsetPx), width)
                     rulerCanvas.requestPaint()
                 }
 
@@ -1197,14 +1208,15 @@ Rectangle {
                                 var majorStepSec = pps >= 120 ? 1 : (pps >= 50 ? 2 : (pps >= 24 ? 5 : 10))
                                 var minorDivs = 5
                                 var minorStep = majorStepSec / minorDivs
-                                var startSec = Math.max(0, Math.floor(timelineScroll.contentX / pps / majorStepSec) * majorStepSec)
-                                var endSec = Math.ceil((timelineScroll.contentX + width) / pps)
+                                var viewStartPx = timelineScroll.contentX - panel.timeZeroInsetPx
+                                var startSec = Math.max(0, Math.floor(viewStartPx / pps / majorStepSec) * majorStepSec)
+                                var endSec = Math.ceil((viewStartPx + width) / pps)
 
                                 ctx.font = "10px Consolas"
                                 ctx.lineWidth = 1
 
                                 for (var s = startSec; s <= endSec; s += majorStepSec) {
-                                    var localX = Math.round(s * pps - timelineScroll.contentX) + 0.5
+                                    var localX = Math.round(panel.timeZeroInsetPx + s * pps - timelineScroll.contentX) + 0.5
                                     ctx.strokeStyle = "#32394B"
                                     ctx.beginPath()
                                     ctx.moveTo(localX, height - 9)
@@ -1219,7 +1231,7 @@ Rectangle {
 
                                     ctx.strokeStyle = "#1E232E"
                                     for (var m = 1; m < minorDivs; ++m) {
-                                        var mx = Math.round((s + m * minorStep) * pps - timelineScroll.contentX) + 0.5
+                                        var mx = Math.round(panel.timeZeroInsetPx + (s + m * minorStep) * pps - timelineScroll.contentX) + 0.5
                                         if (mx >= 0 && mx <= width) {
                                             ctx.beginPath()
                                             ctx.moveTo(mx, height - 4)
@@ -1307,7 +1319,7 @@ Rectangle {
                                         anchors.fill: parent
                                         onClicked: function(mouse) {
                                             panel.workspace.timeline.clearSelection()
-                                            panel.workspace.playback.seekSeconds(Math.max(0.0, mouse.x / panel.pps))
+                                            panel.workspace.playback.seekSeconds(panel.canvasXToSeconds(mouse.x))
                                         }
                                     }
 
@@ -1328,7 +1340,7 @@ Rectangle {
                                             property bool trimmingRight: false
                                             property double trimDeltaPx: 0.0
 
-                                            readonly property double baseX: modelData.startSec * panel.pps
+                                            readonly property double baseX: panel.secondsToCanvasX(modelData.startSec)
                                             readonly property double baseW: Math.max(8.0, modelData.durationSec * panel.pps)
                                             readonly property bool isSel: Boolean(modelData.selected)
                                             readonly property string kind: String(modelData.clipKind || "media")
@@ -1347,7 +1359,7 @@ Rectangle {
                                             }
 
                                             x: draggingBody
-                                               ? (dragPreviewStartSec * panel.pps)
+                                               ? panel.secondsToCanvasX(dragPreviewStartSec)
                                                : (trimmingLeft ? (baseX + trimDeltaPx) : baseX)
                                             y: draggingBody
                                                ? (3 + dragTargetRowDelta * panel.laneHeight)
@@ -1879,7 +1891,7 @@ Rectangle {
                                             required property var modelData
 
                                             readonly property double spanW: Math.max(24.0, modelData.durationSec * panel.pps)
-                                            x: modelData.startSec * panel.pps
+                                            x: panel.secondsToCanvasX(modelData.startSec)
                                             y: Math.round((panel.laneHeight - 18) * 0.5)
                                             z: 15
                                             width: spanW
@@ -1931,6 +1943,7 @@ Rectangle {
                         z: 33
                         workspace: panel.workspace
                         pps: panel.pps
+                        startInsetPx: panel.timeZeroInsetPx
                         viewX: timelineScroll.contentX
                         viewWidth: timelineScroll.width
                     }
@@ -1940,6 +1953,7 @@ Rectangle {
                         z: 34
                         workspace: panel.workspace
                         pps: panel.pps
+                        startInsetPx: panel.timeZeroInsetPx
                         rulerHeight: panel.rulerHeight
                         viewX: timelineScroll.contentX
                         viewWidth: timelineScroll.width
@@ -1947,8 +1961,9 @@ Rectangle {
 
                     // Live Snap Guide Hairline
                     Rectangle {
+                        objectName: "snapGuideLine"
                         visible: panel.workspace.timeline.activeSnapGuideSeconds >= 0.0
-                        x: Math.round(panel.workspace.timeline.activeSnapGuideSeconds * panel.pps)
+                        x: Math.round(panel.secondsToCanvasX(panel.workspace.timeline.activeSnapGuideSeconds))
                         y: 0
                         width: 1
                         height: parent.height
@@ -1959,7 +1974,7 @@ Rectangle {
                     // Video Cover Ruler Flag (Monochrome Camera SVG — zero emojis)
                     Item {
                         visible: panel.workspace.project.hasCoverFrame
-                        x: Math.round(panel.workspace.project.coverFrameSeconds * panel.pps)
+                        x: Math.round(panel.secondsToCanvasX(panel.workspace.project.coverFrameSeconds))
                         y: 0
                         width: 1
                         height: parent.height
@@ -2010,7 +2025,9 @@ Rectangle {
 
                     // Sleek 1.5px Playhead Needle with Downward Pentagon Head
                     Item {
-                        x: Math.round(panel.workspace.playback.playheadSeconds * panel.pps)
+                        id: playheadNeedle
+                        objectName: "playheadNeedle"
+                        x: Math.round(panel.secondsToCanvasX(panel.workspace.playback.playheadSeconds))
                         y: 0
                         width: 1
                         height: parent.height
