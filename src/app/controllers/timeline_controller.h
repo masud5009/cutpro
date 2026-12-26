@@ -21,6 +21,8 @@
 #include <functional>
 #include <map>
 #include <optional>
+#include <unordered_map>
+#include <unordered_set>
 
 namespace cutpro::app {
 
@@ -302,6 +304,9 @@ private:
         core::RationalTime appliedCumulativeDelta{0, core::kRate30};
         core::TrimBounds latestBounds{};
         std::string mergeKey;
+        // Clips that this edit moves are no snap targets, else the edit would stick to itself
+        std::unordered_map<core::ClipId, core::TimeRange> initialRanges;
+        std::unordered_set<core::ClipId> neighborsAtEdit;
     };
 
     [[nodiscard]] bool shouldIgnoreLink(bool altModifier) const noexcept {

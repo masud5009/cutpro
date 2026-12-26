@@ -353,6 +353,25 @@ TEST(TimelineTrimMoveDeleteAndTransitionCleanupTest, EnforcesBoundsSyncLockTrack
     EXPECT_EQ(proj.sequences.at(seqId).tracks[3].clips[0].timelineStart, frames(150)); // locked C1 untouched!
 }
 
+TEST(TimelineMoveTest, PictureAndSoundClipsKeepTheirKindOfTrack) {
+    const SequenceId seqId{"seq_1"};
+    Project proj = makeBaseTimelineProject();
+    // Both clips use a file that has picture and sound
+    ASSERT_TRUE(overwriteClip(proj, seqId, TrackId{"v1"}, makeMediaClip("picture", "asset_av", 0, 60)));
+    ASSERT_TRUE(overwriteClip(proj, seqId, TrackId{"a1"}, makeMediaClip("sound", "asset_av", 100, 60)));
+    const Project before = proj;
+
+    const auto pictureDown = moveClip(proj, seqId, ClipId{"picture"}, TrackId{"a1"}, frames(110));
+    ASSERT_FALSE(pictureDown);
+    EXPECT_EQ(pictureDown.error().code, ErrorCode::InvalidArgument);
+    const auto soundUp = moveClip(proj, seqId, ClipId{"sound"}, TrackId{"v2"}, frames(0));
+    ASSERT_FALSE(soundUp);
+    EXPECT_EQ(soundUp.error().code, ErrorCode::InvalidArgument);
+    EXPECT_EQ(proj, before);
+
+    EXPECT_TRUE(moveClip(proj, seqId, ClipId{"picture"}, TrackId{"v2"}, frames(110)));
+}
+
 TEST(TimelineCommandsUndoRedoTest, ExactStructuralEqualityAcrossAllCommandsAndMacros) {
     const SequenceId seqId{"seq_1"};
     const TrackId v1Id{"v1"};

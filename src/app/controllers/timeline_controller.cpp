@@ -73,6 +73,12 @@ TimelineController::TimelineController(
         Q_EMIT freezeAvailabilityChanged();
     });
     connect(&projectController_, &ProjectController::projectMutated, this, [this]() {
+        // The trimmed clip can disappear during the drag, for example with the Delete key
+        const core::Sequence* seq = projectController_.activeSequence();
+        if (activeGesture_.active &&
+            (seq == nullptr || !core::findClipInSequence(*seq, activeGesture_.primaryClipId))) {
+            endTrimGesture();
+        }
         revalidateSelection();
         Q_EMIT selectionChanged();
         Q_EMIT timelineMetricsChanged();
@@ -413,17 +419,29 @@ double TimelineController::previewSnapSeconds(double rawSeconds,
     if (playheadProvider_) {
         opts.playheadTime = playheadProvider_();
     }
+    std::unordered_set<core::ClipId> edited;
     if (!excludeClipId.isEmpty()) {
-        const core::ClipId exId{excludeClipId.toStdString()};
-        opts.excludedClipIds.insert(exId);
-        // Also exclude linked sibling clips so a linked A/V pair never snaps against itself
+        edited.insert(core::ClipId{excludeClipId.toStdString()});
+    }
+    if (activeGesture_.active) {
+        edited.insert(activeGesture_.neighborsAtEdit.begin(), activeGesture_.neighborsAtEdit.end());
         for (const core::Track& t : seq->tracks) {
             for (const core::Clip& c : t.clips) {
-                if (c.id == exId && c.linkGroupId.has_value()) {
-                    const auto siblings = core::findClipsInLinkGroup(*seq, *c.linkGroupId);
-                    for (const auto& ref : siblings) {
-                        opts.excludedClipIds.insert(ref.clipId);
-                    }
+                const auto initial = activeGesture_.initialRanges.find(c.id);
+                if (initial == activeGesture_.initialRanges.end() ||
+                    initial->second != c.timelineRange()) {
+                    edited.insert(c.id);
+                }
+            }
+        }
+    }
+    opts.excludedClipIds = edited;
+    // Also exclude linked sibling clips so a linked A/V pair never snaps against itself
+    for (const core::Track& t : seq->tracks) {
+        for (const core::Clip& c : t.clips) {
+            if (edited.contains(c.id) && c.linkGroupId.has_value()) {
+                for (const auto& ref : core::findClipsInLinkGroup(*seq, *c.linkGroupId)) {
+                    opts.excludedClipIds.insert(ref.clipId);
                 }
             }
         }
@@ -1694,6 +1712,20 @@ bool TimelineController::beginTrimGesture(const QString& clipId,
             if (!bRes) return false;
             next.latestBounds = bRes.value();
             break;
+        }
+    }
+
+    for (const core::Track& t : seq->tracks) {
+        for (const core::Clip& c : t.clips) {
+            next.initialRanges.emplace(c.id, c.timelineRange());
+        }
+    }
+    if (mode != core::TrimToolMode::Select) {
+        for (const core::Clip& c : track.clips) {
+            if (c.timelineStart == next.initialAnchorTime ||
+                c.timelineRange().end() == next.initialAnchorTime) {
+                next.neighborsAtEdit.insert(c.id);
+            }
         }
     }
 

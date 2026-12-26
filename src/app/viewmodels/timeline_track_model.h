@@ -14,10 +14,13 @@
 
 namespace cutpro::app {
 
+class TimelineClipModel;
+
 // Virtualized multi-track timeline viewmodel (`QAbstractListModel`).
 // Orders video/caption tracks top-down above audio tracks, and filters each track's
 // `VisibleClipsRole` and `VisibleTransitionsRole` strictly to `[viewportStartSec, viewportEndSec]`
 // (plus overscan & selected item) so QML only instantiates visible viewport items.
+// `ClipModelRole` is the same clip list as a model that keeps the QML items of clips alive.
 class TimelineTrackModel : public QAbstractListModel {
     Q_OBJECT
 
@@ -37,6 +40,7 @@ public:
         ClipCountRole,
         VisibleClipsRole,
         VisibleTransitionsRole,
+        ClipModelRole,
     };
     Q_ENUM(Roles)
 
@@ -53,7 +57,7 @@ public:
     void setSelectedClipIds(const QStringList& clipIds);
     void setSelectedTransitionId(const QString& transitionId);
 
-    [[nodiscard]] QString trackIdAtRow(int row) const;
+    [[nodiscard]] Q_INVOKABLE QString trackIdAtRow(int row) const;
 
 public Q_SLOTS:
     void rebuildTrackOrder();
@@ -63,9 +67,12 @@ Q_SIGNALS:
     void tracksChanged();
 
 private:
+    void refreshClipModels();
+
     ProjectController& projectController_;
     const MediaBinModel& mediaBinModel_;
     std::vector<core::TrackId> displayTrackOrder_;
+    QHash<QString, TimelineClipModel*> clipModels_; // By track id, children of this model
     double viewportStartSec_ = 0.0;
     double viewportEndSec_ = 60.0;
     QString selectedClipId_;

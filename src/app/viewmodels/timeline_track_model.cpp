@@ -1,5 +1,7 @@
 #include "viewmodels/timeline_track_model.h"
 
+#include "viewmodels/timeline_clip_model.h"
+
 #include <cutpro/core/math/blend_math.h>
 #include <cutpro/core/math/clip_animation_evaluator.h>
 #include <cutpro/core/model/color_grade_ops.h>
@@ -18,6 +20,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <utility>
 #include <variant>
 
 namespace cutpro::app {
@@ -100,6 +103,23 @@ QString TimelineTrackModel::trackIdAtRow(int row) const {
     return QString::fromStdString(displayTrackOrder_[static_cast<std::size_t>(row)].value());
 }
 
+void TimelineTrackModel::refreshClipModels() {
+    QHash<QString, TimelineClipModel*> next;
+    for (int row = 0; row < rowCount(); ++row) {
+        const QString trackId = trackIdAtRow(row);
+        TimelineClipModel* model = clipModels_.take(trackId);
+        if (model == nullptr) {
+            model = new TimelineClipModel(this);
+        }
+        model->setClips(data(index(row, 0), VisibleClipsRole).toList());
+        next.insert(trackId, model);
+    }
+    for (TimelineClipModel* unused : std::as_const(clipModels_)) {
+        unused->deleteLater();
+    }
+    clipModels_ = std::move(next);
+}
+
 void TimelineTrackModel::rebuildTrackOrder() {
     std::vector<core::TrackId> newOrder;
     if (const core::Sequence* seq = projectController_.activeSequence()) {
@@ -117,6 +137,7 @@ void TimelineTrackModel::rebuildTrackOrder() {
 
     beginResetModel();
     displayTrackOrder_ = std::move(newOrder);
+    refreshClipModels();
     endResetModel();
     Q_EMIT tracksChanged();
 }
@@ -144,6 +165,7 @@ void TimelineTrackModel::notifyClipsUpdated() {
         return;
     }
     if (!displayTrackOrder_.empty()) {
+        refreshClipModels();
         Q_EMIT dataChanged(index(0, 0),
                            index(static_cast<int>(displayTrackOrder_.size()) - 1, 0));
     }
@@ -159,6 +181,7 @@ void TimelineTrackModel::setViewportRange(double startSec, double endSec) {
     viewportStartSec_ = clampedStart;
     viewportEndSec_ = clampedEnd;
     if (!displayTrackOrder_.empty()) {
+        refreshClipModels();
         Q_EMIT dataChanged(index(0, 0),
                            index(static_cast<int>(displayTrackOrder_.size()) - 1, 0),
                            {VisibleClipsRole, VisibleTransitionsRole});
@@ -187,6 +210,7 @@ void TimelineTrackModel::setSelectedClipIds(const QStringList& clipIds) {
     selectedClipId_ = primary;
     selectedClipIds_ = std::move(nextSet);
     if (!displayTrackOrder_.empty()) {
+        refreshClipModels();
         Q_EMIT dataChanged(index(0, 0),
                            index(static_cast<int>(displayTrackOrder_.size()) - 1, 0),
                            {VisibleClipsRole});
@@ -676,6 +700,9 @@ QVariant TimelineTrackModel::data(const QModelIndex& index, int role) const {
             }
             return visibleTrs;
         }
+        case ClipModelRole:
+            return QVariant::fromValue(static_cast<QObject*>(
+                clipModels_.value(QString::fromStdString(track->id.value()))));
         default:
             return {};
     }
@@ -695,6 +722,7 @@ QHash<int, QByteArray> TimelineTrackModel::roleNames() const {
         {ClipCountRole, "clipCount"},
         {VisibleClipsRole, "visibleClips"},
         {VisibleTransitionsRole, "visibleTransitions"},
+        {ClipModelRole, "clipModel"},
     };
 }
 

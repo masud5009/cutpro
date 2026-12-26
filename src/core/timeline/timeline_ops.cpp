@@ -1017,6 +1017,12 @@ Result<void> moveClip(Project& project,
             !compat) {
             return compat;
         }
+        // A picture clip whose file also has sound would silently turn into a sound clip
+        if ((seq->tracks[loc.trackIndex].type == TrackType::Audio) !=
+            (seq->tracks[destIdx].type == TrackType::Audio)) {
+            return Err(ErrorCode::InvalidArgument,
+                       "Picture clips stay on picture tracks and sound clips on sound tracks");
+        }
 
         moved.timelineStart = destStart;
         movingIds.insert(moved.id);

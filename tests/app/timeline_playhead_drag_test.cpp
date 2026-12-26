@@ -1,6 +1,7 @@
 #include "app_workspace.h"
 
 #include <cutpro/core/commands/nesting_commands.h>
+#include <cutpro/core/commands/project_commands.h>
 #include <cutpro/core/commands/timeline_commands.h>
 #include <cutpro/core/model/clip.h>
 
@@ -28,6 +29,7 @@
 #include <memory>
 #include <string>
 #include <system_error>
+#include <vector>
 
 namespace cutpro::app {
 namespace {
@@ -43,6 +45,9 @@ void pumpMs(int ms) {
 class TimelinePlayheadDragTest : public ::testing::Test {
 protected:
     static void SetUpTestSuite() {
+        if (!sSharedQmlDir_.empty()) {
+            return; // Shared by the suites of this file
+        }
         sSharedQmlDir_ = std::filesystem::temp_directory_path() /
                          ("cutpro_timeline_test_qml_" +
                           std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
@@ -63,12 +68,6 @@ protected:
             }
             out << line << '\n';
         }
-    }
-
-    static void TearDownTestSuite() {
-        std::error_code ec;
-        std::filesystem::remove_all(sSharedQmlDir_, ec);
-        sSharedQmlDir_.clear();
     }
 
     void SetUp() override {
@@ -134,10 +133,10 @@ protected:
         QQuickItem* timelineScroll = nullptr;
     };
 
-    Harness loadPanel() {
+    Harness loadPanel(void (*seed)(AppWorkspace&) = &seedLongTimeline) {
         Harness h;
         h.workspace = std::make_unique<AppWorkspace>(tempRoot_);
-        seedLongTimeline(*h.workspace);
+        seed(*h.workspace);
 
         h.engine = std::make_unique<QQmlEngine>();
         h.engine->addImportPath(QString::fromStdU16String(sSharedQmlDir_.u16string()));
@@ -167,7 +166,17 @@ protected:
         return h;
     }
 
-    inline static std::filesystem::path sSharedQmlDir_;
+    // QML singletons stay registered to this folder, so it is removed only when the program ends
+    struct SharedDir : std::filesystem::path {
+        using std::filesystem::path::operator=;
+        ~SharedDir() {
+            std::error_code ec;
+            if (!empty()) {
+                std::filesystem::remove_all(*this, ec);
+            }
+        }
+    };
+    inline static SharedDir sSharedQmlDir_;
     std::filesystem::path tempRoot_;
 };
 
@@ -614,6 +623,321 @@ TEST_F(TimelinePlayheadDragTest, FrameGridActuallyDrawsVisibleVerticalLinesOnRul
     h.window.reset();
     h.engine.reset();
     h.workspace->shutdown();
+}
+
+// Three touching 4 s clips on V1 (each with 4 s of spare media on both sides) and a title on V2
+class TimelineClipDragTest : public TimelinePlayheadDragTest {
+protected:
+    static void seedClips(AppWorkspace& workspace) {
+        const core::SequenceId seqId = workspace.project()->activeSequenceId();
+        core::MediaAsset asset;
+        asset.id = core::AssetId{"drag_asset"};
+        asset.name = "Drag";
+        asset.kind = core::MediaKind::Video;
+        asset.duration = core::RationalTime{12 * 30, core::kRate30};
+        ASSERT_TRUE(workspace.project()->executeCommand(
+            std::make_unique<core::AddAssetCommand>(std::move(asset))));
+
+        const auto insert = [&](const char* id, const char* track, core::ClipSource source, int start,
+                                int duration, int sourceIn) {
+            core::Clip clip;
+            clip.id = core::ClipId{id};
+            clip.name = id;
+            clip.source = std::move(source);
+            clip.timelineStart = core::RationalTime{start, core::kRate30};
+            clip.duration = core::RationalTime{duration, core::kRate30};
+            clip.sourceIn = core::RationalTime{sourceIn, core::kRate30};
+            ASSERT_TRUE(workspace.project()->executeCommand(std::make_unique<core::InsertClipCommand>(
+                seqId, core::TrackId{track}, std::move(clip))));
+        };
+        const core::MediaClipSource media{core::AssetId{"drag_asset"}};
+        insert("left", "v1", media, 0, 120, 120);
+        insert("mid", "v1", media, 120, 120, 120);
+        insert("right", "v1", media, 240, 120, 120);
+        insert("title", "v2", core::TextClipSource{.text = "Title"}, 15, 60, 0);
+        workspace.timeline()->setSnappingEnabled(false);
+    }
+
+    void open() {
+        h = loadPanel(&seedClips);
+        ASSERT_NE(h.panel, nullptr);
+        h.workspace->timeline()->setPixelsPerSecond(60.0); // 2 px per frame
+        pumpMs(30);
+        sMessages_.clear();
+        previousHandler_ = qInstallMessageHandler(&collectMessage);
+        handlerInstalled_ = true;
+    }
+
+    void TearDown() override {
+        if (handlerInstalled_) {
+            qInstallMessageHandler(previousHandler_);
+        }
+        EXPECT_TRUE(sMessages_.isEmpty()) << sMessages_.join(QLatin1Char('\n')).toStdString();
+        h.window.reset();
+        h.engine.reset();
+        if (h.workspace) {
+            h.workspace->shutdown();
+        }
+        h.workspace.reset();
+        TimelinePlayheadDragTest::TearDown();
+    }
+
+    static void collectMessage(QtMsgType type, const QMessageLogContext&, const QString& text) {
+        if (type != QtDebugMsg && type != QtInfoMsg) {
+            sMessages_.push_back(text);
+        }
+    }
+
+    static QQuickItem* findClip(QQuickItem* root, const QString& clipId) {
+        for (QQuickItem* child : root->childItems()) {
+            if (child->property("draggingBody").isValid() &&
+                child->property("modelData").toMap().value(QStringLiteral("clipId")) == clipId) {
+                return child;
+            }
+            if (QQuickItem* hit = findClip(child, clipId)) {
+                return hit;
+            }
+        }
+        return nullptr;
+    }
+
+    [[nodiscard]] QQuickItem* clipItem(const char* id) const {
+        return findClip(h.panel, QString::fromLatin1(id));
+    }
+
+    struct Placement {
+        std::string track;
+        std::int64_t start = -1;
+        std::int64_t duration = -1;
+        std::int64_t sourceIn = -1;
+        bool operator==(const Placement&) const = default;
+        friend std::ostream& operator<<(std::ostream& os, const Placement& p) {
+            return os << p.track << " start " << p.start << " duration " << p.duration << " source "
+                      << p.sourceIn;
+        }
+    };
+
+    [[nodiscard]] Placement at(const char* id) const {
+        for (const core::Track& t : h.workspace->project()->activeSequence()->tracks) {
+            for (const core::Clip& c : t.clips) {
+                if (c.id.value() == id) {
+                    const auto frames = [](const core::RationalTime& time) {
+                        return static_cast<std::int64_t>(std::llround(time.toSecondsDouble() * 30.0));
+                    };
+                    return {t.id.value(), frames(c.timelineStart), frames(c.duration), frames(c.sourceIn)};
+                }
+            }
+        }
+        return {};
+    }
+
+    // Pixel in the middle of the clip's height, counted from its left edge (or its right edge if negative)
+    [[nodiscard]] QPointF pointOn(const char* id, double x) const {
+        const QQuickItem* item = clipItem(id);
+        EXPECT_NE(item, nullptr) << id;
+        return item == nullptr ? QPointF()
+                               : item->mapToScene(QPointF(x < 0.0 ? item->width() + x : x,
+                                                          item->height() * 0.5));
+    }
+
+    void press(const QPointF& pos) { sendMouse(*h.window, QEvent::MouseButtonPress, pos); }
+    void release(const QPointF& pos) {
+        sendMouse(*h.window, QEvent::MouseButtonRelease, pos, Qt::LeftButton, Qt::NoButton);
+        pumpMs(20);
+    }
+    // Many small steps, as a real mouse sends them
+    void moveBy(const QPointF& from, const QPointF& delta) {
+        for (int i = 1; i <= 20; ++i) {
+            sendMouse(*h.window, QEvent::MouseMove, from + delta * (i / 20.0));
+            pumpMs(2);
+        }
+    }
+    void drag(const QPointF& from, const QPointF& delta) {
+        press(from);
+        moveBy(from, delta);
+        release(from + delta);
+    }
+
+    Harness h;
+    inline static QStringList sMessages_;
+    QtMessageHandler previousHandler_ = nullptr;
+    bool handlerInstalled_ = false;
+};
+
+TEST_F(TimelineClipDragTest, DraggingAClipSavesItsNewTimeAndTrack) {
+    open();
+    const double lane = h.panel->property("laneHeight").toDouble();
+
+    // Along its own track, 90 px = 45 frames; one undo step brings it back
+    drag(pointOn("title", 40.0), QPointF(90.0, 0.0));
+    EXPECT_EQ(at("title"), (Placement{"v2", 60, 60, 0}));
+    ASSERT_NE(clipItem("title"), nullptr);
+    EXPECT_FALSE(clipItem("title")->property("draggingBody").toBool());
+    h.workspace->project()->undo();
+    pumpMs(20);
+    EXPECT_EQ(at("title"), (Placement{"v2", 15, 60, 0}));
+
+    // Down one track to the free space after the last clip, in front of that track all the way
+    const QPointF grip = pointOn("title", 40.0);
+    press(grip);
+    moveBy(grip, QPointF(750.0, lane));
+    ASSERT_NE(clipItem("title"), nullptr);
+    EXPECT_GT(clipItem("title")->parentItem()->z(), clipItem("mid")->parentItem()->z());
+    release(grip + QPointF(750.0, lane));
+    EXPECT_EQ(at("title"), (Placement{"v1", 390, 60, 0}));
+    ASSERT_NE(clipItem("title"), nullptr);
+    EXPECT_EQ(clipItem("title")->property("modelData").toMap().value("trackId").toString(), "v1");
+
+    // Picture cannot go to a sound track: the clip returns to its place
+    drag(pointOn("title", 40.0), QPointF(0.0, lane));
+    EXPECT_EQ(at("title"), (Placement{"v1", 390, 60, 0}));
+    ASSERT_NE(clipItem("title"), nullptr);
+    EXPECT_FALSE(clipItem("title")->property("draggingBody").toBool());
+    EXPECT_EQ(clipItem("title")->y(), 3.0);
+}
+
+TEST_F(TimelineClipDragTest, EdgeTrimFollowsTheWholeDragAndKeepsTheSameItem) {
+    open();
+    QQuickItem* const before = clipItem("title");
+    ASSERT_NE(before, nullptr);
+
+    const QPointF rightEdge = pointOn("title", -3.0);
+    press(rightEdge);
+    moveBy(rightEdge, QPointF(80.0, 0.0));
+    EXPECT_TRUE(h.workspace->timeline()->isTrimGestureActive());
+    EXPECT_EQ(clipItem("title"), before) << "The clip under the mouse was created again";
+    EXPECT_EQ(at("title"), (Placement{"v2", 15, 100, 0}));
+    moveBy(rightEdge + QPointF(80.0, 0.0), QPointF(-40.0, 0.0));
+    release(rightEdge + QPointF(40.0, 0.0));
+    EXPECT_FALSE(h.workspace->timeline()->isTrimGestureActive());
+    EXPECT_EQ(at("title"), (Placement{"v2", 15, 80, 0}));
+    EXPECT_NEAR(clipItem("title")->width(), 160.0, 0.01);
+
+    // The whole drag is one undo step
+    h.workspace->project()->undo();
+    pumpMs(20);
+    EXPECT_EQ(at("title"), (Placement{"v2", 15, 60, 0}));
+
+    drag(pointOn("right", 3.0), QPointF(60.0, 0.0));
+    EXPECT_EQ(at("right"), (Placement{"v1", 270, 90, 150}));
+    EXPECT_FALSE(h.workspace->timeline()->isTrimGestureActive());
+}
+
+TEST_F(TimelineClipDragTest, RippleRollSlipAndSlideFollowTheWholeDrag) {
+    open();
+    auto* timeline = h.workspace->timeline();
+    const auto undo = [&] {
+        h.workspace->project()->undo();
+        pumpMs(20);
+        EXPECT_EQ(at("left"), (Placement{"v1", 0, 120, 120}));
+        EXPECT_EQ(at("mid"), (Placement{"v1", 120, 120, 120}));
+        EXPECT_EQ(at("right"), (Placement{"v1", 240, 120, 120}));
+        EXPECT_FALSE(timeline->isTrimGestureActive());
+    };
+
+    timeline->setActiveToolMode(static_cast<int>(core::TrimToolMode::Ripple));
+    drag(pointOn("mid", -3.0), QPointF(-60.0, 0.0));
+    EXPECT_EQ(at("mid"), (Placement{"v1", 120, 90, 120}));
+    EXPECT_EQ(at("right"), (Placement{"v1", 210, 120, 120}));
+    undo();
+
+    timeline->setActiveToolMode(static_cast<int>(core::TrimToolMode::Roll));
+    drag(pointOn("mid", -4.0), QPointF(60.0, 0.0));
+    EXPECT_EQ(at("mid"), (Placement{"v1", 120, 150, 120}));
+    EXPECT_EQ(at("right"), (Placement{"v1", 270, 90, 150}));
+    undo();
+
+    timeline->setActiveToolMode(static_cast<int>(core::TrimToolMode::Slip));
+    drag(pointOn("mid", 100.0), QPointF(-60.0, 0.0));
+    EXPECT_EQ(at("mid"), (Placement{"v1", 120, 120, 150}));
+    undo();
+
+    timeline->setActiveToolMode(static_cast<int>(core::TrimToolMode::Slide));
+    drag(pointOn("mid", 100.0), QPointF(60.0, 0.0));
+    EXPECT_EQ(at("left"), (Placement{"v1", 0, 150, 120}));
+    EXPECT_EQ(at("mid"), (Placement{"v1", 150, 120, 120}));
+    EXPECT_EQ(at("right"), (Placement{"v1", 270, 90, 150}));
+    undo();
+}
+
+TEST_F(TimelineClipDragTest, TrimsWithSnappingFollowEveryFrameButStillSnapToOtherClips) {
+    open();
+    auto* timeline = h.workspace->timeline();
+    timeline->setSnappingEnabled(true);
+    h.workspace->playback()->seekSeconds(11.0);
+
+    // 2 px per frame: every step counts, although the next cut is always within snapping distance
+    const auto expectSmooth = [&](core::TrimToolMode mode, double grab, auto framesMoved) {
+        timeline->setActiveToolMode(static_cast<int>(mode));
+        const QPointF from = pointOn("mid", grab);
+        press(from);
+        for (int frames = 1; frames <= 12; ++frames) {
+            sendMouse(*h.window, QEvent::MouseMove, from - QPointF(frames * 2.0, 0.0));
+            EXPECT_EQ(framesMoved(), -frames) << timeline->activeToolName().toStdString();
+        }
+        release(from - QPointF(24.0, 0.0));
+        h.workspace->project()->undo();
+        pumpMs(20);
+        EXPECT_EQ(at("mid"), (Placement{"v1", 120, 120, 120}));
+    };
+    expectSmooth(core::TrimToolMode::Ripple, -3.0, [&] { return at("mid").duration - 120; });
+    expectSmooth(core::TrimToolMode::Roll, 3.0, [&] { return at("mid").start - 120; });
+    expectSmooth(core::TrimToolMode::Slide, 100.0, [&] { return at("mid").start - 120; });
+
+    // The title on V2 ends at frame 75: a cut dragged to frame 77 snaps to it
+    timeline->setActiveToolMode(static_cast<int>(core::TrimToolMode::Roll));
+    drag(pointOn("mid", 3.0), QPointF(-86.0, 0.0));
+    EXPECT_EQ(at("mid").start, 75);
+    EXPECT_EQ(at("left").duration, 75);
+}
+
+TEST_F(TimelineClipDragTest, TrackListDoesNotTakeOverADragWhenItCanScroll) {
+    open();
+    for (int i = 0; i < 6; ++i) {
+        core::Track track;
+        track.id = core::TrackId{"extra" + std::to_string(i)};
+        track.name = "Extra";
+        track.type = core::TrackType::Video;
+        ASSERT_TRUE(h.workspace->project()->executeCommand(std::make_unique<core::AddTrackCommand>(
+            h.workspace->project()->activeSequenceId(), std::move(track), std::size_t{0})));
+    }
+    pumpMs(30);
+    QQuickItem* flick = h.panel->findChild<QQuickItem*>(QStringLiteral("tracksVerticalFlick"));
+    ASSERT_NE(flick, nullptr);
+    ASSERT_TRUE(flick->property("interactive").toBool());
+
+    const double lane = h.panel->property("laneHeight").toDouble();
+    drag(pointOn("title", 40.0), QPointF(30.0, 2.0 * lane));
+    EXPECT_EQ(at("title"), (Placement{"extra0", 30, 60, 0}));
+    EXPECT_DOUBLE_EQ(flick->property("contentY").toDouble(), 0.0);
+}
+
+TEST_F(TimelineClipDragTest, GestureEndsWhenTheClipDisappearsDuringTheDrag) {
+    open();
+    const QPointF rightEdge = pointOn("title", -3.0);
+    press(rightEdge);
+    moveBy(rightEdge, QPointF(20.0, 0.0));
+    ASSERT_TRUE(h.workspace->timeline()->isTrimGestureActive());
+    ASSERT_TRUE(h.workspace->timeline()->deleteSelectedClip(false));
+    pumpMs(20);
+    EXPECT_FALSE(h.workspace->timeline()->isTrimGestureActive());
+    release(rightEdge);
+}
+
+TEST_F(TimelineClipDragTest, ClipItemsSurviveSelectionAndEditsOfOtherClips) {
+    open();
+    QQuickItem* const mid = clipItem("mid");
+    ASSERT_NE(mid, nullptr);
+    h.workspace->timeline()->selectClip(QStringLiteral("left"));
+    ASSERT_TRUE(h.workspace->timeline()->deleteSelectedClip(true));
+    pumpMs(20);
+    EXPECT_EQ(clipItem("left"), nullptr);
+    EXPECT_EQ(clipItem("mid"), mid);
+    EXPECT_NEAR(mid->x(), h.panel->property("timeZeroInsetPx").toDouble(), 0.01);
+    h.workspace->project()->undo();
+    pumpMs(20);
+    EXPECT_NE(clipItem("left"), nullptr);
+    EXPECT_EQ(clipItem("mid"), mid);
 }
 
 } // namespace

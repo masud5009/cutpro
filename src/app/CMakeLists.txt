@@ -92,6 +92,8 @@ add_library(cutpro_app_logic STATIC
     viewmodels/media_bin_model.cpp
     viewmodels/media_browser_model.h
     viewmodels/media_browser_model.cpp
+    viewmodels/timeline_clip_model.h
+    viewmodels/timeline_clip_model.cpp
     viewmodels/timeline_track_model.h
     viewmodels/timeline_track_model.cpp
     viewport/video_viewport_item.h

@@ -1436,9 +1436,12 @@ Rectangle {
                                     required property string trackId
                                     required property bool isVideoTrack
                                     required property bool locked
-                                    required property var visibleClips
+                                    required property var clipModel
                                     required property var visibleTransitions
+                                    property bool holdsDraggedClip: false
 
+                                    // A clip dragged to a track below stays in front of that track
+                                    z: holdsDraggedClip ? 1 : 0
                                     width: lanesColumn.width
                                     height: panel.laneHeight
                                     color: (laneItem.index % 2 === 0) ? "#0B0D11" : "#0E1117"
@@ -1462,13 +1465,14 @@ Rectangle {
                                     // CLEAN DESATURATED TIMELINE CLIPS (Zero Badge Spam)
                                     // =================================================
                                     Repeater {
-                                        model: laneItem.visibleClips
+                                        model: laneItem.clipModel
 
                                         delegate: Rectangle {
                                             id: clipBox
                                             required property var modelData
 
                                             property bool draggingBody: false
+                                            onDraggingBodyChanged: laneItem.holdsDraggedClip = draggingBody
                                             property double dragPreviewStartSec: 0.0
                                             property int dragTargetRowDelta: 0
                                             property bool trimmingLeft: false
@@ -1796,6 +1800,7 @@ Rectangle {
                                                 hoverEnabled: true
                                                 acceptedButtons: Qt.LeftButton | Qt.RightButton
                                                 enabled: !laneItem.locked
+                                                preventStealing: true
                                                 readonly property int toolMode: panel.workspace.timeline.activeToolMode
                                                 readonly property bool isBodyTrimTool: (toolMode === 3 || toolMode === 4)
                                                 cursorShape: isBodyTrimTool
@@ -1879,21 +1884,25 @@ Rectangle {
                                                         liveBodyTrimStarted = false
                                                         return
                                                     }
-                                                    if (clipBox.draggingBody) {
+                                                    var dropped = clipBox.draggingBody
+                                                    var targetSec = clipBox.dragPreviewStartSec
+                                                    var rowDelta = clipBox.dragTargetRowDelta
+                                                    clipBox.draggingBody = false
+                                                    clipBox.dragTargetRowDelta = 0
+                                                    panel.workspace.timeline.clearSnapGuide()
+                                                    // Last step: a move to another track removes this item
+                                                    if (dropped) {
                                                         var targetRow = Math.max(0, Math.min(
                                                             laneRepeater.count - 1,
-                                                            laneItem.index + clipBox.dragTargetRowDelta))
+                                                            laneItem.index + rowDelta))
                                                         var targetTid = panel.workspace.timeline.trackModel.trackIdAtRow(targetRow)
                                                         if (targetTid.length === 0) targetTid = laneItem.trackId
                                                         panel.workspace.timeline.moveClip(
                                                             clipBox.modelData.clipId,
                                                             targetTid,
-                                                            clipBox.dragPreviewStartSec,
+                                                            targetSec,
                                                             altHeldAtPress)
                                                     }
-                                                    clipBox.draggingBody = false
-                                                    clipBox.dragTargetRowDelta = 0
-                                                    panel.workspace.timeline.clearSnapGuide()
                                                 }
 
                                                 onCanceled: {
@@ -1928,6 +1937,7 @@ Rectangle {
                                                     anchors.fill: parent
                                                     hoverEnabled: true
                                                     enabled: !laneItem.locked && parent.handleActive
+                                                    preventStealing: true
                                                     cursorShape: parent.toolMode === 2 ? Qt.SplitHCursor : Qt.SizeHorCursor
                                                     property double startLaneX: 0.0
                                                     property bool gestureActive: false
@@ -1982,6 +1992,7 @@ Rectangle {
                                                     anchors.fill: parent
                                                     hoverEnabled: true
                                                     enabled: !laneItem.locked && parent.handleActive
+                                                    preventStealing: true
                                                     cursorShape: parent.toolMode === 2 ? Qt.SplitHCursor : Qt.SizeHorCursor
                                                     property double startLaneX: 0.0
                                                     property bool gestureActive: false
