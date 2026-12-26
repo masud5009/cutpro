@@ -95,6 +95,7 @@ std::vector<ShortcutController::Action> ShortcutController::makeCatalog() {
     add(group, "view.scopes", "Video scopes", {"Alt+S"}, true);
     add(group, "view.mixer", "Audio mixer", {"Alt+M"}, true);
     add(group, "view.cameras", "Camera view", {"Alt+C"}, true);
+    add(group, "view.popOutPreview", "Pop out or dock preview", {"Alt+P"}, true);
 
     group = "Multi-camera, while the camera view is open";
     for (int n = 1; n <= 9; ++n) {

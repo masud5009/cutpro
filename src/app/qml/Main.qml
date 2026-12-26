@@ -23,7 +23,9 @@ Window {
             (root.workspace.exporter.isExporting || root.workspace.exportQueue.isWorking)) {
             close.accepted = false
             closeExportConfirmDialog.open()
+            return
         }
+        root.workspace.previewWindow.flushGeometry()
     }
 
     FileDialog {
@@ -103,6 +105,7 @@ Window {
         case "view.scopes":          w.scopes.togglePanel(); break
         case "view.mixer":           w.audioMixer.togglePanel(); break
         case "view.cameras":         w.multicam.viewOpen = !w.multicam.viewOpen; break
+        case "view.popOutPreview":   w.previewWindow.toggleDetached(); break
         case "render.slowParts":     w.renders.renderHeavyParts(); break
         case "render.selection":     w.renders.renderSelection(); break
         case "app.shortcuts":        shortcutsDialog.open(); break
@@ -326,6 +329,7 @@ Window {
             Layout.fillHeight: true
             spacing: 0
 
+            readonly property bool previewDetached: root.workspace.previewWindow.detached
             readonly property int handleHeight: 7
             readonly property int minUpperHeight: Math.min(340, Math.round(height * 0.45))
             readonly property int minTimelineHeight: Math.min(180, Math.round(height * 0.25))
@@ -333,15 +337,29 @@ Window {
                 Math.max(minTimelineHeight, height - handleHeight - minUpperHeight)
             readonly property double defaultTimelineHeight:
                 Math.round(Math.max(minTimelineHeight, Math.min(maxTimelineHeight, height * 0.36)))
+            readonly property double detachedTimelineBoostHeight:
+                Math.round(Math.max(minTimelineHeight, Math.min(maxTimelineHeight, height * 0.52)))
             // -1.0 means use dynamic defaultTimelineHeight; > 0 persists user's preferred height across resizes.
             property double preferredTimelineHeight:
                 root.workspace.timeline.timelinePanelHeight > 0
                 ? root.workspace.timeline.timelinePanelHeight
                 : -1.0
+            property double detachedPreferredTimelineHeight: -1.0
+            onPreviewDetachedChanged: {
+                if (previewDetached) {
+                    detachedPreferredTimelineHeight = -1.0
+                }
+            }
+            readonly property double baseTimelineHeight:
+                preferredTimelineHeight > 0 ? preferredTimelineHeight : defaultTimelineHeight
+            readonly property double activeTimelineHeight:
+                previewDetached
+                ? (detachedPreferredTimelineHeight > 0
+                   ? detachedPreferredTimelineHeight
+                   : Math.max(baseTimelineHeight, detachedTimelineBoostHeight))
+                : baseTimelineHeight
             readonly property double clampedTimelineHeight:
-                Math.max(minTimelineHeight,
-                         Math.min(maxTimelineHeight,
-                                  preferredTimelineHeight > 0 ? preferredTimelineHeight : defaultTimelineHeight))
+                Math.max(minTimelineHeight, Math.min(maxTimelineHeight, activeTimelineHeight))
 
             Connections {
                 target: root.workspace.timeline
@@ -372,6 +390,7 @@ Window {
                 }
 
                 MediaBinPanel {
+                    SplitView.fillWidth: root.workspace.previewWindow.detached
                     SplitView.preferredWidth: 356
                     SplitView.minimumWidth: 290
                     workspace: root.workspace
@@ -383,19 +402,26 @@ Window {
                     onRequestCollect: collectProjectDialog.open()
                 }
 
-                ViewportPanel {
+                Loader {
+                    id: dockedViewportLoader
+                    objectName: "dockedViewportLoader"
+                    active: !root.workspace.previewWindow.detached
+                    visible: active
                     SplitView.fillWidth: true
                     SplitView.minimumWidth: 380
-                    workspace: root.workspace
-                    onRequestOpenSequenceSettings: {
-                        sequenceSettingsDialog.prepareForOpen()
-                        sequenceSettingsDialog.open()
+                    sourceComponent: ViewportPanel {
+                        workspace: root.workspace
+                        onRequestOpenSequenceSettings: {
+                            sequenceSettingsDialog.prepareForOpen()
+                            sequenceSettingsDialog.open()
+                        }
+                        onRequestTogglePopout: root.workspace.previewWindow.detach()
                     }
                 }
 
                 ScopesPanel {
                     visible: root.workspace.scopes.panelVisible
-                    SplitView.preferredWidth: 320
+                    SplitView.preferredWidth: root.workspace.previewWindow.detached ? 440 : 320
                     SplitView.minimumWidth: 250
                     workspace: root.workspace
                 }
@@ -460,18 +486,26 @@ Window {
                         if (Math.abs(dy) >= 1.0) moved = true
                         var nextH = Math.max(mainWorkspaceColumn.minTimelineHeight,
                                              Math.min(mainWorkspaceColumn.maxTimelineHeight, pressHeight - dy))
-                        mainWorkspaceColumn.preferredTimelineHeight = nextH
+                        if (mainWorkspaceColumn.previewDetached) {
+                            mainWorkspaceColumn.detachedPreferredTimelineHeight = nextH
+                        } else {
+                            mainWorkspaceColumn.preferredTimelineHeight = nextH
+                        }
                     }
                     onDoubleClicked: function(mouse) {
                         void(mouse)
                         justReset = true
                         moved = false
-                        mainWorkspaceColumn.preferredTimelineHeight = -1.0
-                        root.workspace.timeline.resetTimelinePanelHeight()
+                        if (mainWorkspaceColumn.previewDetached) {
+                            mainWorkspaceColumn.detachedPreferredTimelineHeight = -1.0
+                        } else {
+                            mainWorkspaceColumn.preferredTimelineHeight = -1.0
+                            root.workspace.timeline.resetTimelinePanelHeight()
+                        }
                     }
                     onReleased: function(mouse) {
                         void(mouse)
-                        if (!justReset && moved) {
+                        if (!justReset && moved && !mainWorkspaceColumn.previewDetached) {
                             root.workspace.timeline.setTimelinePanelHeight(
                                 mainWorkspaceColumn.clampedTimelineHeight)
                         }
@@ -645,5 +679,20 @@ Window {
         id: saveTemplateDialog
         anchors.centerIn: Overlay.overlay
         workspace: root.workspace
+    }
+
+    // Pop-out dual-monitor preview window (unloaded while docked so only one GPU viewport exists)
+    Loader {
+        id: popoutPreviewLoader
+        objectName: "popoutPreviewLoader"
+        active: root.workspace.previewWindow.detached
+        sourceComponent: PopoutPreviewWindow {
+            workspace: root.workspace
+            onActionRequested: function(actionId) { root.runAction(actionId) }
+            onRequestOpenSequenceSettings: {
+                sequenceSettingsDialog.prepareForOpen()
+                sequenceSettingsDialog.open()
+            }
+        }
     }
 }

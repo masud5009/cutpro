@@ -474,6 +474,76 @@ Rectangle {
 
                 Item { Layout.fillWidth: true }
 
+                // Compact synced transport + dock-back button while preview is popped out
+                RowLayout {
+                    objectName: "detachedTransportCluster"
+                    visible: panel.workspace.previewWindow.detached
+                    spacing: 4
+
+                    Text {
+                        text: panel.workspace.playback.viewTimecodeText
+                        color: Theme.accent
+                        font.family: Theme.fontMono
+                        font.pixelSize: Theme.sizeMicro
+                        font.weight: Font.DemiBold
+                    }
+
+                    StudioIconButton {
+                        iconName: "step-back"
+                        buttonSize: 22
+                        iconSize: 11
+                        tooltipText: "Previous Frame (Left Arrow)"
+                        onClicked: panel.workspace.playback.stepFrames(-1)
+                    }
+
+                    StudioIconButton {
+                        iconName: panel.workspace.playback.isPlaying ? "pause" : "play"
+                        buttonSize: 22
+                        iconSize: 11
+                        activeState: panel.workspace.playback.isPlaying
+                        tooltipText: panel.workspace.playback.isPlaying ? "Pause (Space)" : "Play (Space)"
+                        onClicked: panel.workspace.playback.togglePlayPause()
+                    }
+
+                    StudioIconButton {
+                        iconName: "step-forward"
+                        buttonSize: 22
+                        iconSize: 11
+                        tooltipText: "Next Frame (Right Arrow)"
+                        onClicked: panel.workspace.playback.stepFrames(1)
+                    }
+
+                    StudioIconButton {
+                        iconName: panel.workspace.playback.masterMuted ? "volume-mute" : "volume"
+                        buttonSize: 22
+                        iconSize: 11
+                        activeState: panel.workspace.playback.masterMuted
+                        activeAccent: Theme.danger
+                        activeBg: Theme.dangerSubtle
+                        tooltipText: panel.workspace.playback.masterMuted ? "Unmute Audio" : "Mute Audio"
+                        onClicked: panel.workspace.playback.masterMuted = !panel.workspace.playback.masterMuted
+                    }
+
+                    StudioButton {
+                        objectName: "dockPreviewBtn"
+                        controlHeight: 22
+                        fontPixelSize: Theme.sizeMicro
+                        iconName: "dock-in"
+                        iconSize: 11
+                        text: "Dock Preview"
+                        tooltipText: "Dock Preview Back (Alt+P)"
+                        onClicked: panel.workspace.previewWindow.dock()
+                    }
+
+                    Rectangle {
+                        width: 1
+                        Layout.preferredHeight: 14
+                        color: Theme.divider
+                        Layout.leftMargin: 4
+                        Layout.rightMargin: 4
+                    }
+                }
+
                 RowLayout {
                     visible: panel.workspace.renders.rendering
                     spacing: 6

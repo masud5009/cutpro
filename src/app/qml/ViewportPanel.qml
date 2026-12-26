@@ -7,13 +7,19 @@ import CutPro.App
 Rectangle {
     id: panel
     required property var workspace
+    property bool isPopout: false
+    property bool isFullScreen: false
+    property bool fullScreenControlsHovered: false
     signal requestOpenSequenceSettings()
+    signal requestTogglePopout()
+    signal requestToggleFullScreen()
     // Narrower than this, the play buttons need the space of the buttons that are also elsewhere
     readonly property bool roomy: panel.width > 520
+    readonly property bool showTransportControls: !panel.isFullScreen || panel.fullScreenControlsHovered || volumePopover.visible
 
-    color: Theme.bgCanvas
+    color: panel.isFullScreen ? "#000000" : Theme.bgCanvas
     border.color: Theme.borderSubtle
-    border.width: 1
+    border.width: panel.isFullScreen ? 0 : 1
 
     function formatDurationTimecode(totalSec) {
         var s = Math.max(0.0, Number(totalSec || 0.0))
@@ -129,7 +135,7 @@ Rectangle {
 
         SourceMonitorHeader {
             Layout.fillWidth: true
-            visible: panel.workspace.source.isOpen
+            visible: panel.workspace.source.isOpen && !panel.isFullScreen
             workspace: panel.workspace
         }
 
@@ -142,7 +148,7 @@ Rectangle {
             Layout.fillHeight: true
             clip: true
 
-            readonly property double stageMarginPx: 16.0
+            readonly property double stageMarginPx: panel.isFullScreen ? 0.0 : 16.0
             readonly property bool trimming: panel.workspace.playback.isTrimMonitorActive
             readonly property bool colorMatching: panel.workspace.playback.isColorMatchMonitorActive && !stageContainer.trimming
             readonly property bool sourceShown: panel.workspace.playback.sourceActive && !stageContainer.trimming && !stageContainer.colorMatching
@@ -1267,6 +1273,11 @@ Rectangle {
                             }
                         }
                     }
+                    if (panel.isPopout && !panel.workspace.vfx.eyedropperActive &&
+                        panel.workspace.masks.overlayMode === 0 &&
+                        panel.workspace.videoTools.marking === 0) {
+                        panel.requestToggleFullScreen()
+                    }
                 }
             }
 
@@ -1443,8 +1454,90 @@ Rectangle {
 
         SourceMonitorBar {
             Layout.fillWidth: true
-            visible: panel.workspace.source.isOpen && (panel.workspace.playback.sourceActive || panel.workspace.playback.sideBySide)
+            visible: panel.workspace.source.isOpen &&
+                     (panel.workspace.playback.sourceActive || panel.workspace.playback.sideBySide) &&
+                     !panel.isFullScreen
             workspace: panel.workspace
+        }
+
+        // Slim Scrub Bar shown in the pop-out preview window (and revealed on bottom hover in full screen)
+        Item {
+            id: popoutScrubBar
+            objectName: "popoutScrubBar"
+            Layout.fillWidth: true
+            Layout.preferredHeight: 18
+            visible: panel.isPopout && panel.showTransportControls
+
+            readonly property double totalSec: Math.max(0.0, Number(panel.workspace.playback.viewDurationSeconds || 0.0))
+            readonly property double currentSec: panel.workspace.playback.sourceActive
+                                                 ? Number(panel.workspace.playback.sourceSeconds || 0.0)
+                                                 : Number(panel.workspace.playback.playheadSeconds || 0.0)
+            readonly property double progress: totalSec > 0.0
+                                               ? Math.max(0.0, Math.min(1.0, currentSec / totalSec))
+                                               : 0.0
+
+            Rectangle {
+                anchors.fill: parent
+                color: Theme.bgPanel
+            }
+
+            Rectangle {
+                anchors.top: parent.top
+                width: parent.width
+                height: 1
+                color: Theme.borderSubtle
+            }
+
+            Rectangle {
+                id: scrubTrack
+                anchors.left: parent.left
+                anchors.right: parent.right
+                anchors.leftMargin: Theme.sp12
+                anchors.rightMargin: Theme.sp12
+                anchors.verticalCenter: parent.verticalCenter
+                height: (scrubMouse.containsMouse || scrubMouse.pressed) ? 5 : 3
+                radius: height * 0.5
+                color: Theme.bgRecessed
+
+                Rectangle {
+                    width: scrubTrack.width * popoutScrubBar.progress
+                    height: parent.height
+                    radius: parent.radius
+                    color: Theme.accent
+                }
+
+                Rectangle {
+                    x: Math.max(0, Math.min(scrubTrack.width - width,
+                                            scrubTrack.width * popoutScrubBar.progress - width * 0.5))
+                    anchors.verticalCenter: parent.verticalCenter
+                    width: (scrubMouse.containsMouse || scrubMouse.pressed) ? 11 : 8
+                    height: width
+                    radius: width * 0.5
+                    color: "#FFFFFF"
+                    border.width: 1.5
+                    border.color: Theme.accent
+                    visible: popoutScrubBar.totalSec > 0.0
+                }
+            }
+
+            MouseArea {
+                id: scrubMouse
+                objectName: "popoutScrubMouse"
+                anchors.fill: parent
+                hoverEnabled: true
+                preventStealing: true
+                cursorShape: Qt.PointingHandCursor
+                enabled: popoutScrubBar.totalSec > 0.0
+
+                function seekAt(mx) {
+                    if (scrubTrack.width <= 0.0 || popoutScrubBar.totalSec <= 0.0) return
+                    var t = Math.max(0.0, Math.min(1.0, (mx - scrubTrack.x) / scrubTrack.width))
+                    panel.workspace.playback.seekViewSeconds(t * popoutScrubBar.totalSec)
+                }
+
+                onPressed: function(mouse) { seekAt(mouse.x) }
+                onPositionChanged: function(mouse) { if (pressed) seekAt(mouse.x) }
+            }
         }
 
         // =========================================================
@@ -1453,6 +1546,7 @@ Rectangle {
         Rectangle {
             Layout.fillWidth: true
             Layout.preferredHeight: 36
+            visible: panel.showTransportControls
             color: Theme.bgPanel
             border.color: Theme.borderSubtle
             border.width: 1
@@ -1654,8 +1748,47 @@ Rectangle {
                         tooltipText: "Canvas & Sequence Settings (" + panel.workspace.project.canvasSummaryText + ")"
                         onClicked: panel.requestOpenSequenceSettings()
                     }
+
+                    StudioIconButton {
+                        visible: panel.isPopout
+                        objectName: "popoutFullScreenBtn"
+                        iconName: panel.isFullScreen ? "fullscreen-exit" : "fullscreen"
+                        buttonSize: 26
+                        iconSize: 14
+                        activeState: panel.isFullScreen
+                        tooltipText: panel.isFullScreen ? "Exit Full Screen (F11 / Esc)" : "Full Screen (F11)"
+                        onClicked: panel.requestToggleFullScreen()
+                    }
+
+                    StudioIconButton {
+                        objectName: "popoutToggleBtn"
+                        iconName: panel.isPopout ? "dock-in" : "pop-out"
+                        buttonSize: 26
+                        iconSize: 14
+                        activeState: panel.isPopout
+                        tooltipText: panel.isPopout
+                                     ? "Dock Preview Back (Alt+P)"
+                                     : "Pop Out Preview Window (Alt+P)"
+                        onClicked: panel.requestTogglePopout()
+                    }
                 }
             }
+        }
+    }
+
+    // Hover strip at bottom edge to reveal controls while in full screen inside the pop-out window
+    Item {
+        id: bottomRevealZone
+        anchors.left: parent.left
+        anchors.right: parent.right
+        anchors.bottom: parent.bottom
+        height: 68
+        visible: panel.isFullScreen
+        z: 100
+
+        HoverHandler {
+            enabled: panel.isFullScreen
+            onHoveredChanged: panel.fullScreenControlsHovered = hovered
         }
     }
 }

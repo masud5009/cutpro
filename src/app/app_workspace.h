@@ -21,6 +21,7 @@
 #include "controllers/performance_controller.h"
 #include "controllers/playback_controller.h"
 #include "controllers/preview_render_controller.h"
+#include "controllers/preview_window_controller.h"
 #include "controllers/project_controller.h"
 #include "controllers/project_files_controller.h"
 #include "controllers/scopes_controller.h"
@@ -89,6 +90,7 @@ class AppWorkspace : public QObject {
     Q_PROPERTY(cutpro::app::FavoritesController* favorites READ favorites CONSTANT)
     Q_PROPERTY(cutpro::app::PerformanceController* performance READ performance CONSTANT)
     Q_PROPERTY(cutpro::app::PreviewRenderController* renders READ renders CONSTANT)
+    Q_PROPERTY(cutpro::app::PreviewWindowController* previewWindow READ previewWindow CONSTANT)
     Q_PROPERTY(cutpro::app::MediaBrowserModel* mediaBrowser READ mediaBrowser CONSTANT)
     Q_PROPERTY(cutpro::app::ProjectFilesController* files READ files CONSTANT)
     Q_PROPERTY(cutpro::app::TimelineExchangeController* timelineExchange READ timelineExchange CONSTANT)
@@ -141,6 +143,7 @@ public:
     [[nodiscard]] FavoritesController* favorites() noexcept { return &favoritesController_; }
     [[nodiscard]] PerformanceController* performance() noexcept { return &performanceController_; }
     [[nodiscard]] PreviewRenderController* renders() noexcept { return &previewRenderController_; }
+    [[nodiscard]] PreviewWindowController* previewWindow() noexcept { return &previewWindowController_; }
     [[nodiscard]] MediaBrowserModel* mediaBrowser() noexcept { return &mediaBrowserModel_; }
     [[nodiscard]] ProjectFilesController* files() noexcept { return &projectFilesController_; }
     [[nodiscard]] TimelineExchangeController* timelineExchange() noexcept {
@@ -191,6 +194,7 @@ private:
     PerformanceController performanceController_;
     ExportQueueController exportQueueController_;
     PreviewRenderController previewRenderController_;
+    PreviewWindowController previewWindowController_;
     MediaBrowserModel mediaBrowserModel_;
     ProjectFilesController projectFilesController_;
     TimelineExchangeController timelineExchangeController_;

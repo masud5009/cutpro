@@ -54,6 +54,8 @@ add_library(cutpro_app_logic STATIC
     controllers/playback_controller.cpp
     controllers/preview_render_controller.h
     controllers/preview_render_controller.cpp
+    controllers/preview_window_controller.h
+    controllers/preview_window_controller.cpp
     controllers/project_controller.h
     controllers/project_controller.cpp
     controllers/project_files_controller.h
@@ -205,6 +207,7 @@ qt_add_qml_module(cutpro_app
         qml/ImageDesignPreview.qml
         qml/ImageGenerator.qml
         qml/ViewportPanel.qml
+        qml/PopoutPreviewWindow.qml
         qml/ScopesPanel.qml
         qml/InspectorPanel.qml
         qml/KeyframeGraphPanel.qml

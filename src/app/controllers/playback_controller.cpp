@@ -863,6 +863,17 @@ void PlaybackController::seekToNearestFrameSeconds(double seconds) {
     seekTime(core::RationalTime::fromFrames(frameIdx, fps));
 }
 
+void PlaybackController::seekViewSeconds(double seconds) {
+    const double clampedSec = std::max(0.0, seconds);
+    core::Rational fps = core::kRate30;
+    if (const auto snap = activeSequence()) {
+        fps = snap->frameRate();
+    }
+    const auto frameIdx = static_cast<std::int64_t>(
+        std::max<double>(0.0, std::llround(clampedSec * fps.toDouble())));
+    seekActive(core::RationalTime::fromFrames(frameIdx, fps));
+}
+
 void PlaybackController::seekTime(const core::RationalTime& targetTime) {
     setSourceActive(false);
     seekActive(targetTime);

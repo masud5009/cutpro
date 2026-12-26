@@ -252,6 +252,8 @@ public:
     Q_INVOKABLE void seekSeconds(double seconds);
     // Seeks to the nearest exact frame boundary of the active sequence's frame rate (clamped >= 0).
     Q_INVOKABLE void seekToNearestFrameSeconds(double seconds);
+    // Seeks whichever view is currently active (timeline or source monitor) on a frame boundary.
+    Q_INVOKABLE void seekViewSeconds(double seconds);
     Q_INVOKABLE void seekToStart();
     Q_INVOKABLE void seekToEnd();
     Q_INVOKABLE void stepFrames(int deltaFrames);

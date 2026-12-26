@@ -64,6 +64,7 @@ AppWorkspace::AppWorkspace(std::filesystem::path appDataRoot, QObject* parent)
                              videoToolsController_.objectRemovalCache()),
       exportQueueController_(projectController_, playbackController_, exportController_, performanceController_),
       previewRenderController_(projectController_, playbackController_, timelineController_),
+      previewWindowController_(projectController_.appDataRoot()),
       mediaBrowserModel_(projectController_, mediaBinModel_),
       projectFilesController_(projectController_, mediaBinModel_, playbackController_, fontController_, imageStudioController_),
       timelineExchangeController_(projectController_, playbackController_, projectFilesController_),
@@ -176,6 +177,7 @@ void AppWorkspace::shutdown() {
     upscaleController_.shutdown();
     projectFilesController_.shutdown();
     previewRenderController_.shutdown();
+    previewWindowController_.shutdown();
     exportQueueController_.shutdown();
     performanceController_.shutdown();
     favoritesController_.shutdown();

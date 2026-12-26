@@ -114,6 +114,10 @@ Item {
         case "multicam":        return "M 3 5 L 21 5 L 21 19 L 3 19 Z M 12 5 L 12 19 M 3 12 L 21 12"
         case "keyboard":        return "M 3 7 L 21 7 L 21 17.5 L 3 17.5 Z M 6.5 10.5 L 6.52 10.5 M 10 10.5 L 10.02 10.5 M 14 10.5 L 14.02 10.5 M 17.5 10.5 L 17.52 10.5 M 8 14 L 16 14"
         case "replace":         return "M 4 9 L 17 9 M 13.5 5.5 L 17 9 L 13.5 12.5 M 20 15 L 7 15 M 10.5 11.5 L 7 15 L 10.5 18.5"
+        case "pop-out":         return "M 14 4 L 20 4 L 20 10 M 10 14 L 20 4 M 18 13 L 18 19 L 5 19 L 5 6 L 11 6"
+        case "dock-in":         return "M 20 4 L 11 13 M 11 7 L 11 13 L 17 13 M 19 16 L 19 19 L 5 19 L 5 5 L 8 5"
+        case "fullscreen":      return "M 4 9 L 4 4 L 9 4 M 15 4 L 20 4 L 20 9 M 20 15 L 20 20 L 15 20 M 9 20 L 4 20 L 4 15"
+        case "fullscreen-exit": return "M 9 4 L 9 9 L 4 9 M 15 4 L 15 9 L 20 9 M 20 15 L 15 15 L 15 20 M 4 15 L 9 15 L 9 20"
         default:                return "M 12 5 L 12 19 M 5 12 L 19 12"
         }
     }

@@ -270,6 +270,7 @@ add_executable(cutpro_app_tests
     app/release_metadata_test.cpp
     app/timeline_playhead_drag_test.cpp
     app/timeline_resize_test.cpp
+    app/popout_preview_test.cpp
 )
 
 target_compile_definitions(cutpro_app_tests
