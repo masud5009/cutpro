@@ -268,6 +268,13 @@ add_executable(cutpro_app_tests
     app/upscale_app_test.cpp
     app/hardening_and_recovery_test.cpp
     app/release_metadata_test.cpp
+    app/timeline_playhead_drag_test.cpp
+)
+
+target_compile_definitions(cutpro_app_tests
+    PRIVATE
+        CUTPRO_QML_IMPORT_DIR="${CMAKE_BINARY_DIR}/src/app"
+        CUTPRO_TIMELINE_PANEL_QML="${CMAKE_SOURCE_DIR}/src/app/qml/TimelinePanel.qml"
 )
 
 target_include_directories(cutpro_app_tests

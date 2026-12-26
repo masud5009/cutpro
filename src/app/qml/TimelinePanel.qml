@@ -1022,13 +1022,137 @@ Rectangle {
             // Right Horizontally + Vertically Virtualized Timeline Canvas
             Flickable {
                 id: timelineScroll
+                objectName: "timelineScroll"
                 Layout.fillWidth: true
                 Layout.fillHeight: true
                 contentWidth: panel.canvasWidthPx
                 contentHeight: height
                 clip: true
+                // Keep Flickable from stealing playhead/ruler/clip drags; manual scrolling
+                // uses the horizontal scrollbar and the WheelHandler below.
+                interactive: false
                 boundsBehavior: Flickable.StopAtBounds
                 ScrollBar.horizontal: StudioScrollBar { orientation: Qt.Horizontal }
+
+                property bool playheadDragging: false
+                property double playheadDragViewportX: 0.0
+                property double autoScrollSpeedPxPerSec: 0.0
+                property double lastAutoScrollMs: 0.0
+                readonly property double maxAutoScrollPxPerSec: 420.0
+                readonly property double minAutoScrollPxPerSec: 30.0
+                readonly property double edgeScrollZonePx: Math.min(48.0, Math.max(0.0, width * 0.15))
+
+                function computeAutoScrollSpeed(viewportX) {
+                    var maxScroll = Math.max(0.0, contentWidth - width)
+                    var zone = edgeScrollZonePx
+                    if (maxScroll <= 0.0 || zone <= 0.0) {
+                        return 0.0
+                    }
+                    if (viewportX < zone && contentX > 0.0) {
+                        var tLeft = Math.max(0.0, Math.min(1.0, (zone - viewportX) / zone))
+                        return -(minAutoScrollPxPerSec +
+                                 (maxAutoScrollPxPerSec - minAutoScrollPxPerSec) * tLeft * tLeft)
+                    }
+                    if (viewportX > width - zone && contentX < maxScroll) {
+                        var tRight = Math.max(0.0, Math.min(1.0, (viewportX - (width - zone)) / zone))
+                        return (minAutoScrollPxPerSec +
+                                (maxAutoScrollPxPerSec - minAutoScrollPxPerSec) * tRight * tRight)
+                    }
+                    return 0.0
+                }
+
+                function seekFromViewportX(viewportX) {
+                    if (panel.pps <= 0.0) return
+                    var clampedX = Math.max(0.0, Math.min(width, viewportX))
+                    panel.workspace.playback.seekSeconds(Math.max(0.0, (contentX + clampedX) / panel.pps))
+                }
+
+                function beginPlayheadDrag(viewportX) {
+                    playheadDragging = true
+                    playheadDragViewportX = viewportX
+                    autoScrollSpeedPxPerSec = 0.0
+                    lastAutoScrollMs = Date.now()
+                    seekFromViewportX(viewportX)
+                }
+
+                function updatePlayheadDrag(viewportX) {
+                    playheadDragViewportX = viewportX
+                    seekFromViewportX(viewportX)
+                    var speed = computeAutoScrollSpeed(viewportX)
+                    if (speed !== 0.0 && autoScrollSpeedPxPerSec === 0.0) {
+                        lastAutoScrollMs = Date.now()
+                    }
+                    autoScrollSpeedPxPerSec = speed
+                }
+
+                function endPlayheadDrag() {
+                    playheadDragging = false
+                    autoScrollSpeedPxPerSec = 0.0
+                }
+
+                Timer {
+                    id: playheadAutoScrollTimer
+                    objectName: "playheadAutoScrollTimer"
+                    interval: 16
+                    repeat: true
+                    running: timelineScroll.playheadDragging && timelineScroll.autoScrollSpeedPxPerSec !== 0.0
+                    onTriggered: {
+                        var now = Date.now()
+                        var dtMs = Math.max(1.0, Math.min(50.0, now - timelineScroll.lastAutoScrollMs))
+                        timelineScroll.lastAutoScrollMs = now
+                        var maxScroll = Math.max(0.0, timelineScroll.contentWidth - timelineScroll.width)
+                        var nextX = Math.max(0.0, Math.min(
+                            maxScroll,
+                            timelineScroll.contentX + timelineScroll.autoScrollSpeedPxPerSec * (dtMs / 1000.0)))
+                        if (nextX === timelineScroll.contentX) {
+                            timelineScroll.autoScrollSpeedPxPerSec = 0.0
+                            return
+                        }
+                        timelineScroll.contentX = nextX
+                        timelineScroll.seekFromViewportX(timelineScroll.playheadDragViewportX)
+                        timelineScroll.autoScrollSpeedPxPerSec =
+                            timelineScroll.computeAutoScrollSpeed(timelineScroll.playheadDragViewportX)
+                    }
+                }
+
+                function applyWheelScroll(event) {
+                    var maxScroll = Math.max(0.0, contentWidth - width)
+                    if (maxScroll <= 0.0) {
+                        event.accepted = false
+                        return
+                    }
+                    var dx = 0.0
+                    if (event.pixelDelta.x !== 0) {
+                        dx = -event.pixelDelta.x
+                    } else if (event.angleDelta.x !== 0) {
+                        dx = -(event.angleDelta.x / 120.0) * 60.0
+                    } else if (event.angleDelta.y !== 0 &&
+                               ((event.modifiers & Qt.ShiftModifier) ||
+                                tracksVerticalFlick.contentHeight <= tracksVerticalFlick.height ||
+                                event.point.position.y < panel.rulerHeight)) {
+                        dx = -(event.angleDelta.y / 120.0) * 60.0
+                    } else {
+                        event.accepted = false
+                        return
+                    }
+                    contentX = Math.max(0.0, Math.min(maxScroll, contentX + dx))
+                    event.accepted = true
+                }
+
+                // Separate Horizontal & Vertical WheelHandlers (Qt 6 WheelHandler.orientation is single-axis).
+                WheelHandler {
+                    target: null
+                    orientation: Qt.Horizontal
+                    acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
+                    onWheel: function(event) { timelineScroll.applyWheelScroll(event) }
+                }
+
+                WheelHandler {
+                    target: null
+                    orientation: Qt.Vertical
+                    acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
+                    onWheel: function(event) { timelineScroll.applyWheelScroll(event) }
+                }
 
                 onContentXChanged: {
                     panel.workspace.timeline.updateViewportWindow(contentX, width)
@@ -1115,16 +1239,26 @@ Rectangle {
                         }
 
                         MouseArea {
+                            id: rulerScrubArea
+                            objectName: "rulerScrubArea"
                             anchors.fill: parent
+                            preventStealing: true
                             cursorShape: Qt.PointingHandCursor
                             onPressed: function(mouse) {
-                                panel.workspace.playback.seekSeconds(Math.max(0.0, mouse.x / panel.pps))
+                                var vx = rulerScrubArea.mapToItem(timelineScroll, mouse.x, 0).x
+                                timelineScroll.beginPlayheadDrag(vx)
                             }
                             onPositionChanged: function(mouse) {
                                 if (pressed) {
-                                    panel.workspace.playback.seekSeconds(Math.max(0.0, mouse.x / panel.pps))
+                                    var vx = rulerScrubArea.mapToItem(timelineScroll, mouse.x, 0).x
+                                    timelineScroll.updatePlayheadDrag(vx)
                                 }
                             }
+                            onReleased: function(mouse) {
+                                void(mouse)
+                                timelineScroll.endPlayheadDrag()
+                            }
+                            onCanceled: timelineScroll.endPlayheadDrag()
                         }
                     }
 
@@ -1906,6 +2040,32 @@ Rectangle {
                             width: 1.5
                             height: parent.height - 12
                             color: Theme.playhead
+                        }
+
+                        MouseArea {
+                            id: playheadHandleArea
+                            objectName: "playheadHandleArea"
+                            x: -8
+                            y: 0
+                            width: 16
+                            height: 18
+                            preventStealing: true
+                            cursorShape: Qt.SizeHorCursor
+                            onPressed: function(mouse) {
+                                var vx = playheadHandleArea.mapToItem(timelineScroll, mouse.x, 0).x
+                                timelineScroll.beginPlayheadDrag(vx)
+                            }
+                            onPositionChanged: function(mouse) {
+                                if (pressed) {
+                                    var vx = playheadHandleArea.mapToItem(timelineScroll, mouse.x, 0).x
+                                    timelineScroll.updatePlayheadDrag(vx)
+                                }
+                            }
+                            onReleased: function(mouse) {
+                                void(mouse)
+                                timelineScroll.endPlayheadDrag()
+                            }
+                            onCanceled: timelineScroll.endPlayheadDrag()
                         }
                     }
                 }

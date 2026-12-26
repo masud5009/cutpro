@@ -1,0 +1,286 @@
+#include "app_workspace.h"
+
+#include <cutpro/core/commands/timeline_commands.h>
+#include <cutpro/core/model/clip.h>
+
+#include <gtest/gtest.h>
+
+#include <QCoreApplication>
+#include <QElapsedTimer>
+#include <QMouseEvent>
+#include <QQmlComponent>
+#include <QQmlEngine>
+#include <QQmlProperty>
+#include <QQuickItem>
+#include <QQuickStyle>
+#include <QQuickWindow>
+#include <QUrl>
+#include <QWheelEvent>
+
+#include <atomic>
+#include <chrono>
+#include <cmath>
+#include <filesystem>
+#include <fstream>
+#include <memory>
+#include <string>
+#include <system_error>
+
+namespace cutpro::app {
+namespace {
+
+void pumpMs(int ms) {
+    QElapsedTimer timer;
+    timer.start();
+    while (timer.elapsed() < ms) {
+        QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
+    }
+}
+
+class TimelinePlayheadDragTest : public ::testing::Test {
+protected:
+    void SetUp() override {
+        static std::atomic<int> sSeq{0};
+        tempRoot_ = std::filesystem::temp_directory_path() /
+                    ("cutpro_playhead_drag_" + std::to_string(++sSeq) + "_" +
+                     std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+        std::filesystem::create_directories(tempRoot_);
+        QQuickStyle::setStyle(QStringLiteral("Basic"));
+    }
+
+    void TearDown() override {
+        std::error_code ec;
+        std::filesystem::remove_all(tempRoot_, ec);
+    }
+
+    static void seedLongTimeline(AppWorkspace& workspace) {
+        const core::Sequence* seq = workspace.project()->activeSequence();
+        ASSERT_NE(seq, nullptr);
+        const core::TrackId trackId = seq->tracks.front().id;
+        core::Clip adj;
+        adj.id = core::ClipId{"clip_long_span"};
+        adj.name = "Long Span";
+        adj.source = core::AdjustmentLayerSource{};
+        adj.timelineStart = core::RationalTime{0, core::kRate30};
+        adj.duration = core::RationalTime{60 * 30, core::kRate30}; // 60 s timeline
+        ASSERT_TRUE(workspace.project()->executeCommand(
+            std::make_unique<core::InsertClipCommand>(seq->id, trackId, std::move(adj))));
+    }
+
+    static void sendMouse(QQuickWindow& window,
+                          QEvent::Type type,
+                          const QPointF& pos,
+                          Qt::MouseButton button = Qt::LeftButton,
+                          Qt::MouseButtons buttons = Qt::LeftButton) {
+        const Qt::MouseButton evBtn = (type == QEvent::MouseMove) ? Qt::NoButton : button;
+        QMouseEvent ev(type, pos, pos, evBtn, buttons, Qt::NoModifier);
+        QCoreApplication::sendEvent(&window, &ev);
+        QCoreApplication::processEvents(QEventLoop::AllEvents, 5);
+    }
+
+    static void sendWheel(QQuickWindow& window,
+                          const QPointF& pos,
+                          const QPoint& angleDelta,
+                          Qt::KeyboardModifiers modifiers = Qt::NoModifier) {
+        QWheelEvent ev(pos,
+                       pos,
+                       QPoint(0, 0),
+                       angleDelta,
+                       Qt::NoButton,
+                       modifiers,
+                       Qt::NoScrollPhase,
+                       false);
+        QCoreApplication::sendEvent(&window, &ev);
+        QCoreApplication::processEvents(QEventLoop::AllEvents, 5);
+    }
+
+    struct Harness {
+        std::unique_ptr<AppWorkspace> workspace;
+        std::unique_ptr<QQmlEngine> engine;
+        std::unique_ptr<QQuickWindow> window;
+        QQuickItem* panel = nullptr;
+        QQuickItem* timelineScroll = nullptr;
+    };
+
+    Harness loadPanel() {
+        Harness h;
+        h.workspace = std::make_unique<AppWorkspace>(tempRoot_);
+        seedLongTimeline(*h.workspace);
+
+        h.engine = std::make_unique<QQmlEngine>();
+        // Copy CutPro.App QML files + qmldir without `prefer :/qt/qml/...` so the headless test
+        // binary can load the real TimelinePanel.qml and Studio* components directly from disk.
+        const std::filesystem::path srcModuleDir =
+            std::filesystem::path(CUTPRO_QML_IMPORT_DIR) / "CutPro" / "App";
+        const std::filesystem::path dstModuleDir = tempRoot_ / "qml_imports" / "CutPro" / "App";
+        std::filesystem::create_directories(dstModuleDir);
+        std::filesystem::copy(srcModuleDir / "qml",
+                              dstModuleDir / "qml",
+                              std::filesystem::copy_options::recursive |
+                                  std::filesystem::copy_options::overwrite_existing);
+        {
+            std::ifstream in(srcModuleDir / "qmldir");
+            std::ofstream out(dstModuleDir / "qmldir", std::ios::trunc);
+            std::string line;
+            while (std::getline(in, line)) {
+                if (line.rfind("prefer ", 0) == 0 || line.rfind("typeinfo ", 0) == 0) {
+                    continue;
+                }
+                out << line << '\n';
+            }
+        }
+        h.engine->addImportPath(QString::fromStdU16String((tempRoot_ / "qml_imports").u16string()));
+
+        h.window = std::make_unique<QQuickWindow>();
+        h.window->resize(960, 320);
+
+        QQmlComponent component(h.engine.get(),
+                                QUrl::fromLocalFile(QStringLiteral(CUTPRO_TIMELINE_PANEL_QML)));
+        EXPECT_EQ(component.status(), QQmlComponent::Ready) << component.errorString().toStdString();
+        if (component.status() != QQmlComponent::Ready) {
+            return h;
+        }
+
+        QVariantMap props{{QStringLiteral("workspace"), QVariant::fromValue(h.workspace.get())}};
+        QObject* obj = component.createWithInitialProperties(props, h.engine->rootContext());
+        EXPECT_NE(obj, nullptr) << component.errorString().toStdString();
+        h.panel = qobject_cast<QQuickItem*>(obj);
+        EXPECT_NE(h.panel, nullptr);
+        if (h.panel != nullptr) {
+            h.panel->setParentItem(h.window->contentItem());
+            h.panel->setSize(QSizeF(960, 320));
+            h.timelineScroll = h.panel->findChild<QQuickItem*>(QStringLiteral("timelineScroll"));
+        }
+        h.window->show();
+        pumpMs(60);
+        return h;
+    }
+
+    std::filesystem::path tempRoot_;
+};
+
+TEST_F(TimelinePlayheadDragTest, PlayheadAndRulerDragKeepTimelineStillAndEdgeAutoScrollWorks) {
+    Harness h = loadPanel();
+    ASSERT_NE(h.panel, nullptr);
+    ASSERT_NE(h.timelineScroll, nullptr);
+
+    const double viewW = h.timelineScroll->width();
+    const double contentW = h.timelineScroll->property("contentWidth").toDouble();
+    ASSERT_GT(viewW, 300.0);
+    ASSERT_GT(contentW, viewW + 400.0) << "Timeline must overflow horizontally for this test";
+
+    // Point on the ruler centered inside timelineScroll
+    const QPointF rulerCenter = h.timelineScroll->mapToScene(QPointF(viewW * 0.5, 12.0));
+    const double startContentX = h.timelineScroll->property("contentX").toDouble();
+    EXPECT_DOUBLE_EQ(startContentX, 0.0);
+
+    // 1. Drag right and left inside the safe middle zone (well past Qt's drag threshold).
+    // Only the playhead may move; the timeline scroll offset must stay completely still.
+    sendMouse(*h.window, QEvent::MouseButtonPress, rulerCenter);
+    const double secAtPress = h.workspace->playback()->playheadSeconds();
+
+    for (int i = 1; i <= 8; ++i) {
+        sendMouse(*h.window, QEvent::MouseMove, rulerCenter + QPointF(i * 20.0, 0.0));
+    }
+    const double secAfterRight = h.workspace->playback()->playheadSeconds();
+    EXPECT_GT(secAfterRight, secAtPress + 1.0);
+    EXPECT_DOUBLE_EQ(h.timelineScroll->property("contentX").toDouble(), 0.0);
+
+    for (int i = 7; i >= -6; --i) {
+        sendMouse(*h.window, QEvent::MouseMove, rulerCenter + QPointF(i * 20.0, 0.0));
+    }
+    EXPECT_LT(h.workspace->playback()->playheadSeconds(), secAtPress - 0.5);
+    EXPECT_DOUBLE_EQ(h.timelineScroll->property("contentX").toDouble(), 0.0);
+
+    sendMouse(*h.window, QEvent::MouseButtonRelease, rulerCenter + QPointF(-120.0, 0.0),
+              Qt::LeftButton, Qt::NoButton);
+
+    // 2. Drag from the playhead pentagon handle while pre-scrolled in the middle.
+    h.timelineScroll->setProperty("contentX", 240.0);
+    h.workspace->playback()->seekSeconds((240.0 + viewW * 0.5) / h.panel->property("pps").toDouble());
+    pumpMs(20);
+
+    QQuickItem* handle = h.panel->findChild<QQuickItem*>(QStringLiteral("playheadHandleArea"));
+    ASSERT_NE(handle, nullptr);
+    const QPointF handleCenter = handle->mapToScene(QPointF(handle->width() * 0.5, handle->height() * 0.5));
+    const double secBeforeHandleDrag = h.workspace->playback()->playheadSeconds();
+
+    sendMouse(*h.window, QEvent::MouseButtonPress, handleCenter);
+    const bool draggingAfterHandlePress = h.timelineScroll->property("playheadDragging").toBool();
+    for (int i = 1; i <= 6; ++i) {
+        sendMouse(*h.window, QEvent::MouseMove, handleCenter + QPointF(i * 15.0, 0.0));
+    }
+    EXPECT_TRUE(draggingAfterHandlePress)
+        << "handleCenter=(" << handleCenter.x() << "," << handleCenter.y()
+        << ") scrollOrigin=(" << h.timelineScroll->mapToScene(QPointF(0, 0)).x() << ","
+        << h.timelineScroll->mapToScene(QPointF(0, 0)).y() << ") viewW=" << viewW
+        << " pps=" << h.panel->property("pps").toDouble()
+        << " contentW=" << h.timelineScroll->property("contentWidth").toDouble();
+    EXPECT_GT(h.workspace->playback()->playheadSeconds(), secBeforeHandleDrag + 0.5);
+    EXPECT_NEAR(h.timelineScroll->property("contentX").toDouble(), 240.0, 0.01);
+
+    // 3. Move pointer into the RIGHT edge zone -> smooth bounded auto-scroll rightward.
+    const QPointF rightEdge = h.timelineScroll->mapToScene(QPointF(viewW - 8.0, 12.0));
+    const double contentBeforeRightEdge = h.timelineScroll->property("contentX").toDouble();
+    sendMouse(*h.window, QEvent::MouseMove, rightEdge);
+    const double speedAtRightEdge = h.timelineScroll->property("autoScrollSpeedPxPerSec").toDouble();
+    pumpMs(260);
+    const double contentAfterRightEdge = h.timelineScroll->property("contentX").toDouble();
+    EXPECT_GT(speedAtRightEdge, 0.0)
+        << "vx=" << (viewW - 8.0) << " zone=" << h.timelineScroll->property("edgeScrollZonePx").toDouble()
+        << " dragging=" << h.timelineScroll->property("playheadDragging").toBool()
+        << " dragVX=" << h.timelineScroll->property("playheadDragViewportX").toDouble();
+    EXPECT_GT(contentAfterRightEdge, contentBeforeRightEdge + 15.0);
+    EXPECT_LT(contentAfterRightEdge, contentBeforeRightEdge + 300.0); // smooth, not instant jump
+
+    // Move back inside safe zone -> auto-scroll stops immediately.
+    sendMouse(*h.window, QEvent::MouseMove, rulerCenter);
+    const double contentAtStop = h.timelineScroll->property("contentX").toDouble();
+    EXPECT_DOUBLE_EQ(h.timelineScroll->property("autoScrollSpeedPxPerSec").toDouble(), 0.0);
+    pumpMs(100);
+    EXPECT_DOUBLE_EQ(h.timelineScroll->property("contentX").toDouble(), contentAtStop);
+
+    // 4. Move pointer into the LEFT edge zone -> smooth bounded auto-scroll leftward.
+    const QPointF leftEdge = h.timelineScroll->mapToScene(QPointF(8.0, 12.0));
+    sendMouse(*h.window, QEvent::MouseMove, leftEdge);
+    pumpMs(260);
+    const double contentAfterLeftEdge = h.timelineScroll->property("contentX").toDouble();
+    EXPECT_LT(contentAfterLeftEdge, contentAtStop - 15.0);
+    EXPECT_GE(contentAfterLeftEdge, 0.0);
+
+    // Release -> stops cleanly.
+    sendMouse(*h.window, QEvent::MouseButtonRelease, leftEdge, Qt::LeftButton, Qt::NoButton);
+    EXPECT_FALSE(h.timelineScroll->property("playheadDragging").toBool());
+    EXPECT_DOUBLE_EQ(h.timelineScroll->property("autoScrollSpeedPxPerSec").toDouble(), 0.0);
+    const double contentAfterRelease = h.timelineScroll->property("contentX").toDouble();
+    pumpMs(100);
+    EXPECT_DOUBLE_EQ(h.timelineScroll->property("contentX").toDouble(), contentAfterRelease);
+
+    // 5. Manual scrolling via mouse wheel and scrollbar still works.
+    const double wheelStart = h.timelineScroll->property("contentX").toDouble();
+    const QPointF midTimeline = h.timelineScroll->mapToScene(QPointF(viewW * 0.5, 100.0));
+    sendWheel(*h.window, midTimeline, QPoint(-120, 0));
+    const double afterHorizWheel = h.timelineScroll->property("contentX").toDouble();
+    EXPECT_GT(afterHorizWheel, wheelStart);
+
+    sendWheel(*h.window, midTimeline, QPoint(0, -120), Qt::ShiftModifier);
+    const double afterShiftWheel = h.timelineScroll->property("contentX").toDouble();
+    EXPECT_GT(afterShiftWheel, afterHorizWheel);
+
+    // Horizontal scrollbar position still scrolls timelineScroll.
+    QObject* hBar = QQmlProperty(h.timelineScroll, QStringLiteral("ScrollBar.horizontal"),
+                                 qmlContext(h.timelineScroll)).read().value<QObject*>();
+    ASSERT_NE(hBar, nullptr);
+    const double beforeBar = h.timelineScroll->property("contentX").toDouble();
+    ASSERT_TRUE(hBar->setProperty("position", 0.3));
+    pumpMs(20);
+    EXPECT_NE(h.timelineScroll->property("contentX").toDouble(), beforeBar);
+    EXPECT_GT(h.timelineScroll->property("contentX").toDouble(), 200.0);
+
+    h.window.reset();
+    h.engine.reset();
+    h.workspace->shutdown();
+}
+
+} // namespace
+} // namespace cutpro::app
