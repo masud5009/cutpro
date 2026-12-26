@@ -200,6 +200,7 @@ void AppWorkspace::shutdown() {
     convertController_.shutdown();
     exportController_.shutdown();
     playbackController_.shutdown();
+    timelineController_.shutdown();
 }
 
 QString AppWorkspace::appVersion() const {

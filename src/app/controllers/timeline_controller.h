@@ -2,6 +2,7 @@
 
 #include "controllers/project_controller.h"
 #include "viewmodels/media_bin_model.h"
+#include "support/json_settings_file.h"
 #include "viewmodels/timeline_track_model.h"
 
 #include <cutpro/core/commands/clipboard_and_group_commands.h>
@@ -39,6 +40,7 @@ class TimelineController : public QObject {
     Q_PROPERTY(double activeSnapGuideSeconds READ activeSnapGuideSeconds NOTIFY snapGuideChanged)
     Q_PROPERTY(double totalDurationSeconds READ totalDurationSeconds NOTIFY timelineMetricsChanged)
     Q_PROPERTY(double sequenceFps READ sequenceFps NOTIFY timelineMetricsChanged)
+    Q_PROPERTY(double timelinePanelHeight READ timelinePanelHeight WRITE setTimelinePanelHeight NOTIFY timelinePanelHeightChanged)
     Q_PROPERTY(QVariantList builtInStickers READ builtInStickers CONSTANT)
     Q_PROPERTY(QStringList stickerCategories READ stickerCategories CONSTANT)
     Q_PROPERTY(QStringList filterCategories READ filterCategories CONSTANT)
@@ -65,6 +67,8 @@ public:
                        MediaBinModel& mediaBinModel,
                        std::function<core::RationalTime()> playheadTimeProvider,
                        QObject* parent = nullptr);
+    ~TimelineController() override;
+    void shutdown();
 
     [[nodiscard]] TimelineTrackModel* trackModel() noexcept { return &trackModel_; }
     [[nodiscard]] const QString& selectedClipId() const noexcept { return selectedClipId_; }
@@ -85,6 +89,9 @@ public:
     [[nodiscard]] double activeSnapGuideSeconds() const noexcept { return activeSnapGuideSec_; }
     [[nodiscard]] double totalDurationSeconds() const;
     [[nodiscard]] double sequenceFps() const;
+    [[nodiscard]] double timelinePanelHeight() const noexcept { return timelinePanelHeight_; }
+    Q_INVOKABLE void setTimelinePanelHeight(double height);
+    Q_INVOKABLE void resetTimelinePanelHeight();
     [[nodiscard]] QVariantList builtInStickers() const;
     Q_INVOKABLE QVariantList queryBuiltInStickers(const QString& categoryFilter, const QString& search = {}) const;
     [[nodiscard]] QStringList stickerCategories() const;
@@ -236,6 +243,7 @@ Q_SIGNALS:
     void snappingChanged();
     void snapGuideChanged();
     void timelineMetricsChanged();
+    void timelinePanelHeightChanged();
     void freezeAvailabilityChanged();
     void toolModeChanged();
     void linkedSelectionChanged();
@@ -278,6 +286,8 @@ private:
     double pixelsPerSecond_ = 85.0;
     double lastScrollPx_ = 0.0;
     double lastViewportWidthPx_ = 1200.0;
+    double timelinePanelHeight_ = 0.0; // 0 = use dynamic default height
+    JsonSettingsFile layoutFile_;
     bool snappingEnabled_ = true;
     double activeSnapGuideSec_ = -1.0;
 

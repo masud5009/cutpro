@@ -41,6 +41,7 @@ Rectangle {
     color: Theme.bgPanel
     border.color: Theme.borderSubtle
     border.width: 1
+    clip: true
 
     function fitTimelineToWindow() {
         var dur = Math.max(4.0, panel.workspace.timeline.totalDurationSeconds + 2.0)
@@ -821,13 +822,14 @@ Rectangle {
                 Layout.fillHeight: true
                 color: Theme.bgPanel
 
-                Column {
-                    width: parent.width
+                ColumnLayout {
+                    anchors.fill: parent
+                    spacing: 0
 
                     // Ruler Corner Cell
                     Rectangle {
-                        width: panel.headerWidth
-                        height: panel.rulerHeight
+                        Layout.fillWidth: true
+                        Layout.preferredHeight: panel.rulerHeight
                         color: Theme.bgRecessed
 
                         Text {
@@ -852,13 +854,33 @@ Rectangle {
 
                     // Vertically synced Track Header Rows
                     Flickable {
-                        width: panel.headerWidth
-                        height: panel.height - 66 - panel.rulerHeight
+                        id: trackHeadersFlick
+                        objectName: "trackHeadersFlick"
+                        Layout.fillWidth: true
+                        Layout.fillHeight: true
                         contentWidth: width
                         contentHeight: hdrCol.implicitHeight
                         contentY: tracksVerticalFlick.contentY
                         interactive: false
                         clip: true
+
+                        WheelHandler {
+                            target: null
+                            orientation: Qt.Vertical
+                            acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
+                            onWheel: function(event) {
+                                var maxY = Math.max(0.0, tracksVerticalFlick.contentHeight - tracksVerticalFlick.height)
+                                if (maxY <= 0.0) {
+                                    event.accepted = false
+                                    return
+                                }
+                                var dy = event.pixelDelta.y !== 0
+                                         ? -event.pixelDelta.y
+                                         : -(event.angleDelta.y / 120.0) * 60.0
+                                tracksVerticalFlick.contentY = Math.max(0.0, Math.min(maxY, tracksVerticalFlick.contentY + dy))
+                                event.accepted = true
+                            }
+                        }
 
                         Column {
                             id: hdrCol
@@ -1039,11 +1061,14 @@ Rectangle {
             }
 
             // Right Horizontally + Vertically Virtualized Timeline Canvas
+            Item {
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+
             Flickable {
                 id: timelineScroll
                 objectName: "timelineScroll"
-                Layout.fillWidth: true
-                Layout.fillHeight: true
+                anchors.fill: parent
                 contentWidth: panel.canvasWidthPx
                 contentHeight: height
                 clip: true
@@ -1299,6 +1324,7 @@ Rectangle {
                     // Vertically Scrollable Track Lanes
                     Flickable {
                         id: tracksVerticalFlick
+                        objectName: "tracksVerticalFlick"
                         x: 0
                         y: panel.rulerHeight
                         width: parent.width
@@ -1306,8 +1332,25 @@ Rectangle {
                         contentWidth: width
                         contentHeight: lanesColumn.implicitHeight
                         clip: true
+                        boundsBehavior: Flickable.StopAtBounds
                         interactive: contentHeight > height
-                        ScrollBar.vertical: StudioScrollBar {}
+
+                        function clampContentY() {
+                            var maxY = Math.max(0.0, contentHeight - height)
+                            if (contentY > maxY) contentY = maxY
+                            if (contentY < 0.0) contentY = 0.0
+                        }
+
+                        function syncScrollBar() {
+                            if (!tracksVerticalScrollBar.pressed) {
+                                tracksVerticalScrollBar.position =
+                                    contentHeight > 0.0 ? Math.max(0.0, Math.min(1.0, contentY / contentHeight)) : 0.0
+                            }
+                        }
+
+                        onContentYChanged: syncScrollBar()
+                        onHeightChanged: { clampContentY(); syncScrollBar() }
+                        onContentHeightChanged: { clampContentY(); syncScrollBar() }
 
                         Column {
                             id: lanesColumn
@@ -2200,6 +2243,30 @@ Rectangle {
                         }
                     }
                 }
+            }
+
+            // Viewport-pinned vertical scrollbar (stays on the visible right edge even when scrolled horizontally).
+            StudioScrollBar {
+                id: tracksVerticalScrollBar
+                objectName: "tracksVerticalScrollBar"
+                anchors.right: parent.right
+                anchors.top: parent.top
+                anchors.topMargin: panel.rulerHeight
+                anchors.bottom: parent.bottom
+                anchors.bottomMargin: timelineScroll.contentWidth > timelineScroll.width ? 6 : 0
+                orientation: Qt.Vertical
+                visible: tracksVerticalFlick.contentHeight > tracksVerticalFlick.height
+                active: visible
+                size: tracksVerticalFlick.contentHeight > 0.0
+                      ? Math.min(1.0, tracksVerticalFlick.height / tracksVerticalFlick.contentHeight)
+                      : 1.0
+                onPositionChanged: {
+                    if (pressed && tracksVerticalFlick.contentHeight > 0.0) {
+                        var maxY = Math.max(0.0, tracksVerticalFlick.contentHeight - tracksVerticalFlick.height)
+                        tracksVerticalFlick.contentY = Math.max(0.0, Math.min(maxY, position * tracksVerticalFlick.contentHeight))
+                    }
+                }
+            }
             }
         }
     }

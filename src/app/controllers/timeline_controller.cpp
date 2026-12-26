@@ -18,6 +18,7 @@
 #include <QCoreApplication>
 #include <QDir>
 #include <QFileInfo>
+#include <QJsonObject>
 #include <QUrl>
 #include <QVariantMap>
 
@@ -39,7 +40,17 @@ TimelineController::TimelineController(
       projectController_(projectController),
       mediaBinModel_(mediaBinModel),
       trackModel_(projectController, mediaBinModel, this),
-      playheadProvider_(std::move(playheadTimeProvider)) {
+      playheadProvider_(std::move(playheadTimeProvider)),
+      layoutFile_(projectController.appDataRoot() / "timeline_layout.json") {
+    layoutFile_.load([this](const QJsonObject& saved) {
+        if (saved.contains(QStringLiteral("timelinePanelHeight"))) {
+            const double val = saved.value(QStringLiteral("timelinePanelHeight")).toDouble(0.0);
+            if (std::isfinite(val) && val >= 0.0 && std::abs(val - timelinePanelHeight_) > 0.5) {
+                timelinePanelHeight_ = val;
+                Q_EMIT timelinePanelHeightChanged();
+            }
+        }
+    });
     connect(&projectController_, &ProjectController::snapshotPublished, this, &TimelineController::targetsChanged);
     connect(&projectController_, &ProjectController::projectReset, this, [this]() {
         targets_.clear();
@@ -68,6 +79,36 @@ TimelineController::TimelineController(
         Q_EMIT freezeAvailabilityChanged();
     });
     connect(this, &TimelineController::selectionChanged, this, &TimelineController::freezeAvailabilityChanged);
+}
+
+TimelineController::~TimelineController() {
+    shutdown();
+}
+
+void TimelineController::shutdown() {
+    layoutFile_.finish();
+}
+
+void TimelineController::setTimelinePanelHeight(double height) {
+    const double sanitized = (std::isfinite(height) && height > 0.0) ? height : 0.0;
+    if (std::abs(sanitized - timelinePanelHeight_) <= 0.5) {
+        return;
+    }
+    timelinePanelHeight_ = sanitized;
+    layoutFile_.save(QJsonObject{
+        {QStringLiteral("version"), 1},
+        {QStringLiteral("timelinePanelHeight"), timelinePanelHeight_},
+    });
+    Q_EMIT timelinePanelHeightChanged();
+}
+
+void TimelineController::resetTimelinePanelHeight() {
+    timelinePanelHeight_ = 0.0;
+    layoutFile_.save(QJsonObject{
+        {QStringLiteral("version"), 1},
+        {QStringLiteral("timelinePanelHeight"), 0.0},
+    });
+    Q_EMIT timelinePanelHeightChanged();
 }
 
 void TimelineController::setPixelsPerSecond(double pps) {

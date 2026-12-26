@@ -319,27 +319,46 @@ Window {
             }
         }
 
-        // Main Vertical Split: Upper 3-Column Studio + Lower Multi-Track Timeline
-        SplitView {
+        // Main Vertical Split: Upper 3-Column Studio + Custom Resizable Border + Lower Timeline
+        ColumnLayout {
+            id: mainWorkspaceColumn
             Layout.fillWidth: true
             Layout.fillHeight: true
-            orientation: Qt.Vertical
+            spacing: 0
 
-            handle: Item {
-                implicitHeight: 5
-                Rectangle {
-                    anchors.verticalCenter: parent.verticalCenter
-                    width: parent.width
-                    height: (SplitHandle.hovered || SplitHandle.pressed) ? 2 : 1
-                    color: (SplitHandle.hovered || SplitHandle.pressed) ? Theme.accent : Theme.bgCanvas
+            readonly property int handleHeight: 7
+            readonly property int minUpperHeight: Math.min(340, Math.round(height * 0.45))
+            readonly property int minTimelineHeight: Math.min(180, Math.round(height * 0.25))
+            readonly property double maxTimelineHeight:
+                Math.max(minTimelineHeight, height - handleHeight - minUpperHeight)
+            readonly property double defaultTimelineHeight:
+                Math.round(Math.max(minTimelineHeight, Math.min(maxTimelineHeight, height * 0.36)))
+            // -1.0 means use dynamic defaultTimelineHeight; > 0 persists user's preferred height across resizes.
+            property double preferredTimelineHeight:
+                root.workspace.timeline.timelinePanelHeight > 0
+                ? root.workspace.timeline.timelinePanelHeight
+                : -1.0
+            readonly property double clampedTimelineHeight:
+                Math.max(minTimelineHeight,
+                         Math.min(maxTimelineHeight,
+                                  preferredTimelineHeight > 0 ? preferredTimelineHeight : defaultTimelineHeight))
+
+            Connections {
+                target: root.workspace.timeline
+                function onTimelinePanelHeightChanged() {
+                    mainWorkspaceColumn.preferredTimelineHeight =
+                        root.workspace.timeline.timelinePanelHeight > 0
+                        ? root.workspace.timeline.timelinePanelHeight
+                        : -1.0
                 }
             }
 
             // Upper Studio Workspace (Left Icon Rail + Browser | Center Viewport | Scopes | Right Inspector)
             SplitView {
-                SplitView.fillWidth: true
-                SplitView.preferredHeight: Math.round(root.height * 0.57)
-                SplitView.minimumHeight: 260
+                id: upperWorkspaceSplit
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+                Layout.minimumHeight: mainWorkspaceColumn.minUpperHeight
                 orientation: Qt.Horizontal
 
                 handle: Item {
@@ -388,11 +407,92 @@ Window {
                 }
             }
 
+            // Resizable Top Border Handle for Timeline Panel (hover highlight, SplitVCursor, double-click reset)
+            Item {
+                id: timelineResizeHandle
+                objectName: "timelineResizeHandle"
+                Layout.fillWidth: true
+                Layout.preferredHeight: mainWorkspaceColumn.handleHeight
+                z: 20
+
+                Rectangle {
+                    anchors.fill: parent
+                    anchors.topMargin: 1
+                    anchors.bottomMargin: 1
+                    color: (timelineResizeMouse.containsMouse || timelineResizeMouse.pressed)
+                           ? Theme.accentSubtle
+                           : "transparent"
+                }
+
+                Rectangle {
+                    anchors.verticalCenter: parent.verticalCenter
+                    width: parent.width
+                    height: (timelineResizeMouse.containsMouse || timelineResizeMouse.pressed) ? 2 : 1
+                    color: (timelineResizeMouse.containsMouse || timelineResizeMouse.pressed)
+                           ? Theme.accent
+                           : Theme.borderSubtle
+                }
+
+                MouseArea {
+                    id: timelineResizeMouse
+                    objectName: "timelineResizeMouse"
+                    anchors.fill: parent
+                    hoverEnabled: true
+                    preventStealing: true
+                    cursorShape: Qt.SplitVCursor
+
+                    property double pressSceneY: 0.0
+                    property double pressHeight: 0.0
+                    property bool moved: false
+                    property bool justReset: false
+
+                    onPressed: function(mouse) {
+                        var pt = timelineResizeMouse.mapToItem(mainWorkspaceColumn, 0, mouse.y)
+                        pressSceneY = pt.y
+                        pressHeight = mainWorkspaceColumn.clampedTimelineHeight
+                        moved = false
+                        justReset = false
+                    }
+                    onPositionChanged: function(mouse) {
+                        if (!pressed || justReset) return
+                        var pt = timelineResizeMouse.mapToItem(mainWorkspaceColumn, 0, mouse.y)
+                        var dy = pt.y - pressSceneY
+                        if (Math.abs(dy) >= 1.0) moved = true
+                        var nextH = Math.max(mainWorkspaceColumn.minTimelineHeight,
+                                             Math.min(mainWorkspaceColumn.maxTimelineHeight, pressHeight - dy))
+                        mainWorkspaceColumn.preferredTimelineHeight = nextH
+                    }
+                    onDoubleClicked: function(mouse) {
+                        void(mouse)
+                        justReset = true
+                        moved = false
+                        mainWorkspaceColumn.preferredTimelineHeight = -1.0
+                        root.workspace.timeline.resetTimelinePanelHeight()
+                    }
+                    onReleased: function(mouse) {
+                        void(mouse)
+                        if (!justReset && moved) {
+                            root.workspace.timeline.setTimelinePanelHeight(
+                                mainWorkspaceColumn.clampedTimelineHeight)
+                        }
+                        moved = false
+                        justReset = false
+                    }
+                    onCanceled: {
+                        moved = false
+                        justReset = false
+                    }
+                }
+            }
+
             // Lower Virtualized Multi-Track Timeline + Optional Docked Curve Editor / Audio Mixer
             SplitView {
-                SplitView.fillWidth: true
-                SplitView.fillHeight: true
-                SplitView.minimumHeight: 210
+                id: lowerTimelineSplit
+                objectName: "lowerTimelineSplit"
+                Layout.fillWidth: true
+                Layout.preferredHeight: Math.round(mainWorkspaceColumn.clampedTimelineHeight)
+                Layout.minimumHeight: mainWorkspaceColumn.minTimelineHeight
+                Layout.fillHeight: false
                 orientation: Qt.Horizontal
 
                 handle: Item {
@@ -406,6 +506,7 @@ Window {
                 }
 
                 TimelinePanel {
+                    objectName: "timelinePanel"
                     SplitView.fillWidth: true
                     SplitView.minimumWidth: 420
                     workspace: root.workspace
