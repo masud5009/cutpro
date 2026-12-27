@@ -11,6 +11,7 @@
 #include <QImage>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QKeyEvent>
 #include <QMouseEvent>
 #include <QQmlApplicationEngine>
 #include <QQmlComponent>
@@ -396,6 +397,182 @@ Window {
     EXPECT_FALSE(detachedCluster->isVisible());
 
     mainWin.reset();
+    engine.reset();
+    workspace->shutdown();
+}
+
+TEST_F(PopoutPreviewTest, DoubleClickTextBoxEditsInlineOnViewport) {
+    QTemporaryDir dataDir;
+    ASSERT_TRUE(dataDir.isValid());
+    auto workspace = std::make_unique<AppWorkspace>(std::filesystem::path(dataDir.path().toStdWString()));
+    auto* tl = workspace->timeline();
+    auto* insp = workspace->inspector();
+    auto* proj = workspace->project();
+    auto* pb = workspace->playback();
+
+    ASSERT_TRUE(tl->addTextClip(QStringLiteral("Initial Title"), 0.0, 3.0));
+    const QString textClipId = tl->selectedClipId();
+    ASSERT_FALSE(textClipId.isEmpty());
+    ASSERT_TRUE(tl->addTextClip(QStringLiteral("Other Title"), 4.0, 2.0));
+    const QString otherClipId = tl->selectedClipId();
+    ASSERT_FALSE(otherClipId.isEmpty());
+    tl->selectClip(textClipId);
+    pb->seekSeconds(0.5);
+    EXPECT_EQ(insp->textContent(), QStringLiteral("Initial Title"));
+
+    auto engine = std::make_unique<QQmlApplicationEngine>();
+    engine->addImportPath(sSharedQmlDir_->path());
+
+    const QString hostQml = QStringLiteral(R"(
+import QtQuick
+import QtQuick.Window
+import CutPro.App
+
+Window {
+    id: host
+    required property var workspace
+    width: 960
+    height: 600
+    visible: true
+    color: "#111318"
+
+    ViewportPanel {
+        objectName: "viewportPanel"
+        anchors.fill: parent
+        workspace: host.workspace
+    }
+}
+)");
+
+    const QString hostPath = sSharedQmlDir_->path() + QStringLiteral("/host_inline_text.qml");
+    QFile hostFile(hostPath);
+    ASSERT_TRUE(hostFile.open(QIODevice::WriteOnly | QIODevice::Text | QIODevice::Truncate));
+    hostFile.write(hostQml.toUtf8());
+    hostFile.close();
+
+    QStringList qmlWarnings;
+    QObject::connect(engine.get(), &QQmlEngine::warnings, engine.get(),
+                     [&](const QList<QQmlError>& warnings) {
+                         for (const auto& w : warnings) {
+                             qmlWarnings.push_back(w.toString());
+                         }
+                     });
+
+    engine->setInitialProperties({{QStringLiteral("workspace"), QVariant::fromValue(workspace.get())}});
+    engine->load(QUrl::fromLocalFile(hostPath));
+    ASSERT_FALSE(engine->rootObjects().isEmpty()) << qmlWarnings.join('\n').toStdString();
+
+    std::unique_ptr<QQuickWindow> win(qobject_cast<QQuickWindow*>(engine->rootObjects().first()));
+    ASSERT_NE(win, nullptr);
+    pumpMs(120);
+
+    auto* viewportPanel = win->findChild<QQuickItem*>(QStringLiteral("viewportPanel"));
+    auto* inlineOverlay = win->findChild<QQuickItem*>(QStringLiteral("inlineTextOverlay"));
+    auto* inlineEdit = win->findChild<QQuickItem*>(QStringLiteral("inlineTextEdit"));
+    ASSERT_NE(viewportPanel, nullptr);
+    ASSERT_NE(inlineOverlay, nullptr);
+    ASSERT_NE(inlineEdit, nullptr);
+    EXPECT_FALSE(inlineOverlay->isVisible());
+
+    // Find the stage area dimensions (`gizmoCanvas` / `inlineTextOverlay` fills `stageContainer`)
+    const double stageW = inlineOverlay->width();
+    const double stageH = inlineOverlay->height();
+    ASSERT_GT(stageW, 100.0);
+    ASSERT_GT(stageH, 100.0);
+
+    const QVariantMap gizmo = insp->computeViewportGizmo(stageW, stageH, 16.0);
+    ASSERT_TRUE(gizmo.value(QStringLiteral("visible")).toBool());
+    const double cx = 0.25 * (gizmo.value(QStringLiteral("tlX")).toDouble() +
+                              gizmo.value(QStringLiteral("trX")).toDouble() +
+                              gizmo.value(QStringLiteral("brX")).toDouble() +
+                              gizmo.value(QStringLiteral("blX")).toDouble());
+    const double cy = 0.25 * (gizmo.value(QStringLiteral("tlY")).toDouble() +
+                              gizmo.value(QStringLiteral("trY")).toDouble() +
+                              gizmo.value(QStringLiteral("brY")).toDouble() +
+                              gizmo.value(QStringLiteral("blY")).toDouble());
+    const QPointF boxCenter = inlineOverlay->mapToScene(QPointF(cx, cy));
+
+    auto doubleClickAt = [&](const QPointF& pt) {
+        sendMouse(*win, QEvent::MouseButtonPress, pt);
+        sendMouse(*win, QEvent::MouseButtonRelease, pt, Qt::LeftButton, Qt::NoButton);
+        sendMouse(*win, QEvent::MouseButtonPress, pt);
+        sendMouse(*win, QEvent::MouseButtonDblClick, pt);
+        sendMouse(*win, QEvent::MouseButtonRelease, pt, Qt::LeftButton, Qt::NoButton);
+        pumpMs(40);
+    };
+
+    auto sendKey = [&](QEvent::Type type, int key, Qt::KeyboardModifiers mods,
+                       const QString& text = {}) {
+        QKeyEvent ev(type, key, mods, text);
+        QCoreApplication::sendEvent(win.get(), &ev);
+        QCoreApplication::processEvents(QEventLoop::AllEvents, 16);
+    };
+
+    // Double-clicking outside the text box does not open inline editing.
+    doubleClickAt(inlineOverlay->mapToScene(QPointF(12.0, 12.0)));
+    EXPECT_FALSE(inlineOverlay->isVisible());
+
+    // Re-select and double-click directly on the text box center.
+    tl->selectClip(textClipId);
+    pumpMs(40);
+    doubleClickAt(boxCenter);
+    ASSERT_TRUE(inlineOverlay->isVisible());
+    EXPECT_TRUE(inlineEdit->property("activeFocus").toBool());
+    EXPECT_EQ(inlineEdit->property("text").toString(), QStringLiteral("Initial Title"));
+
+    const QString outDir = qEnvironmentVariable("CUTPRO_SAVE_POPOUT_DIR");
+    if (!outDir.isEmpty()) {
+        QDir().mkpath(outDir);
+        pumpMs(80);
+        EXPECT_TRUE(win->grabWindow().save(outDir + QStringLiteral("/inline_text_editor.png")));
+    }
+
+    // Type replacement text with a newline (selected text is replaced immediately).
+    sendKey(QEvent::KeyPress, Qt::Key_H, Qt::NoModifier, QStringLiteral("H"));
+    sendKey(QEvent::KeyRelease, Qt::Key_H, Qt::NoModifier, QStringLiteral("H"));
+    sendKey(QEvent::KeyPress, Qt::Key_I, Qt::NoModifier, QStringLiteral("i"));
+    sendKey(QEvent::KeyRelease, Qt::Key_I, Qt::NoModifier, QStringLiteral("i"));
+    sendKey(QEvent::KeyPress, Qt::Key_Return, Qt::NoModifier, QStringLiteral("\r"));
+    sendKey(QEvent::KeyRelease, Qt::Key_Return, Qt::NoModifier, QStringLiteral("\r"));
+    sendKey(QEvent::KeyPress, Qt::Key_B, Qt::NoModifier, QStringLiteral("B"));
+    sendKey(QEvent::KeyRelease, Qt::Key_B, Qt::NoModifier, QStringLiteral("B"));
+    sendKey(QEvent::KeyPress, Qt::Key_D, Qt::NoModifier, QStringLiteral("d"));
+    sendKey(QEvent::KeyRelease, Qt::Key_D, Qt::NoModifier, QStringLiteral("d"));
+    pumpMs(40);
+    EXPECT_EQ(insp->textContent(), QStringLiteral("Hi\nBd"));
+
+    // Escape finishes editing and keeps the updated text.
+    sendKey(QEvent::KeyPress, Qt::Key_Escape, Qt::NoModifier);
+    sendKey(QEvent::KeyRelease, Qt::Key_Escape, Qt::NoModifier);
+    pumpMs(40);
+    EXPECT_FALSE(inlineOverlay->isVisible());
+    EXPECT_FALSE(inlineEdit->property("activeFocus").toBool());
+    EXPECT_EQ(insp->textContent(), QStringLiteral("Hi\nBd"));
+
+    // One undo reverts the inline edit cleanly.
+    proj->undo();
+    pumpMs(40);
+    EXPECT_EQ(insp->textContent(), QStringLiteral("Initial Title"));
+
+    // Clicking outside the box while editing closes it.
+    doubleClickAt(boxCenter);
+    ASSERT_TRUE(inlineOverlay->isVisible());
+    const QPointF outsidePt = inlineOverlay->mapToScene(QPointF(12.0, 12.0));
+    sendMouse(*win, QEvent::MouseButtonPress, outsidePt);
+    sendMouse(*win, QEvent::MouseButtonRelease, outsidePt, Qt::LeftButton, Qt::NoButton);
+    pumpMs(40);
+    EXPECT_FALSE(inlineOverlay->isVisible());
+
+    // Selecting another clip while editing closes it.
+    doubleClickAt(boxCenter);
+    ASSERT_TRUE(inlineOverlay->isVisible());
+    tl->selectClip(otherClipId);
+    pumpMs(40);
+    EXPECT_FALSE(inlineOverlay->isVisible());
+
+    EXPECT_TRUE(qmlWarnings.isEmpty()) << qmlWarnings.join('\n').toStdString();
+
+    win.reset();
     engine.reset();
     workspace->shutdown();
 }

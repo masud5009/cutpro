@@ -166,18 +166,126 @@ Rectangle {
             readonly property double fitW: (padW / padH > effectiveAspect) ? (padH * effectiveAspect) : padW
             readonly property double fitH: (padW / padH > effectiveAspect) ? padH : (padW / effectiveAspect)
 
-            onWidthChanged: gizmoCanvas.requestPaint()
-            onHeightChanged: gizmoCanvas.requestPaint()
+            property bool inlineEditingText: false
+            property string inlineEditClipId: ""
+            property bool inlineSyncingText: false
+            property double inlineCenterX: 0.0
+            property double inlineCenterY: 0.0
+            property double inlineBoxW: 180.0
+            property double inlineBoxH: 48.0
+            property double inlineRotationDeg: 0.0
+
+            function isDarkHexColor(hex) {
+                var s = String(hex || "").trim()
+                if (s.length === 7 && s.charAt(0) === "#") {
+                    var r = parseInt(s.slice(1, 3), 16)
+                    var gr = parseInt(s.slice(3, 5), 16)
+                    var b = parseInt(s.slice(5, 7), 16)
+                    if (!isNaN(r) && !isNaN(gr) && !isNaN(b)) {
+                        return (0.299 * r + 0.587 * gr + 0.114 * b) < 88
+                    }
+                }
+                return false
+            }
+
+            function syncInlineTextGeometry() {
+                var g = panel.workspace.inspector.computeViewportGizmo(
+                    stageContainer.width, stageContainer.height, stageContainer.stageMarginPx)
+                if (!g || !g.visible || Boolean(g.locked)) {
+                    return false
+                }
+                stageContainer.inlineCenterX = 0.25 * (g.tlX + g.trX + g.brX + g.blX)
+                stageContainer.inlineCenterY = 0.25 * (g.tlY + g.trY + g.brY + g.blY)
+                stageContainer.inlineBoxW = Math.hypot(g.trX - g.tlX, g.trY - g.tlY)
+                stageContainer.inlineBoxH = Math.hypot(g.blX - g.tlX, g.blY - g.tlY)
+                stageContainer.inlineRotationDeg = Number(g.rotationDegrees || 0.0)
+                return true
+            }
+
+            function startInlineTextEdit() {
+                if (stageContainer.dualActive || !panel.workspace.inspector.isTextClip) return
+                if (panel.workspace.playback.isPlaying) {
+                    panel.workspace.playback.pause()
+                }
+                if (!stageContainer.syncInlineTextGeometry()) return
+                stageContainer.inlineEditClipId = panel.workspace.timeline.selectedClipId
+                stageContainer.inlineSyncingText = true
+                inlineTextEdit.text = panel.workspace.inspector.textContent
+                stageContainer.inlineSyncingText = false
+                stageContainer.inlineEditingText = true
+                inlineTextEdit.forceActiveFocus()
+                inlineTextEdit.selectAll()
+                gizmoCanvas.requestPaint()
+            }
+
+            function endInlineTextEdit() {
+                if (!stageContainer.inlineEditingText) return
+                stageContainer.inlineEditingText = false
+                stageContainer.inlineEditClipId = ""
+                if (inlineTextEdit.activeFocus) {
+                    stageContainer.forceActiveFocus()
+                }
+                gizmoCanvas.requestPaint()
+            }
+
+            onDualActiveChanged: {
+                if (dualActive) endInlineTextEdit()
+            }
+            onWidthChanged: {
+                gizmoCanvas.requestPaint()
+                if (inlineEditingText) syncInlineTextGeometry()
+            }
+            onHeightChanged: {
+                gizmoCanvas.requestPaint()
+                if (inlineEditingText) syncInlineTextGeometry()
+            }
 
             Connections {
                 target: panel.workspace.inspector
-                function onClipChanged() { gizmoCanvas.requestPaint() }
+                function onClipChanged() {
+                    gizmoCanvas.requestPaint()
+                    if (!stageContainer.inlineEditingText) return
+                    if (!panel.workspace.inspector.isTextClip ||
+                        panel.workspace.timeline.selectedClipId !== stageContainer.inlineEditClipId) {
+                        stageContainer.endInlineTextEdit()
+                        return
+                    }
+                    if (!stageContainer.syncInlineTextGeometry()) {
+                        stageContainer.endInlineTextEdit()
+                        return
+                    }
+                    if (inlineTextEdit.text !== panel.workspace.inspector.textContent) {
+                        stageContainer.inlineSyncingText = true
+                        inlineTextEdit.text = panel.workspace.inspector.textContent
+                        stageContainer.inlineSyncingText = false
+                    }
+                }
                 function onMotionPathChanged() { gizmoCanvas.requestPaint() }
             }
             Connections {
+                target: panel.workspace.timeline
+                function onSelectionChanged() {
+                    if (stageContainer.inlineEditingText &&
+                        panel.workspace.timeline.selectedClipId !== stageContainer.inlineEditClipId) {
+                        stageContainer.endInlineTextEdit()
+                    }
+                }
+            }
+            Connections {
                 target: panel.workspace.playback
-                function onPlayheadChanged() { gizmoCanvas.requestPaint() }
-                function onSequenceAspectChanged() { gizmoCanvas.requestPaint() }
+                function onPlayheadChanged() {
+                    gizmoCanvas.requestPaint()
+                    if (stageContainer.inlineEditingText) stageContainer.syncInlineTextGeometry()
+                }
+                function onSequenceAspectChanged() {
+                    gizmoCanvas.requestPaint()
+                    if (stageContainer.inlineEditingText) stageContainer.syncInlineTextGeometry()
+                }
+                function onPlaybackStateChanged(playing) {
+                    if (playing && stageContainer.inlineEditingText) {
+                        stageContainer.endInlineTextEdit()
+                    }
+                }
             }
             Connections {
                 target: panel.workspace.masks
@@ -633,7 +741,8 @@ Rectangle {
                 anchors.fill: parent
                 visible: (panel.workspace.inspector.isVisualClip ||
                           (panel.workspace.masks.overlayMode > 0 && panel.workspace.masks.canMaskSelectedClip)) &&
-                         !stageContainer.dualActive
+                         !stageContainer.dualActive &&
+                         !stageContainer.inlineEditingText
 
                 onPaint: {
                     var ctx = getContext("2d")
@@ -1273,10 +1382,173 @@ Rectangle {
                             }
                         }
                     }
+                    if (!panel.workspace.vfx.eyedropperActive &&
+                        panel.workspace.masks.overlayMode === 0 &&
+                        panel.workspace.videoTools.marking === 0 &&
+                        panel.workspace.inspector.isTextClip) {
+                        var textHit = panel.workspace.inspector.hitTestViewportGizmo(
+                            mouse.x, mouse.y,
+                            stageContainer.width, stageContainer.height, stageContainer.stageMarginPx)
+                        if (textHit === 1) {
+                            activeHandle = 0
+                            activeWaypointIdx = -1
+                            stageContainer.startInlineTextEdit()
+                            return
+                        }
+                    }
                     if (panel.isPopout && !panel.workspace.vfx.eyedropperActive &&
                         panel.workspace.masks.overlayMode === 0 &&
                         panel.workspace.videoTools.marking === 0) {
                         panel.requestToggleFullScreen()
+                    }
+                }
+            }
+
+            // Inline text editor opened directly on top of a text clip box on double-click
+            Item {
+                id: inlineTextOverlay
+                objectName: "inlineTextOverlay"
+                anchors.fill: parent
+                visible: stageContainer.inlineEditingText && !stageContainer.dualActive
+                z: 30
+
+                // Clicking anywhere outside the box commits/finishes inline text editing
+                MouseArea {
+                    id: inlineDismissArea
+                    anchors.fill: parent
+                    onPressed: stageContainer.endInlineTextEdit()
+                }
+
+                Rectangle {
+                    id: inlineTextBox
+                    objectName: "inlineTextBox"
+                    readonly property double maxW: Math.max(120.0, stageContainer.width - 24.0)
+                    readonly property double maxH: Math.max(44.0, stageContainer.height - 24.0)
+                    readonly property double desiredW: Math.max(176.0, stageContainer.inlineBoxW + 40.0)
+                    readonly property double desiredH: Math.max(46.0, stageContainer.inlineBoxH + 14.0,
+                                                                inlineTextEdit.contentHeight + 18.0)
+                    readonly property bool lightBackdrop: stageContainer.isDarkHexColor(
+                        panel.workspace.inspector.textFillColor)
+
+                    width: Math.min(maxW, desiredW)
+                    height: Math.min(maxH, desiredH)
+                    x: Math.max(12.0, Math.min(stageContainer.width - width - 12.0,
+                                               stageContainer.inlineCenterX - width * 0.5))
+                    y: Math.max(12.0, Math.min(stageContainer.height - height - 12.0,
+                                               stageContainer.inlineCenterY - height * 0.5))
+                    rotation: stageContainer.inlineRotationDeg
+                    radius: Theme.radiusControl
+                    color: lightBackdrop ? "#EBEEF2F7" : "#E60D1117"
+                    border.width: 1.5
+                    border.color: Theme.accent
+
+                    // Keep clicks inside the editor box from dismissing it
+                    MouseArea {
+                        anchors.fill: parent
+                        onPressed: function(mouse) {
+                            mouse.accepted = true
+                            inlineTextEdit.forceActiveFocus()
+                        }
+                    }
+
+                    TextEdit {
+                        id: inlineTextEdit
+                        objectName: "inlineTextEdit"
+                        x: 14
+                        y: 9
+                        width: Math.max(20, inlineTextBox.width - 28)
+                        height: Math.max(22, inlineTextBox.height - 18)
+                        wrapMode: TextEdit.Wrap
+                        selectByMouse: true
+                        verticalAlignment: TextEdit.AlignVCenter
+                        horizontalAlignment: {
+                            var a = panel.workspace.inspector.textAlignment
+                            if (a === 0) return TextEdit.AlignLeft
+                            if (a === 2) return TextEdit.AlignRight
+                            return TextEdit.AlignHCenter
+                        }
+                        color: {
+                            var c = String(panel.workspace.inspector.textFillColor || "").trim()
+                            return c.length === 7 && c.charAt(0) === "#" ? c : "#FFFFFF"
+                        }
+                        selectionColor: Theme.accent
+                        selectedTextColor: "#FFFFFF"
+                        font.family: panel.workspace.inspector.fontFamily.length > 0
+                                     ? panel.workspace.inspector.fontFamily
+                                     : Theme.fontUi
+                        font.pixelSize: Math.max(
+                            12,
+                            Math.min(84, Math.round(panel.workspace.inspector.fontSize *
+                                                    (stageContainer.fitH / 1080.0) *
+                                                    Math.max(0.25, panel.workspace.inspector.scale))))
+                        font.bold: panel.workspace.inspector.bold
+                        font.italic: panel.workspace.inspector.italic
+                        clip: true
+
+                        onTextChanged: {
+                            if (!stageContainer.inlineEditingText || stageContainer.inlineSyncingText) return
+                            if (text !== panel.workspace.inspector.textContent) {
+                                panel.workspace.inspector.textContent = text
+                            }
+                        }
+
+                        Keys.onEscapePressed: function(event) {
+                            event.accepted = true
+                            stageContainer.endInlineTextEdit()
+                        }
+
+                        Keys.onPressed: function(event) {
+                            if ((event.key === Qt.Key_Return || event.key === Qt.Key_Enter) &&
+                                (event.modifiers & Qt.ControlModifier)) {
+                                event.accepted = true
+                                stageContainer.endInlineTextEdit()
+                            }
+                        }
+                    }
+                }
+
+                // Compact unrotated hint + Done pill below (or above if near the bottom edge)
+                Rectangle {
+                    id: inlineTextHint
+                    readonly property double belowY: inlineTextBox.y + inlineTextBox.height + 8.0
+                    readonly property bool placeAbove: (belowY + height) > (stageContainer.height - 8.0)
+
+                    x: Math.max(8.0, Math.min(stageContainer.width - width - 8.0,
+                                              inlineTextBox.x + (inlineTextBox.width - width) * 0.5))
+                    y: placeAbove
+                       ? Math.max(8.0, inlineTextBox.y - height - 8.0)
+                       : Math.min(stageContainer.height - height - 8.0, belowY)
+                    width: inlineHintRow.implicitWidth + 16
+                    height: 30
+                    radius: Theme.radiusControl
+                    color: "#EB12151C"
+                    border.color: Theme.borderStrong
+                    border.width: 1
+
+                    RowLayout {
+                        id: inlineHintRow
+                        anchors.centerIn: parent
+                        spacing: 8
+
+                        Text {
+                            Layout.alignment: Qt.AlignVCenter
+                            text: "Enter new line  ·  Esc done"
+                            color: Theme.textSecondary
+                            font.family: Theme.fontUi
+                            font.pixelSize: Theme.sizeMicro
+                        }
+
+                        StudioButton {
+                            objectName: "inlineTextDoneBtn"
+                            Layout.alignment: Qt.AlignVCenter
+                            controlHeight: 22
+                            topPadding: 0
+                            bottomPadding: 0
+                            fontPixelSize: Theme.sizeMicro
+                            primary: true
+                            text: "Done"
+                            onClicked: stageContainer.endInlineTextEdit()
+                        }
                     }
                 }
             }
