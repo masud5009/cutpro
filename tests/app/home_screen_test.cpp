@@ -1,0 +1,314 @@
+#include "app_workspace.h"
+#include "viewport/video_viewport_item.h"
+
+#include <gtest/gtest.h>
+
+#include <QCoreApplication>
+#include <QDir>
+#include <QElapsedTimer>
+#include <QFile>
+#include <QImage>
+#include <QMouseEvent>
+#include <QQmlApplicationEngine>
+#include <QQuickItem>
+#include <QQuickStyle>
+#include <QQuickWindow>
+#include <QTemporaryDir>
+
+#include <filesystem>
+#include <functional>
+#include <memory>
+
+namespace cutpro::app {
+namespace {
+
+void pumpMs(int ms) {
+    QElapsedTimer timer;
+    timer.start();
+    while (timer.elapsed() < ms) {
+        QCoreApplication::processEvents(QEventLoop::AllEvents, 16);
+    }
+}
+
+bool pumpUntil(const std::function<bool()>& pred, int timeoutMs = 4000) {
+    QElapsedTimer timer;
+    timer.start();
+    while (timer.elapsed() < timeoutMs) {
+        if (pred()) {
+            return true;
+        }
+        QCoreApplication::processEvents(QEventLoop::AllEvents, 16);
+    }
+    return pred();
+}
+
+void copyDirRecursive(const QString& src, const QString& dst) {
+    QDir srcDir(src);
+    QDir().mkpath(dst);
+    for (const QFileInfo& info :
+         srcDir.entryInfoList(QDir::Dirs | QDir::Files | QDir::NoDotAndDotDot)) {
+        const QString target = dst + QLatin1Char('/') + info.fileName();
+        if (info.isDir()) {
+            copyDirRecursive(info.filePath(), target);
+        } else {
+            QFile::copy(info.filePath(), target);
+        }
+    }
+}
+
+void stripQmlDirPrefer(const QString& path) {
+    QFile f(path);
+    if (!f.open(QIODevice::ReadOnly | QIODevice::Text)) {
+        return;
+    }
+    const QString text = QString::fromUtf8(f.readAll());
+    f.close();
+    QString out;
+    for (const QString& line : text.split(QLatin1Char('\n'))) {
+        if (line.startsWith(QStringLiteral("prefer ")) ||
+            line.startsWith(QStringLiteral("typeinfo "))) {
+            continue;
+        }
+        out += line + QLatin1Char('\n');
+    }
+    if (f.open(QIODevice::WriteOnly | QIODevice::Text | QIODevice::Truncate)) {
+        f.write(out.toUtf8());
+    }
+}
+
+void sendClick(QQuickWindow& win, const QPointF& scenePos) {
+    QMouseEvent press(QEvent::MouseButtonPress, scenePos, win.mapToGlobal(scenePos.toPoint()),
+                      Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+    QCoreApplication::sendEvent(&win, &press);
+    QCoreApplication::processEvents(QEventLoop::AllEvents, 16);
+    QMouseEvent release(QEvent::MouseButtonRelease, scenePos, win.mapToGlobal(scenePos.toPoint()),
+                        Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+    QCoreApplication::sendEvent(&win, &release);
+    QCoreApplication::processEvents(QEventLoop::AllEvents, 16);
+}
+
+class HomeScreenTest : public ::testing::Test {
+protected:
+    static inline std::unique_ptr<QTemporaryDir> sSharedQmlDir_;
+    static inline bool sVideoItemRegistered_ = false;
+
+    static void SetUpTestSuite() {
+        QQuickStyle::setStyle(QStringLiteral("Basic"));
+        if (!sVideoItemRegistered_) {
+            qmlRegisterType<VideoViewportItem>("CutPro.App", 1, 0, "VideoViewportItem");
+            sVideoItemRegistered_ = true;
+        }
+        sSharedQmlDir_ = std::make_unique<QTemporaryDir>();
+        ASSERT_TRUE(sSharedQmlDir_->isValid());
+        const QString dstMod = sSharedQmlDir_->path() + QStringLiteral("/CutPro/App");
+        copyDirRecursive(QStringLiteral(CUTPRO_QML_IMPORT_DIR "/CutPro/App"), dstMod);
+        stripQmlDirPrefer(dstMod + QStringLiteral("/qmldir"));
+    }
+
+    static void TearDownTestSuite() {
+        sSharedQmlDir_.reset();
+    }
+};
+
+TEST_F(HomeScreenTest, RecentProjectsRecordPersistDeduplicateAndDetectMissing) {
+    QTemporaryDir dataDir;
+    QTemporaryDir projDir;
+    ASSERT_TRUE(dataDir.isValid());
+    ASSERT_TRUE(projDir.isValid());
+    const std::filesystem::path appData(dataDir.path().toStdWString());
+    const QString projA = projDir.path() + QStringLiteral("/Reel One.cutpro");
+    const QString projB = projDir.path() + QStringLiteral("/Travel Vlog.cutpro");
+
+    {
+        AppWorkspace ws(appData);
+        auto* proj = ws.project();
+        auto* recent = ws.recentProjects();
+        ASSERT_TRUE(pumpUntil([&]() { return recent->loaded(); }));
+        EXPECT_EQ(recent->count(), 0);
+
+        proj->newProjectWithPreset(QStringLiteral("Reel One"), QStringLiteral("9x16_1080p"));
+        EXPECT_FALSE(proj->isDirty());
+        EXPECT_EQ(proj->sequenceWidth(), 1080);
+        EXPECT_EQ(proj->sequenceHeight(), 1920);
+        EXPECT_EQ(proj->sequenceAspectLabel(), QStringLiteral("9:16"));
+        ASSERT_TRUE(proj->saveProjectAsPath(projA));
+        EXPECT_EQ(recent->count(), 1);
+
+        proj->newProjectWithPreset(QStringLiteral("Travel Vlog"), QStringLiteral("16x9_4k"));
+        EXPECT_EQ(proj->sequenceWidth(), 3840);
+        EXPECT_EQ(proj->sequenceHeight(), 2160);
+        ASSERT_TRUE(proj->saveProjectAsPath(projB));
+        ASSERT_EQ(recent->count(), 2);
+
+        // Most recently saved appears first.
+        EXPECT_EQ(recent->items().at(0).toMap().value(QStringLiteral("name")).toString(),
+                  QStringLiteral("Travel Vlog"));
+        EXPECT_EQ(recent->items().at(1).toMap().value(QStringLiteral("name")).toString(),
+                  QStringLiteral("Reel One"));
+
+        // Re-opening A moves it to the top without duplicating it.
+        ASSERT_TRUE(proj->openProjectPath(projA));
+        ASSERT_EQ(recent->count(), 2);
+        EXPECT_EQ(recent->items().at(0).toMap().value(QStringLiteral("name")).toString(),
+                  QStringLiteral("Reel One"));
+
+        // Cap enforcement at kMaxRecentProjects.
+        for (int i = 0; i < RecentProjectsController::kMaxRecentProjects + 5; ++i) {
+            recent->recordProject(
+                projDir.path() + QStringLiteral("/Extra_%1.cutpro").arg(i),
+                QStringLiteral("Extra %1").arg(i),
+                1920, 1080, QStringLiteral("16:9"), 12.0);
+        }
+        EXPECT_EQ(recent->count(), RecentProjectsController::kMaxRecentProjects);
+        // Put A & B back at the top for the restart check.
+        recent->recordProject(projB, QStringLiteral("Travel Vlog"), 3840, 2160,
+                              QStringLiteral("16:9"), 95.0);
+        recent->recordProject(projA, QStringLiteral("Reel One"), 1080, 1920,
+                              QStringLiteral("9:16"), 42.0);
+        recent->flush();
+        ws.shutdown();
+    }
+
+    // Delete projB on disk to verify missing detection after reload.
+    ASSERT_TRUE(QFile::remove(projB));
+
+    {
+        AppWorkspace ws(appData);
+        auto* recent = ws.recentProjects();
+        ASSERT_TRUE(pumpUntil([&]() { return recent->loaded() && recent->count() > 0; }));
+        EXPECT_EQ(recent->items().at(0).toMap().value(QStringLiteral("name")).toString(),
+                  QStringLiteral("Reel One"));
+        EXPECT_EQ(recent->items().at(1).toMap().value(QStringLiteral("name")).toString(),
+                  QStringLiteral("Travel Vlog"));
+
+        ASSERT_TRUE(pumpUntil([&]() {
+            const auto list = recent->items();
+            return list.size() >= 2 &&
+                   list.at(0).toMap().value(QStringLiteral("exists")).toBool() &&
+                   !list.at(1).toMap().value(QStringLiteral("exists")).toBool();
+        }));
+
+        // Remove does not delete the project file on disk.
+        recent->remove(projA);
+        EXPECT_TRUE(QFile::exists(projA));
+
+        recent->clearAll();
+        EXPECT_EQ(recent->count(), 0);
+        EXPECT_TRUE(QFile::exists(projA));
+        recent->flush();
+        ws.shutdown();
+    }
+}
+
+TEST_F(HomeScreenTest, HomeScreenRendersEmptyAndPopulatedAndTriggersCreate) {
+    QTemporaryDir dataDir;
+    QTemporaryDir projDir;
+    ASSERT_TRUE(dataDir.isValid());
+    ASSERT_TRUE(projDir.isValid());
+    const std::filesystem::path appData(dataDir.path().toStdWString());
+    auto ws = std::make_unique<AppWorkspace>(appData);
+    ASSERT_TRUE(pumpUntil([&]() { return ws->recentProjects()->loaded(); }));
+
+    auto engine = std::make_unique<QQmlApplicationEngine>();
+    engine->addImportPath(sSharedQmlDir_->path());
+
+    const QString hostQml = QStringLiteral(R"(
+import QtQuick
+import QtQuick.Window
+import CutPro.App
+
+Window {
+    id: host
+    required property var workspace
+    property string lastCreatedPreset: ""
+    property string lastOpenedPath: ""
+    property int openDialogCount: 0
+    width: 1280
+    height: 780
+    visible: true
+    color: "#0B0D11"
+
+    HomeScreen {
+        anchors.fill: parent
+        workspace: host.workspace
+        onRequestCreateProject: function(presetId) { host.lastCreatedPreset = presetId }
+        onRequestOpenProjectDialog: host.openDialogCount += 1
+        onRequestOpenRecentProject: function(p) { host.lastOpenedPath = p }
+    }
+}
+)");
+
+    const QString hostPath = sSharedQmlDir_->path() + QStringLiteral("/host_home_screen.qml");
+    QFile hostFile(hostPath);
+    ASSERT_TRUE(hostFile.open(QIODevice::WriteOnly | QIODevice::Text | QIODevice::Truncate));
+    hostFile.write(hostQml.toUtf8());
+    hostFile.close();
+
+    QStringList qmlWarnings;
+    QObject::connect(engine.get(), &QQmlEngine::warnings, engine.get(),
+                     [&](const QList<QQmlError>& warnings) {
+                         for (const auto& w : warnings) {
+                             qmlWarnings.push_back(w.toString());
+                         }
+                     });
+
+    engine->setInitialProperties({{QStringLiteral("workspace"), QVariant::fromValue(ws.get())}});
+    engine->load(QUrl::fromLocalFile(hostPath));
+    ASSERT_FALSE(engine->rootObjects().isEmpty()) << qmlWarnings.join('\n').toStdString();
+
+    std::unique_ptr<QQuickWindow> win(qobject_cast<QQuickWindow*>(engine->rootObjects().first()));
+    ASSERT_NE(win, nullptr);
+    pumpMs(100);
+
+    auto* emptyState = win->findChild<QQuickItem*>(QStringLiteral("homeEmptyState"));
+    auto* createCard = win->findChild<QQuickItem*>(QStringLiteral("homeCreateProjectCard"));
+    auto* openCard = win->findChild<QQuickItem*>(QStringLiteral("homeOpenProjectCard"));
+    ASSERT_NE(emptyState, nullptr);
+    ASSERT_NE(createCard, nullptr);
+    ASSERT_NE(openCard, nullptr);
+    EXPECT_TRUE(emptyState->isVisible());
+
+    // Add recent projects and verify cards replace the empty state.
+    const QString existingPath = projDir.path() + QStringLiteral("/Summer Edit.cutpro");
+    ws->project()->newProjectWithPreset(QStringLiteral("Summer Edit"), QStringLiteral("16x9_1080p"));
+    ASSERT_TRUE(ws->project()->saveProjectAsPath(existingPath));
+    ws->recentProjects()->recordProject(
+        projDir.path() + QStringLiteral("/Instagram Reel.cutpro"),
+        QStringLiteral("Instagram Reel"),
+        1080, 1920, QStringLiteral("9:16"), 38.0);
+    ws->recentProjects()->recordProject(
+        projDir.path() + QStringLiteral("/Product Square.cutpro"),
+        QStringLiteral("Product Square"),
+        1080, 1080, QStringLiteral("1:1"), 15.0);
+    ws->recentProjects()->recordProject(
+        projDir.path() + QStringLiteral("/Client Film 4K.cutpro"),
+        QStringLiteral("Client Film 4K"),
+        3840, 2160, QStringLiteral("16:9"), 186.0);
+    ws->recentProjects()->refresh();
+    pumpMs(150);
+    EXPECT_FALSE(emptyState->isVisible());
+
+    const QString outDir = qEnvironmentVariable("CUTPRO_SAVE_HOME_DIR");
+    if (!outDir.isEmpty()) {
+        QDir().mkpath(outDir);
+        pumpMs(80);
+        EXPECT_TRUE(win->grabWindow().save(outDir + QStringLiteral("/home_screen.png")));
+    }
+
+    // Clicking Create New Project card emits the chosen preset.
+    sendClick(*win, createCard->mapToScene(QPointF(createCard->width() - 32, createCard->height() * 0.5)));
+    EXPECT_EQ(win->property("lastCreatedPreset").toString(), QStringLiteral("16x9_1080p"));
+
+    // Clicking Open Project card emits requestOpenProjectDialog.
+    sendClick(*win, openCard->mapToScene(QPointF(openCard->width() * 0.5, openCard->height() * 0.5)));
+    EXPECT_EQ(win->property("openDialogCount").toInt(), 1);
+
+    EXPECT_TRUE(qmlWarnings.isEmpty()) << qmlWarnings.join('\n').toStdString();
+
+    win.reset();
+    engine.reset();
+    ws->shutdown();
+}
+
+} // namespace
+} // namespace cutpro::app

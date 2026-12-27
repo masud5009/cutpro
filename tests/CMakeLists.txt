@@ -272,6 +272,7 @@ add_executable(cutpro_app_tests
     app/timeline_resize_test.cpp
     app/popout_preview_test.cpp
     app/project_safety_test.cpp
+    app/home_screen_test.cpp
 )
 
 target_compile_definitions(cutpro_app_tests

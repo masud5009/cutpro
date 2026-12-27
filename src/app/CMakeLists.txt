@@ -60,6 +60,8 @@ add_library(cutpro_app_logic STATIC
     controllers/project_controller.cpp
     controllers/project_files_controller.h
     controllers/project_files_controller.cpp
+    controllers/recent_projects_controller.h
+    controllers/recent_projects_controller.cpp
     controllers/scopes_controller.h
     controllers/scopes_controller.cpp
     controllers/share_controller.h
@@ -191,6 +193,7 @@ qt_add_qml_module(cutpro_app
         qml/inspector/TextFontPicker.qml
         qml/inspector/InspectorTransitionView.qml
         qml/Main.qml
+        qml/HomeScreen.qml
         qml/TopBar.qml
         qml/CacheDashboard.qml
         qml/MediaBinPanel.qml

@@ -13,9 +13,13 @@ Window {
     minimumWidth: 1024
     minimumHeight: 660
     visible: true
-    title: "CutPro  —  " + root.workspace.project.projectName + (root.workspace.project.isDirty ? " *" : "")
+    title: root.showingHome
+           ? "CutPro"
+           : ("CutPro  —  " + root.workspace.project.projectName + (root.workspace.project.isDirty ? " *" : ""))
     color: Theme.bgCanvas
 
+    property bool showingHome: true
+    property bool pendingEnterEditorOnOpen: false
     property bool allowCloseDuringExport: false
     property bool allowCloseConfirmed: false
     property string pendingActionKind: ""
@@ -44,6 +48,15 @@ Window {
             root.workspace.project.newProject("Untitled Project")
         } else if (kind === "open") {
             openProjectDialog.open()
+        } else if (kind === "home") {
+            if (root.workspace.playback.isPlaying) {
+                root.workspace.playback.pause()
+            }
+            if (root.workspace.previewWindow.detached) {
+                root.workspace.previewWindow.dock()
+            }
+            root.workspace.recentProjects.refresh()
+            root.showingHome = true
         } else if (kind === "template") {
             if (root.workspace.templates.applyTemplate(tid) && tmusic &&
                 root.workspace.templates.musicId.length > 0) {
@@ -70,6 +83,7 @@ Window {
 
     function unsavedActionSummary() {
         if (pendingActionKind === "close") return "closing CutPro"
+        if (pendingActionKind === "home") return "returning to Home"
         if (pendingActionKind === "new") return "creating a new project"
         if (pendingActionKind === "open") return "opening another project"
         if (pendingActionKind === "template") return "applying template '" + pendingTemplateName + "'"
@@ -93,12 +107,20 @@ Window {
                                                   : "Could not save the project file."
                     fileIoErrorDialog.open()
                 }
-            } else if (operation === "open" && !success) {
-                fileIoErrorDialog.errorTitle = "Open Failed"
-                fileIoErrorDialog.errorBody = errorMessage.length > 0
-                                              ? errorMessage
-                                              : "Could not open the selected project file."
-                fileIoErrorDialog.open()
+            } else if (operation === "open") {
+                if (success) {
+                    if (root.pendingEnterEditorOnOpen) {
+                        root.pendingEnterEditorOnOpen = false
+                        root.showingHome = false
+                    }
+                } else {
+                    root.pendingEnterEditorOnOpen = false
+                    fileIoErrorDialog.errorTitle = "Open Failed"
+                    fileIoErrorDialog.errorBody = errorMessage.length > 0
+                                                  ? errorMessage
+                                                  : "Could not open the selected project file."
+                    fileIoErrorDialog.open()
+                }
             }
         }
     }
@@ -127,7 +149,12 @@ Window {
         title: "Open CutPro Project"
         fileMode: FileDialog.OpenFile
         nameFilters: ["CutPro Project (*.cutpro)", "All Files (*)"]
-        onAccepted: root.workspace.project.openProjectUrlAsync(selectedFile)
+        onAccepted: {
+            root.pendingEnterEditorOnOpen = root.showingHome
+            if (!root.workspace.project.openProjectUrlAsync(selectedFile)) {
+                root.pendingEnterEditorOnOpen = false
+            }
+        }
     }
 
     FileDialog {
@@ -223,7 +250,8 @@ Window {
         delegate: Shortcut {
             required property var modelData
             sequences: modelData.keys
-            enabled: !shortcutsDialog.visible &&
+            enabled: !root.showingHome &&
+                     !shortcutsDialog.visible &&
                      (modelData.worksInText || !root.isTextInputFocused) &&
                      (!modelData.whileMulticam || root.workspace.multicam.viewOpen)
             onActivated: root.runAction(modelData.id)
@@ -232,18 +260,19 @@ Window {
     // Not for the user to change: these finish or leave a drawing tool
     Shortcut {
         sequences: ["Return", "Enter"]
-        enabled: root.workspace.masks.isPenToolActive && !root.isTextInputFocused
+        enabled: !root.showingHome && root.workspace.masks.isPenToolActive && !root.isTextInputFocused
         onActivated: root.workspace.masks.finishPenPath(true)
     }
     Shortcut {
         sequences: ["Return", "Enter"]
-        enabled: root.workspace.videoTools.marking > 0 && !root.isTextInputFocused
+        enabled: !root.showingHome && root.workspace.videoTools.marking > 0 && !root.isTextInputFocused
         onActivated: root.workspace.videoTools.startMarked()
     }
     Shortcut {
         sequence: "Escape"
-        enabled: root.workspace.masks.isPenToolActive || root.workspace.vfx.eyedropperActive ||
-                 root.workspace.videoTools.marking > 0
+        enabled: !root.showingHome &&
+                 (root.workspace.masks.isPenToolActive || root.workspace.vfx.eyedropperActive ||
+                  root.workspace.videoTools.marking > 0)
         onActivated: {
             if (root.workspace.videoTools.marking > 0) {
                 root.workspace.videoTools.cancelMarking()
@@ -255,13 +284,37 @@ Window {
         }
     }
 
+    HomeScreen {
+        anchors.fill: parent
+        visible: root.showingHome
+        workspace: root.workspace
+        onRequestCreateProject: function(canvasPresetId) {
+            root.workspace.project.newProjectWithPreset("Untitled Project", canvasPresetId)
+            root.showingHome = false
+        }
+        onRequestOpenProjectDialog: openProjectDialog.open()
+        onRequestOpenRecentProject: function(filePath) {
+            root.pendingEnterEditorOnOpen = true
+            if (!root.workspace.project.openProjectAsync(filePath)) {
+                root.pendingEnterEditorOnOpen = false
+            }
+        }
+        onRequestRecoverSession: {
+            if (root.workspace.project.recoverFromAutosave()) {
+                root.showingHome = false
+            }
+        }
+    }
+
     ColumnLayout {
         anchors.fill: parent
+        visible: !root.showingHome
         spacing: 0
 
         TopBar {
             Layout.fillWidth: true
             workspace: root.workspace
+            onRequestHome: root.requestGuardedAction("home", "", "", false)
             onRequestNewProject: root.requestGuardedAction("new", "", "", false)
             onRequestOpenProject: root.requestGuardedAction("open", "", "", false)
             onRequestSaveProjectAs: saveProjectAsDialog.open()
@@ -558,7 +611,7 @@ Window {
                 Loader {
                     id: dockedViewportLoader
                     objectName: "dockedViewportLoader"
-                    active: !root.workspace.previewWindow.detached
+                    active: !root.showingHome && !root.workspace.previewWindow.detached
                     visible: active
                     SplitView.fillWidth: true
                     SplitView.minimumWidth: 380

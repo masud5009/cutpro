@@ -24,6 +24,7 @@
 #include "controllers/preview_window_controller.h"
 #include "controllers/project_controller.h"
 #include "controllers/project_files_controller.h"
+#include "controllers/recent_projects_controller.h"
 #include "controllers/scopes_controller.h"
 #include "controllers/share_controller.h"
 #include "controllers/shortcut_controller.h"
@@ -93,6 +94,7 @@ class AppWorkspace : public QObject {
     Q_PROPERTY(cutpro::app::PreviewWindowController* previewWindow READ previewWindow CONSTANT)
     Q_PROPERTY(cutpro::app::MediaBrowserModel* mediaBrowser READ mediaBrowser CONSTANT)
     Q_PROPERTY(cutpro::app::ProjectFilesController* files READ files CONSTANT)
+    Q_PROPERTY(cutpro::app::RecentProjectsController* recentProjects READ recentProjects CONSTANT)
     Q_PROPERTY(cutpro::app::TimelineExchangeController* timelineExchange READ timelineExchange CONSTANT)
     Q_PROPERTY(QString appVersion READ appVersion CONSTANT)
     Q_PROPERTY(QString ffmpegVersion READ ffmpegVersion CONSTANT)
@@ -146,6 +148,9 @@ public:
     [[nodiscard]] PreviewWindowController* previewWindow() noexcept { return &previewWindowController_; }
     [[nodiscard]] MediaBrowserModel* mediaBrowser() noexcept { return &mediaBrowserModel_; }
     [[nodiscard]] ProjectFilesController* files() noexcept { return &projectFilesController_; }
+    [[nodiscard]] RecentProjectsController* recentProjects() noexcept {
+        return &recentProjectsController_;
+    }
     [[nodiscard]] TimelineExchangeController* timelineExchange() noexcept {
         return &timelineExchangeController_;
     }
@@ -197,6 +202,7 @@ private:
     PreviewWindowController previewWindowController_;
     MediaBrowserModel mediaBrowserModel_;
     ProjectFilesController projectFilesController_;
+    RecentProjectsController recentProjectsController_;
     TimelineExchangeController timelineExchangeController_;
     UpscaleController upscaleController_;
     std::jthread legacyMigrationThread_;

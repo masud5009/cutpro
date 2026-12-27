@@ -817,9 +817,24 @@ bool ProjectController::clearCoverFrame() {
 }
 
 void ProjectController::newProject(const QString& name) {
+    newProjectWithPreset(name, QString());
+}
+
+void ProjectController::newProjectWithPreset(const QString& name, const QString& canvasPresetId) {
     const std::string stdName =
         name.trimmed().isEmpty() ? "Untitled Project" : name.trimmed().toStdString();
     project_ = createDefaultStarterProject(stdName);
+    if (!canvasPresetId.trimmed().isEmpty()) {
+        if (const auto* spec = core::CanvasPresetCatalog::findPreset(
+                canvasPresetId.trimmed().toUtf8().toStdString())) {
+            if (auto it = project_.sequences.find(activeSequenceId());
+                it != project_.sequences.end()) {
+                it->second.width = spec->width;
+                it->second.height = spec->height;
+                it->second.aspectLabel = spec->aspectLabel;
+            }
+        }
+    }
     currentProjectPath_.clear();
     commandStack_.clear();
     commandStack_.markSaved();
@@ -832,6 +847,7 @@ void ProjectController::newProject(const QString& name) {
     Q_EMIT projectReset();
     Q_EMIT activeSequenceChanged();
     Q_EMIT sequenceTabsChanged();
+    Q_EMIT sequenceCanvasChanged();
     Q_EMIT projectMetaChanged();
     Q_EMIT undoRedoChanged();
     setStatusMessage(QStringLiteral("Created new project"));
@@ -851,8 +867,17 @@ void ProjectController::applyLoadedProject(core::Project loaded,
     Q_EMIT projectReset();
     Q_EMIT activeSequenceChanged();
     Q_EMIT sequenceTabsChanged();
+    Q_EMIT sequenceCanvasChanged();
     Q_EMIT projectMetaChanged();
     Q_EMIT undoRedoChanged();
+    const auto snap = snapshotPublisher_.acquire();
+    const double durSec = (snap != nullptr) ? std::max(0.0, snap->totalDuration().toSecondsDouble()) : 0.0;
+    Q_EMIT projectFileRecorded(fsPathToQString(fsPath),
+                               projectName(),
+                               sequenceWidth(),
+                               sequenceHeight(),
+                               sequenceAspectLabel(),
+                               durSec);
     setStatusMessage(QStringLiteral("Opened ") + fsPathToQString(fsPath.filename()));
 }
 
@@ -871,6 +896,14 @@ void ProjectController::finalizeSavedProject(const std::filesystem::path& fsPath
 
     Q_EMIT projectMetaChanged();
     Q_EMIT undoRedoChanged();
+    const auto snap = snapshotPublisher_.acquire();
+    const double durSec = (snap != nullptr) ? std::max(0.0, snap->totalDuration().toSecondsDouble()) : 0.0;
+    Q_EMIT projectFileRecorded(fsPathToQString(fsPath),
+                               projectName(),
+                               sequenceWidth(),
+                               sequenceHeight(),
+                               sequenceAspectLabel(),
+                               durSec);
     setStatusMessage(QStringLiteral("Saved ") + fsPathToQString(fsPath.filename()));
 }
 

@@ -154,6 +154,7 @@ public:
     Q_INVOKABLE bool deleteSequence(const QString& sequenceId);
 
     Q_INVOKABLE void newProject(const QString& name = QStringLiteral("Untitled Project"));
+    Q_INVOKABLE void newProjectWithPreset(const QString& name, const QString& canvasPresetId);
     Q_INVOKABLE bool openProjectUrl(const QUrl& fileUrl);
     Q_INVOKABLE bool openProjectPath(const QString& filePath);
     Q_INVOKABLE bool saveProject();
@@ -180,6 +181,12 @@ Q_SIGNALS:
     void projectReset();
     void projectMutated();
     void projectMetaChanged();
+    void projectFileRecorded(const QString& filePath,
+                             const QString& projectName,
+                             int width,
+                             int height,
+                             const QString& aspectLabel,
+                             double durationSeconds);
     void undoRedoChanged();
     void snapshotPublished(quint64 version);
     void recoveryStateChanged();

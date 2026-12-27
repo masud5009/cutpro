@@ -7,6 +7,7 @@ import CutPro.App
 Rectangle {
     id: bar
     required property var workspace
+    signal requestHome()
     signal requestNewProject()
     signal requestOpenProject()
     signal requestSaveProjectAs()
@@ -99,6 +100,13 @@ Rectangle {
         id: fileMenu
         y: bar.height - 2
 
+        StudioMenuItem {
+            text: "Home"
+            onTriggered: bar.requestHome()
+        }
+        MenuSeparator {
+            contentItem: Rectangle { implicitHeight: 1; color: Theme.divider }
+        }
         StudioMenuItem {
             text: "New Project"
             onTriggered: bar.requestNewProject()
@@ -392,6 +400,17 @@ Rectangle {
                     iconColor: "#FFFFFF"
                     strokeWidth: 1.8
                 }
+
+                MouseArea {
+                    anchors.fill: parent
+                    cursorShape: Qt.PointingHandCursor
+                    hoverEnabled: true
+                    onClicked: bar.requestHome()
+                }
+                ToolTip.visible: logoHover.hovered
+                ToolTip.delay: 500
+                ToolTip.text: "Home"
+                HoverHandler { id: logoHover }
             }
 
             Text {
