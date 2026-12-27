@@ -61,16 +61,18 @@ Every button and every **More** action has its own entry with pictures, steps, a
 
 ## Track Headers
 
-Each track header on the left has:
+Every button has its own entry with pictures in [Track headers](timeline-tracks-and-clips.md#track-headers). Each track header on the left has:
 - **Color strip:** Blue for video, teal for audio, purple for captions.
 - **Target button:** Marks the default video/audio destination track for **Source** monitor insert/overwrite edits.
 - **Mute / Hide (Eye / Speaker):** Hides a video track or mutes an audio track.
 - **Solo (`S`, audio only):** Silences all other non-solo audio tracks.
 - **Lock:** Prevents accidental edits or trims on that track.
 - **Sync-Lock:** Keeps this track aligned when ripple edits shift other tracks.
-- **Magnetic:** Automatically closes gaps on this track when clips are removed or moved.
+- **Magnetic:** Closes the gap when you delete or trim a clip on this track. Older gaps stay, and so does the gap of a clip that you drag away.
 
 ## Editing Clips (Context Menu)
+
+Every entry of this menu is explained with pictures in [Clip right-click menu](timeline-tracks-and-clips.md#clip-right-click-menu).
 
 Right-click a clip on the timeline to access:
 - **Split at Playhead** (`S` / `Ctrl+B`)

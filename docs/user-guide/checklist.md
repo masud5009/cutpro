@@ -9,7 +9,7 @@ How to read it: **Kind** says what type of control it is, **Source** is the file
 | # | Section | Controls | Done |
 | :-- | :-- | --: | :-: |
 | 1 | Timeline toolbar | 38 | x |
-| 2 | Timeline tabs, track headers, lanes, clips and markers | 52 |   |
+| 2 | Timeline tabs, track headers, lanes, clips and markers | 52 | x |
 | 3 | Top bar and menus | 58 |   |
 | 4 | Preview, Source monitor and camera view | 52 |   |
 | 5 | Left rail and Media library | 68 |   |
@@ -93,83 +93,83 @@ How to read it: **Kind** says what type of control it is, **Source** is the file
 
 | Done | ID | Control | Kind | Source |
 | :-: | :-- | :-- | :-- | :-- |
-|   | 2.1 | Sequence tab (click to open, double-click to rename) | Click or drag area | `TimelinePanel.qml:366` |
-|   | 2.2 | Rename field | Text field | `TimelinePanel.qml:406` |
-|   | 2.3 | Close Sequence Tab | Icon button | `TimelinePanel.qml:436` |
-|   | 2.4 | Create New Empty Sequence | Icon button | `TimelinePanel.qml:449` |
-|   | 2.5 | Open Sequence... | Drop-down | `TimelinePanel.qml:457` |
-|   | 2.6 | Previous Frame (Left Arrow) | Icon button | `TimelinePanel.qml:491` |
-|   | 2.7 | Pause (Space) / Play (Space) | Icon button | `TimelinePanel.qml:499` |
-|   | 2.8 | Next Frame (Right Arrow) | Icon button | `TimelinePanel.qml:508` |
-|   | 2.9 | Unmute Audio / Mute Audio | Icon button | `TimelinePanel.qml:516` |
-|   | 2.10 | Dock Preview | Button | `TimelinePanel.qml:527` |
-|   | 2.11 | Stop Rendering | Icon button | `TimelinePanel.qml:569` |
-|   | 2.12 | Delete Active Sequence (blocked if nested elsewhere) | Icon button | `TimelinePanel.qml:588` |
+| x | 2.1 | Sequence tab (click to open, double-click to rename) | Click or drag area | `TimelinePanel.qml:366` |
+| x | 2.2 | Rename field | Text field | `TimelinePanel.qml:406` |
+| x | 2.3 | Close Sequence Tab | Icon button | `TimelinePanel.qml:436` |
+| x | 2.4 | Create New Empty Sequence | Icon button | `TimelinePanel.qml:449` |
+| x | 2.5 | Open Sequence... | Drop-down | `TimelinePanel.qml:457` |
+| x | 2.6 | Previous Frame (Left Arrow) | Icon button | `TimelinePanel.qml:491` |
+| x | 2.7 | Pause (Space) / Play (Space) | Icon button | `TimelinePanel.qml:499` |
+| x | 2.8 | Next Frame (Right Arrow) | Icon button | `TimelinePanel.qml:508` |
+| x | 2.9 | Unmute Audio / Mute Audio | Icon button | `TimelinePanel.qml:516` |
+| x | 2.10 | Dock Preview | Button | `TimelinePanel.qml:527` |
+| x | 2.11 | Stop Rendering | Icon button | `TimelinePanel.qml:569` |
+| x | 2.12 | Delete Active Sequence (blocked if nested elsewhere) | Icon button | `TimelinePanel.qml:588` |
 
 ### Track headers
 
 | Done | ID | Control | Kind | Source |
 | :-: | :-- | :-- | :-- | :-- |
-|   | 2.13 | Scroll tracks over the headers | Mouse wheel | `TimelinePanel.qml:937` |
-|   | 2.14 | Track target | Icon button | `TimelinePanel.qml:1014` |
-|   | 2.15 | Mute / Hide Track | Icon button | `TimelinePanel.qml:1034` |
-|   | 2.16 | Solo (S) | Click or drag area | `TimelinePanel.qml:1065` |
-|   | 2.17 | Lock Track | Icon button | `TimelinePanel.qml:1075` |
-|   | 2.18 | Sync-Lock Track (propagates ripple shifts) | Icon button | `TimelinePanel.qml:1086` |
-|   | 2.19 | Magnetic Track (closes gaps automatically) | Icon button | `TimelinePanel.qml:1097` |
+| x | 2.13 | Scroll tracks over the headers | Mouse wheel | `TimelinePanel.qml:937` |
+| x | 2.14 | Track target | Icon button | `TimelinePanel.qml:1014` |
+| x | 2.15 | Mute / Hide Track | Icon button | `TimelinePanel.qml:1034` |
+| x | 2.16 | Solo (S) | Click or drag area | `TimelinePanel.qml:1065` |
+| x | 2.17 | Lock Track | Icon button | `TimelinePanel.qml:1075` |
+| x | 2.18 | Sync-Lock Track (propagates ripple shifts) | Icon button | `TimelinePanel.qml:1086` |
+| x | 2.19 | Magnetic Track (closes gaps automatically) | Icon button | `TimelinePanel.qml:1097` |
 
 ### Ruler, lanes, clips and playhead
 
 | Done | ID | Control | Kind | Source |
 | :-: | :-- | :-- | :-- | :-- |
-|   | 2.20 | Horizontal scrolling with the wheel | Mouse wheel | `TimelinePanel.qml:1257` |
-|   | 2.21 | Vertical scrolling with the wheel | Mouse wheel | `TimelinePanel.qml:1264` |
-|   | 2.22 | Time ruler | Click or drag area | `TimelinePanel.qml:1370` |
-|   | 2.23 | ?? MouseArea | Click or drag area | `TimelinePanel.qml:1456` |
-|   | 2.24 | ?? DropArea | Drop area | `TimelinePanel.qml:1555` |
-|   | 2.25 | ?? MouseArea | Click or drag area | `TimelinePanel.qml:1781` |
-|   | 2.26 | ?? MouseArea | Click or drag area | `TimelinePanel.qml:1795` |
-|   | 2.27 | ?? MouseArea | Click or drag area | `TimelinePanel.qml:1935` |
-|   | 2.28 | ?? MouseArea | Click or drag area | `TimelinePanel.qml:1990` |
-|   | 2.29 | ?? MouseArea | Click or drag area | `TimelinePanel.qml:2072` |
-|   | 2.30 | ?? MouseArea | Click or drag area | `TimelinePanel.qml:2244` |
-|   | 2.31 | ?? MouseArea | Click or drag area | `TimelinePanel.qml:2300` |
+| x | 2.20 | Horizontal scrolling with the wheel | Mouse wheel | `TimelinePanel.qml:1257` |
+| x | 2.21 | Vertical scrolling with the wheel | Mouse wheel | `TimelinePanel.qml:1264` |
+| x | 2.22 | Time ruler | Click or drag area | `TimelinePanel.qml:1370` |
+| x | 2.23 | Empty place on a track | Click or drag area | `TimelinePanel.qml:1456` |
+| x | 2.24 | Empty template slot (drop media here) | Drop area | `TimelinePanel.qml:1555` |
+| x | 2.25 | Keyframe on a clip | Click or drag area | `TimelinePanel.qml:1781` |
+| x | 2.26 | Clip (select, move, open menu) | Click or drag area | `TimelinePanel.qml:1795` |
+| x | 2.27 | Left edge of a clip | Click or drag area | `TimelinePanel.qml:1935` |
+| x | 2.28 | Right edge of a clip | Click or drag area | `TimelinePanel.qml:1990` |
+| x | 2.29 | Transition | Click or drag area | `TimelinePanel.qml:2072` |
+| x | 2.30 | Cover sign | Click or drag area | `TimelinePanel.qml:2244` |
+| x | 2.31 | Playhead | Click or drag area | `TimelinePanel.qml:2300` |
 
 ### Clip right-click menu
 
 | Done | ID | Control | Kind | Source |
 | :-: | :-- | :-- | :-- | :-- |
-|   | 2.32 | Split at Playhead | Menu item | `TimelinePanel.qml:244` |
-|   | 2.33 | Duplicate | Menu item | `TimelinePanel.qml:249` |
-|   | 2.34 | Copy | Menu item | `TimelinePanel.qml:255` |
-|   | 2.35 | Copy Attributes | Menu item | `TimelinePanel.qml:261` |
-|   | 2.36 | Paste Attributes... | Menu item | `TimelinePanel.qml:267` |
-|   | 2.37 | Replace Clip... | Menu item | `TimelinePanel.qml:273` |
-|   | 2.38 | Delete | Menu item | `TimelinePanel.qml:279` |
-|   | 2.39 | Ripple Delete | Menu item | `TimelinePanel.qml:284` |
-|   | 2.40 | Detach Audio | Menu item | `TimelinePanel.qml:292` |
-|   | 2.41 | Merge Audio Clips | Menu item | `TimelinePanel.qml:297` |
-|   | 2.42 | Stabilize Video Clip | Menu item | `TimelinePanel.qml:305` |
-|   | 2.43 | Detect & Split Scene Cuts | Menu item | `TimelinePanel.qml:310` |
-|   | 2.44 | Multi-Camera Clip... | Menu item | `TimelinePanel.qml:315` |
-|   | 2.45 | Nest into Sequence | Menu item | `TimelinePanel.qml:320` |
+| x | 2.32 | Split at Playhead | Menu item | `TimelinePanel.qml:244` |
+| x | 2.33 | Duplicate | Menu item | `TimelinePanel.qml:249` |
+| x | 2.34 | Copy | Menu item | `TimelinePanel.qml:255` |
+| x | 2.35 | Copy Attributes | Menu item | `TimelinePanel.qml:261` |
+| x | 2.36 | Paste Attributes... | Menu item | `TimelinePanel.qml:267` |
+| x | 2.37 | Replace Clip... | Menu item | `TimelinePanel.qml:273` |
+| x | 2.38 | Delete | Menu item | `TimelinePanel.qml:279` |
+| x | 2.39 | Ripple Delete | Menu item | `TimelinePanel.qml:284` |
+| x | 2.40 | Detach Audio | Menu item | `TimelinePanel.qml:292` |
+| x | 2.41 | Merge Audio Clips | Menu item | `TimelinePanel.qml:297` |
+| x | 2.42 | Stabilize Video Clip | Menu item | `TimelinePanel.qml:305` |
+| x | 2.43 | Detect & Split Scene Cuts | Menu item | `TimelinePanel.qml:310` |
+| x | 2.44 | Multi-Camera Clip... | Menu item | `TimelinePanel.qml:315` |
+| x | 2.45 | Nest into Sequence | Menu item | `TimelinePanel.qml:320` |
 
 ### Markers and marker editor
 
 | Done | ID | Control | Kind | Source |
 | :-: | :-- | :-- | :-- | :-- |
-|   | 2.46 | Marker flag (click, drag, double-click) | Click or drag area | `TimelineMarkers.qml:75` |
-|   | 2.47 | Marker editor | Popup | `TimelineMarkers.qml:127` |
-|   | 2.48 | Marker name | Text field | `TimelineMarkers.qml:164` |
-|   | 2.49 | Note | Text box | `TimelineMarkers.qml:174` |
-|   | 2.50 | Marker colors | Click or drag area | `TimelineMarkers.qml:206` |
-|   | 2.51 | Delete marker | Icon button | `TimelineMarkers.qml:217` |
+| x | 2.46 | Marker flag (click, drag, double-click) | Click or drag area | `TimelineMarkers.qml:75` |
+| x | 2.47 | Marker editor | Popup | `TimelineMarkers.qml:127` |
+| x | 2.48 | Marker name | Text field | `TimelineMarkers.qml:164` |
+| x | 2.49 | Note | Text box | `TimelineMarkers.qml:174` |
+| x | 2.50 | Marker colors | Click or drag area | `TimelineMarkers.qml:206` |
+| x | 2.51 | Delete marker | Icon button | `TimelineMarkers.qml:217` |
 
 ### Timeline height
 
 | Done | ID | Control | Kind | Source |
 | :-: | :-- | :-- | :-- | :-- |
-|   | 2.52 | Timeline height handle (drag; double-click to reset) | Click or drag area | `Main.qml:615` |
+| x | 2.52 | Timeline height handle (drag; double-click to reset) | Click or drag area | `Main.qml:615` |
 
 ## 3. Top bar and menus
 
