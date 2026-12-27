@@ -17,13 +17,6 @@ Rectangle {
     property string selectedPresetId: "16x9_1080p"
     property string searchQuery: ""
 
-    readonly property var presetOptions: [
-        { id: "16x9_1080p", label: "16:9",  detail: "1080p" },
-        { id: "9x16_1080p", label: "9:16",  detail: "Vertical" },
-        { id: "1x1_1080",   label: "1:1",   detail: "Square" },
-        { id: "16x9_4k",    label: "16:9",  detail: "4K" }
-    ]
-
     readonly property var filteredProjects: {
         var all = home.workspace.recentProjects.items || []
         var q = home.searchQuery.trim().toLowerCase()
@@ -38,15 +31,6 @@ Rectangle {
             }
         }
         return out
-    }
-
-    function selectedPresetSummary() {
-        for (var i = 0; i < presetOptions.length; ++i) {
-            if (presetOptions[i].id === selectedPresetId) {
-                return presetOptions[i].label + " · " + presetOptions[i].detail + " · 30 fps"
-            }
-        }
-        return "16:9 · 1080p · 30 fps"
     }
 
     color: Theme.bgCanvas
@@ -258,7 +242,7 @@ Rectangle {
                         id: createHeroCard
                         objectName: "homeCreateProjectCard"
                         Layout.fillWidth: true
-                        Layout.preferredHeight: 152
+                        Layout.preferredHeight: 112
                         radius: 12
                         clip: true
                         border.width: createHeroHover.hovered ? 1.5 : 1
@@ -273,7 +257,6 @@ Rectangle {
 
                         HoverHandler { id: createHeroHover }
 
-                        // Click anywhere on the card (outside the ratio chips) to create & enter editor
                         MouseArea {
                             anchors.fill: parent
                             cursorShape: Qt.PointingHandCursor
@@ -288,9 +271,9 @@ Rectangle {
                             spacing: 20
 
                             Rectangle {
-                                Layout.preferredWidth: 58
-                                Layout.preferredHeight: 58
-                                radius: 14
+                                Layout.preferredWidth: 52
+                                Layout.preferredHeight: 52
+                                radius: 13
                                 color: "#2EFFFFFF"
                                 border.color: "#55FFFFFF"
                                 border.width: 1
@@ -298,84 +281,20 @@ Rectangle {
                                 StudioIcon {
                                     anchors.centerIn: parent
                                     name: "plus"
-                                    size: 26
+                                    size: 24
                                     iconColor: "#FFFFFF"
                                     strokeWidth: 2.2
                                 }
                             }
 
-                            ColumnLayout {
+                            Text {
                                 Layout.fillWidth: true
-                                spacing: 6
-
-                                Text {
-                                    text: "Create New Project"
-                                    color: "#FFFFFF"
-                                    font.family: Theme.fontUi
-                                    font.pixelSize: 22
-                                    font.weight: Font.Bold
-                                }
-
-                                Text {
-                                    text: "Start with a fresh timeline  ·  " + home.selectedPresetSummary()
-                                    color: "#DBEAFE"
-                                    font.family: Theme.fontUi
-                                    font.pixelSize: Theme.sizeBody
-                                    elide: Text.ElideRight
-                                    Layout.fillWidth: true
-                                }
-
-                                // Quick Canvas Aspect Ratio Chips (stay clickable without triggering card create)
-                                RowLayout {
-                                    Layout.topMargin: 4
-                                    spacing: 6
-
-                                    Repeater {
-                                        model: home.presetOptions
-                                        delegate: Rectangle {
-                                            id: ratioChip
-                                            required property var modelData
-                                            readonly property bool active: home.selectedPresetId === modelData.id
-                                            height: 24
-                                            width: ratioRow.implicitWidth + 16
-                                            radius: 12
-                                            color: active ? "#FFFFFF" : (chipHov.hovered ? "#38FFFFFF" : "#22FFFFFF")
-                                            border.width: 1
-                                            border.color: active ? "#FFFFFF" : "#38FFFFFF"
-
-                                            HoverHandler { id: chipHov }
-
-                                            RowLayout {
-                                                id: ratioRow
-                                                anchors.centerIn: parent
-                                                spacing: 4
-                                                Text {
-                                                    text: ratioChip.modelData.label
-                                                    color: ratioChip.active ? "#1E3A8A" : "#FFFFFF"
-                                                    font.family: Theme.fontMono
-                                                    font.pixelSize: 10
-                                                    font.weight: Font.Bold
-                                                }
-                                                Text {
-                                                    text: ratioChip.modelData.detail
-                                                    color: ratioChip.active ? "#2563EB" : "#DBEAFE"
-                                                    font.family: Theme.fontUi
-                                                    font.pixelSize: 10
-                                                    font.weight: Font.Medium
-                                                }
-                                            }
-
-                                            MouseArea {
-                                                anchors.fill: parent
-                                                cursorShape: Qt.PointingHandCursor
-                                                onClicked: function(mouse) {
-                                                    mouse.accepted = true
-                                                    home.selectedPresetId = ratioChip.modelData.id
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
+                                text: "Create New Project"
+                                color: "#FFFFFF"
+                                font.family: Theme.fontUi
+                                font.pixelSize: 22
+                                font.weight: Font.Bold
+                                elide: Text.ElideRight
                             }
 
                             Rectangle {
@@ -400,7 +319,7 @@ Rectangle {
                         id: openCard
                         objectName: "homeOpenProjectCard"
                         Layout.preferredWidth: 236
-                        Layout.preferredHeight: 152
+                        Layout.preferredHeight: 112
                         radius: 12
                         color: openHover.hovered ? Theme.bgHover : Theme.bgPanel
                         border.width: 1
@@ -415,14 +334,15 @@ Rectangle {
                             onClicked: home.requestOpenProjectDialog()
                         }
 
-                        ColumnLayout {
+                        RowLayout {
                             anchors.fill: parent
-                            anchors.margins: 22
-                            spacing: 8
+                            anchors.leftMargin: 22
+                            anchors.rightMargin: 22
+                            spacing: 14
 
                             Rectangle {
-                                width: 42
-                                height: 42
+                                Layout.preferredWidth: 42
+                                Layout.preferredHeight: 42
                                 radius: 10
                                 color: Theme.bgElevated
                                 border.color: Theme.borderSubtle
@@ -436,21 +356,14 @@ Rectangle {
                                 }
                             }
 
-                            Item { Layout.fillHeight: true }
-
                             Text {
+                                Layout.fillWidth: true
                                 text: "Open Project"
                                 color: Theme.textPrimary
                                 font.family: Theme.fontUi
                                 font.pixelSize: 15
                                 font.weight: Font.DemiBold
-                            }
-
-                            Text {
-                                text: "Browse a .cutpro file"
-                                color: Theme.textSecondary
-                                font.family: Theme.fontUi
-                                font.pixelSize: Theme.sizeSection
+                                elide: Text.ElideRight
                             }
                         }
                     }
@@ -774,9 +687,8 @@ Rectangle {
 
                         Text {
                             Layout.alignment: Qt.AlignHCenter
-                            text: home.searchQuery.trim().length > 0
-                                  ? "Try a different project name or folder."
-                                  : "Create a new project or open an existing .cutpro file to get started."
+                            visible: home.searchQuery.trim().length > 0
+                            text: "Try a different project name or folder."
                             color: Theme.textMuted
                             font.family: Theme.fontUi
                             font.pixelSize: Theme.sizeBody
