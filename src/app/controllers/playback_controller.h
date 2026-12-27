@@ -259,6 +259,15 @@ public:
     Q_INVOKABLE void stepFrames(int deltaFrames);
     Q_INVOKABLE void requestFrameRefresh();
 
+    // Plays from `startTime` on the timeline for `durationSeconds`, then pauses and returns to the
+    // playhead and play state from before the preview. A user transport action cancels it first;
+    // calling it again while active keeps the original saved position and restarts the range.
+    void previewAnimationRange(const core::RationalTime& startTime, double durationSeconds);
+    void cancelAnimationPreview(bool restoreState = true);
+    [[nodiscard]] bool isAnimationPreviewActive() const noexcept {
+        return animationPreviewActive_;
+    }
+
     // Goes to a place on the timeline, and shows the timeline if the source was shown
     void seekTime(const core::RationalTime& targetTime);
     // The same, but the source monitor stays in front
@@ -284,6 +293,8 @@ Q_SIGNALS:
 private:
     void onPlaybackTick();
     void startPlaying(int rate);
+    void pauseInternal();
+    void finishAnimationPreview();
     void setRate(int rate);
     // What the clock runs on: the source or the timeline
     [[nodiscard]] std::shared_ptr<const core::SequenceSnapshot> activeSequence() const;
@@ -372,6 +383,10 @@ private:
     double fractionalSampleCarry_ = 0.0;
 
     QTimer playbackTickTimer_;
+    QTimer animationPreviewTimer_;
+    bool animationPreviewActive_ = false;
+    bool animationPreviewSavedPlaying_ = false;
+    core::RationalTime animationPreviewSavedTime_{};
     std::jthread videoWorker_;
     bool shutDown_ = false;
 };

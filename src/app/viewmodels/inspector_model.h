@@ -15,6 +15,7 @@
 
 #include <cstdint>
 #include <functional>
+#include <optional>
 
 namespace cutpro::app {
 
@@ -234,6 +235,7 @@ public:
                    TimelineController& timelineController,
                    std::function<core::RationalTime()> playheadTimeProvider = {},
                    std::function<void(const core::RationalTime&)> seekCallback = {},
+                   std::function<void(const core::RationalTime&, double)> previewCallback = {},
                    QObject* parent = nullptr);
 
     [[nodiscard]] bool hasSelection() const;
@@ -754,6 +756,14 @@ private:
     [[nodiscard]] core::RationalTime currentClipLocalTime(const core::Clip& clip) const;
     [[nodiscard]] core::ClipAnimationSettings effectiveClipAnimation(
         const core::Clip& clip) const noexcept;
+    enum class AnimationPreviewSlot { In, Out, Combo, TextUnit };
+    struct AnimationPreviewRange {
+        core::RationalTime start{};
+        double durationSeconds = 0.0;
+    };
+    [[nodiscard]] std::optional<AnimationPreviewRange> animationPreviewRange(
+        const core::Clip& clip, AnimationPreviewSlot slot) const;
+    void previewSelectedAnimation(AnimationPreviewSlot slot);
     bool commitClipAnimationMutation(
         const std::string& mergeKey,
         const std::string& desc,
@@ -775,6 +785,7 @@ private:
     TimelineController& timelineController_;
     std::function<core::RationalTime()> playheadProvider_;
     std::function<void(const core::RationalTime&)> seekCallback_;
+    std::function<void(const core::RationalTime&, double)> previewCallback_;
     std::uint64_t gizmoInteractionEpoch_ = 1;
     std::uint64_t animDragEpoch_ = 1;
     std::uint64_t speedRampDragEpoch_ = 1;

@@ -221,12 +221,14 @@ InspectorModel::InspectorModel(ProjectController& projectController,
                                TimelineController& timelineController,
                                std::function<core::RationalTime()> playheadTimeProvider,
                                std::function<void(const core::RationalTime&)> seekCallback,
+                               std::function<void(const core::RationalTime&, double)> previewCallback,
                                QObject* parent)
     : QObject(parent),
       projectController_(projectController),
       timelineController_(timelineController),
       playheadProvider_(std::move(playheadTimeProvider)),
-      seekCallback_(std::move(seekCallback)) {
+      seekCallback_(std::move(seekCallback)),
+      previewCallback_(std::move(previewCallback)) {
     connect(&timelineController_, &TimelineController::selectionChanged, this, [this]() {
         cgLutErrorText_.clear();
         transitionMatteError_.clear();
@@ -650,25 +652,29 @@ bool InspectorModel::reset3DTransform() {
 bool InspectorModel::applyQuick3DPreset(const QString& presetId) {
     const QString norm = presetId.trimmed().toLower();
     if (norm == QStringLiteral("zoom_3d_in")) {
-        return commitClipAnimationMutation(
-            {}, "Apply 3D Zoom In", [](core::ClipAnimationSettings& a) {
+        const bool changed =
+            commitClipAnimationMutation({}, "Apply 3D Zoom In", [](core::ClipAnimationSettings& a) {
                 a.comboAnimation.type = core::ClipComboAnimationType::Zoom3DIn;
                 if (a.comboAnimation.intensity <= 0.01f) {
                     a.comboAnimation.intensity = 1.0f;
                 }
             });
+        previewSelectedAnimation(AnimationPreviewSlot::Combo);
+        return changed;
     }
     if (norm == QStringLiteral("zoom_3d_out")) {
-        return commitClipAnimationMutation(
-            {}, "Apply 3D Zoom Out", [](core::ClipAnimationSettings& a) {
+        const bool changed =
+            commitClipAnimationMutation({}, "Apply 3D Zoom Out", [](core::ClipAnimationSettings& a) {
                 a.comboAnimation.type = core::ClipComboAnimationType::Zoom3DOut;
                 if (a.comboAnimation.intensity <= 0.01f) {
                     a.comboAnimation.intensity = 1.0f;
                 }
             });
+        previewSelectedAnimation(AnimationPreviewSlot::Combo);
+        return changed;
     }
     if (norm == QStringLiteral("flip_3d")) {
-        return commitClipAnimationMutation(
+        const bool changed = commitClipAnimationMutation(
             {}, "Apply 3D Flip Entrance", [](core::ClipAnimationSettings& a) {
                 a.inAnimation.type = core::ClipInOutAnimationType::Flip3D;
                 if (a.inAnimation.duration.toSecondsDouble() <= 0.05) {
@@ -678,15 +684,19 @@ bool InspectorModel::applyQuick3DPreset(const QString& presetId) {
                     a.inAnimation.intensity = 1.0f;
                 }
             });
+        previewSelectedAnimation(AnimationPreviewSlot::In);
+        return changed;
     }
     if (norm == QStringLiteral("spin_3d")) {
-        return commitClipAnimationMutation(
-            {}, "Apply 3D Spin Loop", [](core::ClipAnimationSettings& a) {
+        const bool changed =
+            commitClipAnimationMutation({}, "Apply 3D Spin Loop", [](core::ClipAnimationSettings& a) {
                 a.comboAnimation.type = core::ClipComboAnimationType::Spin3D;
                 if (a.comboAnimation.intensity <= 0.01f) {
                     a.comboAnimation.intensity = 1.0f;
                 }
             });
+        previewSelectedAnimation(AnimationPreviewSlot::Combo);
+        return changed;
     }
     return false;
 }
@@ -852,16 +862,28 @@ bool InspectorModel::setTextDesign(const QString& key, const QVariant& value) {
     if (field == std::end(kTextDesignFields)) {
         return false;
     }
-    return commitClipMutation(field->slider ? "text.design." + std::string(field->key) : std::string(),
-                              "Edit Text Design",
-                              [field, &value](core::Clip& c) {
-                                  auto* ts = std::get_if<core::TextClipSource>(&c.source);
-                                  if (ts == nullptr) return;
-                                  core::CaptionStyle style = ts->style;
-                                  if (field->set(style, value, c.duration.rate())) {
-                                      ts->style = std::move(style);
-                                  }
-                              });
+    bool previewUnit = false;
+    if (key == QLatin1String("unitType")) {
+        bool ok = false;
+        const int requested = value.toInt(&ok);
+        previewUnit = ok && requested > 0 &&
+                      requested <= static_cast<int>(core::TextUnitAnimationType::Highlight);
+    }
+    const bool changed =
+        commitClipMutation(field->slider ? "text.design." + std::string(field->key) : std::string(),
+                           "Edit Text Design",
+                           [field, &value](core::Clip& c) {
+                               auto* ts = std::get_if<core::TextClipSource>(&c.source);
+                               if (ts == nullptr) return;
+                               core::CaptionStyle style = ts->style;
+                               if (field->set(style, value, c.duration.rate())) {
+                                   ts->style = std::move(style);
+                               }
+                           });
+    if (previewUnit) {
+        previewSelectedAnimation(AnimationPreviewSlot::TextUnit);
+    }
+    return changed;
 }
 
 bool InspectorModel::isCaptionCue() const {
@@ -1326,6 +1348,112 @@ core::ClipAnimationSettings InspectorModel::effectiveClipAnimation(
     return clip.animation;
 }
 
+std::optional<InspectorModel::AnimationPreviewRange> InspectorModel::animationPreviewRange(
+    const core::Clip& clip, AnimationPreviewSlot slot) const {
+    constexpr double kMinPreviewSeconds = 0.05;
+    constexpr double kMaxWholeClipPreviewSeconds = 4.0;
+    const double clipSeconds = std::max(0.0, clip.duration.toSecondsDouble());
+    const auto fitDuration = [clipSeconds](double desired) {
+        double seconds = std::max(kMinPreviewSeconds, desired);
+        if (clipSeconds > 0.0) {
+            seconds = std::min(seconds, std::max(clipSeconds, kMinPreviewSeconds));
+        }
+        return std::clamp(seconds, kMinPreviewSeconds, 30.0);
+    };
+
+    if (slot == AnimationPreviewSlot::TextUnit) {
+        const auto* ts = std::get_if<core::TextClipSource>(&clip.source);
+        if (ts == nullptr || ts->style.unitAnimation.type == core::TextUnitAnimationType::None) {
+            return std::nullopt;
+        }
+        const core::TextUnitAnimation& unit = ts->style.unitAnimation;
+        double seconds = 0.0;
+        if (unit.type == core::TextUnitAnimationType::Wave) {
+            seconds = std::max(0.2, unit.duration.toSecondsDouble());
+        } else if (unit.type == core::TextUnitAnimationType::Highlight) {
+            seconds = std::max(kMinPreviewSeconds, unit.duration.toSecondsDouble());
+        } else {
+            double reveal = std::max(kMinPreviewSeconds, unit.duration.toSecondsDouble());
+            const double exit = unit.animateOut ? reveal : 0.0;
+            if (clipSeconds > 0.0 && reveal + exit > clipSeconds) {
+                reveal *= clipSeconds / (reveal + exit);
+            }
+            seconds = reveal;
+        }
+        return AnimationPreviewRange{clip.timelineStart, fitDuration(seconds)};
+    }
+
+    const core::ClipAnimationSettings settings = effectiveClipAnimation(clip);
+    if (slot == AnimationPreviewSlot::Combo) {
+        const core::ClipComboAnimationType type = settings.comboAnimation.type;
+        if (type == core::ClipComboAnimationType::None) {
+            return std::nullopt;
+        }
+        const bool wholeClip = type == core::ClipComboAnimationType::KenBurnsSlow ||
+                               type == core::ClipComboAnimationType::Zoom3DIn ||
+                               type == core::ClipComboAnimationType::Zoom3DOut;
+        double seconds =
+            wholeClip ? clipSeconds
+                      : std::max(0.1, settings.comboAnimation.cycleDuration.toSecondsDouble());
+        if (wholeClip) {
+            seconds = std::min(seconds, kMaxWholeClipPreviewSeconds);
+        }
+        return AnimationPreviewRange{clip.timelineStart, fitDuration(seconds)};
+    }
+
+    const bool isIn = slot == AnimationPreviewSlot::In;
+    const core::ClipInOutAnimation& slotAnim =
+        isIn ? settings.inAnimation : settings.outAnimation;
+    if (slotAnim.type == core::ClipInOutAnimationType::None) {
+        return std::nullopt;
+    }
+    double inSeconds = (settings.inAnimation.type != core::ClipInOutAnimationType::None &&
+                        settings.inAnimation.intensity > 0.0f)
+                           ? std::max(0.0, settings.inAnimation.duration.toSecondsDouble())
+                           : 0.0;
+    double outSeconds = (settings.outAnimation.type != core::ClipInOutAnimationType::None &&
+                         settings.outAnimation.intensity > 0.0f)
+                            ? std::max(0.0, settings.outAnimation.duration.toSecondsDouble())
+                            : 0.0;
+    if (clipSeconds > 0.0 && inSeconds + outSeconds > clipSeconds) {
+        const double scale = clipSeconds / (inSeconds + outSeconds);
+        inSeconds *= scale;
+        outSeconds *= scale;
+    }
+    double seconds = isIn ? inSeconds : outSeconds;
+    if (seconds <= 1e-5) {
+        seconds = std::max(0.0, slotAnim.duration.toSecondsDouble());
+    }
+    seconds = fitDuration(seconds);
+    if (isIn) {
+        return AnimationPreviewRange{clip.timelineStart, seconds};
+    }
+    const auto offsetUs = static_cast<std::int64_t>(std::llround(seconds * 1000000.0));
+    const core::RationalTime clipEnd = clip.timelineStart + clip.duration;
+    core::RationalTime start =
+        clipEnd - core::RationalTime{offsetUs, core::Rational{1000000, 1}};
+    if (start < clip.timelineStart) {
+        start = clip.timelineStart;
+    }
+    return AnimationPreviewRange{start, seconds};
+}
+
+void InspectorModel::previewSelectedAnimation(AnimationPreviewSlot slot) {
+    if (!previewCallback_) {
+        return;
+    }
+    const auto ctx = findSelected();
+    if (ctx.clip == nullptr || ctx.track == nullptr || ctx.track->locked ||
+        ctx.track->type == core::TrackType::Audio) {
+        return;
+    }
+    const auto range = animationPreviewRange(*ctx.clip, slot);
+    if (!range.has_value()) {
+        return;
+    }
+    previewCallback_(range->start, range->durationSeconds);
+}
+
 bool InspectorModel::commitClipAnimationMutation(
     const std::string& mergeKey,
     const std::string& desc,
@@ -1404,6 +1532,9 @@ void InspectorModel::setInAnimationType(int typeCode) {
     (void)commitClipAnimationMutation({}, "Set Entry Animation", [tp](core::ClipAnimationSettings& a) {
         a.inAnimation.type = tp;
     });
+    if (tp != core::ClipInOutAnimationType::None) {
+        previewSelectedAnimation(AnimationPreviewSlot::In);
+    }
 }
 
 double InspectorModel::inAnimationDuration() const {
@@ -1454,6 +1585,9 @@ void InspectorModel::setOutAnimationType(int typeCode) {
     (void)commitClipAnimationMutation({}, "Set Exit Animation", [tp](core::ClipAnimationSettings& a) {
         a.outAnimation.type = tp;
     });
+    if (tp != core::ClipInOutAnimationType::None) {
+        previewSelectedAnimation(AnimationPreviewSlot::Out);
+    }
 }
 
 double InspectorModel::outAnimationDuration() const {
@@ -1505,6 +1639,9 @@ void InspectorModel::setLoopAnimationType(int typeCode) {
         {}, "Set Combo / Camera Animation", [tp](core::ClipAnimationSettings& a) {
             a.comboAnimation.type = tp;
         });
+    if (tp != core::ClipComboAnimationType::None) {
+        previewSelectedAnimation(AnimationPreviewSlot::Combo);
+    }
 }
 
 double InspectorModel::loopAnimationDuration() const {

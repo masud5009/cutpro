@@ -51,6 +51,9 @@ PlaybackController::PlaybackController(ProjectController& projectController,
 
     playbackTickTimer_.setInterval(16); // ~60 Hz UI transport & video frame sync poll
     connect(&playbackTickTimer_, &QTimer::timeout, this, &PlaybackController::onPlaybackTick);
+    animationPreviewTimer_.setSingleShot(true);
+    connect(&animationPreviewTimer_, &QTimer::timeout, this,
+            &PlaybackController::finishAnimationPreview);
 
     connect(this,
             &PlaybackController::playbackStateChanged,
@@ -66,14 +69,19 @@ PlaybackController::PlaybackController(ProjectController& projectController,
         requestFrameRefresh();
     });
 
+    connect(&projectController_, &ProjectController::projectMutated, this,
+            [this]() { cancelAnimationPreview(true); });
+
     connect(&projectController_, &ProjectController::activeSequenceChanged, this, [this]() {
-        pause();
+        cancelAnimationPreview(false);
+        pauseInternal();
         clearTrimMonitorState();
         clearColorMatchMonitor();
         seekTime(core::RationalTime::fromSamples(0, 48000));
     });
 
     connect(&projectController_, &ProjectController::projectReset, this, [this]() {
+        cancelAnimationPreview(false);
         closeSource();
         pause();
         clearTrimMonitorState();
@@ -118,6 +126,7 @@ void PlaybackController::shutdown() {
     }
     shutDown_ = true;
 
+    cancelAnimationPreview(false);
     playbackTickTimer_.stop();
     clock_.pause();
 
@@ -207,6 +216,7 @@ void PlaybackController::openSource(std::shared_ptr<const core::SequenceSnapshot
     if (shutDown_ || source == nullptr) {
         return;
     }
+    cancelAnimationPreview(true);
     setSourceActive(false);
     pause();
     {
@@ -249,6 +259,7 @@ void PlaybackController::setSourceActive(bool active) {
     if (active == sourceActive_ || (active && source_ == nullptr)) {
         return;
     }
+    cancelAnimationPreview(true);
     pause();
     const std::int64_t here = clock_.currentSample();
     const std::int64_t there = parkedSample_.load(std::memory_order_acquire);
@@ -512,8 +523,9 @@ PlaybackController::latestDualFrameDescriptor() const {
 }
 
 void PlaybackController::setTrimMonitorState(const core::TrimMonitorState& state) {
+    cancelAnimationPreview(true);
     if (clock_.isPlaying()) {
-        pause();
+        pauseInternal();
     }
     {
         std::lock_guard<std::mutex> lock(trimMonitorMutex_);
@@ -557,8 +569,9 @@ void PlaybackController::setColorMatchMonitor(std::optional<ColorMatchMonitor> m
         monitor.reset();
     }
     if (monitor.has_value()) {
+        cancelAnimationPreview(true);
         if (clock_.isPlaying()) {
-            pause();
+            pauseInternal();
         }
         if (sourceActive_) {
             setSourceActive(false);
@@ -758,6 +771,7 @@ void PlaybackController::ensureAudioOutputStarted() {
 }
 
 void PlaybackController::play() {
+    cancelAnimationPreview(true);
     startPlaying(1);
 }
 
@@ -769,8 +783,9 @@ void PlaybackController::setRate(int rate) {
 }
 
 void PlaybackController::shuttle(int direction) {
+    cancelAnimationPreview(true);
     if (direction == 0) {
-        pause();
+        pauseInternal();
         return;
     }
     const int way = direction > 0 ? 1 : -1;
@@ -822,6 +837,11 @@ void PlaybackController::startPlaying(int rate) {
 }
 
 void PlaybackController::pause() {
+    cancelAnimationPreview(true);
+    pauseInternal();
+}
+
+void PlaybackController::pauseInternal() {
     if (!clock_.isPlaying()) {
         return;
     }
@@ -837,14 +857,80 @@ void PlaybackController::pause() {
 }
 
 void PlaybackController::togglePlayPause() {
+    if (animationPreviewActive_) {
+        cancelAnimationPreview(true);
+        return;
+    }
     if (clock_.isPlaying()) {
-        pause();
+        pauseInternal();
     } else {
-        play();
+        startPlaying(1);
+    }
+}
+
+void PlaybackController::previewAnimationRange(const core::RationalTime& startTime,
+                                               double durationSeconds) {
+    if (shutDown_ || !std::isfinite(durationSeconds) || durationSeconds <= 0.0) {
+        return;
+    }
+    const double clampedDuration = std::clamp(durationSeconds, 0.05, 30.0);
+    if (!animationPreviewActive_) {
+        animationPreviewSavedTime_ = currentTime();
+        animationPreviewSavedPlaying_ = clock_.isPlaying();
+        animationPreviewActive_ = true;
+    }
+
+    // Stop whatever played before, make the timeline the shown side, then play the range.
+    pauseInternal();
+    if (sourceActive_ && source_ != nullptr) {
+        const std::int64_t here = clock_.currentSample();
+        const std::int64_t there = parkedSample_.load(std::memory_order_acquire);
+        sourceActive_ = false;
+        parkedSample_.store(here, std::memory_order_release);
+        if (audioPrefetchWorker_) {
+            audioPrefetchWorker_->playInstead(nullptr);
+        }
+        clock_.seekSamples(there);
+        if (audioPrefetchWorker_) {
+            audioPrefetchWorker_->notifyWake();
+        }
+        lastPlayedFrame_ = -1;
+        Q_EMIT viewChanged();
+        Q_EMIT playheadChanged();
+        Q_EMIT sourceTimeChanged();
+        Q_EMIT viewTimeChanged();
+        submitFrame();
+    }
+
+    seekActive(startTime);
+    startPlaying(1);
+    animationPreviewTimer_.start(static_cast<int>(std::llround(clampedDuration * 1000.0)));
+}
+
+void PlaybackController::finishAnimationPreview() {
+    cancelAnimationPreview(true);
+}
+
+void PlaybackController::cancelAnimationPreview(bool restoreState) {
+    if (!animationPreviewActive_) {
+        return;
+    }
+    animationPreviewActive_ = false;
+    animationPreviewTimer_.stop();
+    if (!restoreState) {
+        return;
+    }
+    const core::RationalTime savedTime = animationPreviewSavedTime_;
+    const bool wasPlaying = animationPreviewSavedPlaying_;
+    pauseInternal();
+    seekActive(savedTime);
+    if (wasPlaying) {
+        startPlaying(1);
     }
 }
 
 void PlaybackController::seekSeconds(double seconds) {
+    cancelAnimationPreview(true);
     const double clampedSec = std::max(0.0, seconds);
     const auto sampleIdx = static_cast<std::int64_t>(
         std::llround(clampedSec * static_cast<double>(clock_.sampleRate())));
@@ -853,6 +939,7 @@ void PlaybackController::seekSeconds(double seconds) {
 }
 
 void PlaybackController::seekToNearestFrameSeconds(double seconds) {
+    cancelAnimationPreview(true);
     const double clampedSec = std::max(0.0, seconds);
     core::Rational fps = core::kRate30;
     if (const auto snap = activeSequence()) {
@@ -864,6 +951,7 @@ void PlaybackController::seekToNearestFrameSeconds(double seconds) {
 }
 
 void PlaybackController::seekViewSeconds(double seconds) {
+    cancelAnimationPreview(true);
     const double clampedSec = std::max(0.0, seconds);
     core::Rational fps = core::kRate30;
     if (const auto snap = activeSequence()) {
@@ -875,11 +963,13 @@ void PlaybackController::seekViewSeconds(double seconds) {
 }
 
 void PlaybackController::seekTime(const core::RationalTime& targetTime) {
+    cancelAnimationPreview(true);
     setSourceActive(false);
     seekActive(targetTime);
 }
 
 void PlaybackController::movePlayhead(const core::RationalTime& time) {
+    cancelAnimationPreview(true);
     if (!sourceActive_) {
         seekActive(time);
         return;
@@ -916,11 +1006,13 @@ void PlaybackController::seekActive(const core::RationalTime& targetTime) {
 }
 
 void PlaybackController::seekToStart() {
+    cancelAnimationPreview(true);
     seekActive(core::RationalTime::fromSamples(
         0, static_cast<std::int64_t>(clock_.sampleRate())));
 }
 
 void PlaybackController::seekToEnd() {
+    cancelAnimationPreview(true);
     if (const auto snap = activeSequence()) {
         seekActive(snap->totalDuration());
     } else {
@@ -932,8 +1024,9 @@ void PlaybackController::stepFrames(int deltaFrames) {
     if (deltaFrames == 0) {
         return;
     }
+    cancelAnimationPreview(true);
     if (clock_.isPlaying()) {
-        pause();
+        pauseInternal();
     }
 
     core::Rational fps = core::kRate30;
@@ -992,12 +1085,12 @@ void PlaybackController::onPlaybackTick() {
         const core::RationalTime dur = snap->totalDuration();
         if (clock_.rate() > 0 && dur.value() > 0 && clock_.currentTime() >= dur) {
             clock_.seekSamples(sampleIn(lastPosition(*snap)));
-            pause();
+            pauseInternal();
             return;
         }
     }
     if (clock_.rate() < 0 && clock_.currentSample() <= 0) {
-        pause();
+        pauseInternal();
         return;
     }
 

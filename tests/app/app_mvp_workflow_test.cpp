@@ -3770,6 +3770,187 @@ TEST_F(AppMvpWorkflowTest, LibraryPreviewPicturesAreDrawnInTheBackground) {
     EXPECT_TRUE(answered.load());
 }
 
+TEST_F(AppMvpWorkflowTest, AnimationPresetClicksPreviewRangeAndRestorePlayhead) {
+    AppWorkspace workspace(appDataDir_);
+    auto* tl = workspace.timeline();
+    auto* insp = workspace.inspector();
+    auto* proj = workspace.project();
+    auto* pb = workspace.playback();
+
+    ASSERT_TRUE(tl->addTextClip(QStringLiteral("Preview Title"), 1.0, 1.0));
+    const QString clipId = tl->selectedClipId();
+    ASSERT_FALSE(clipId.isEmpty());
+    // A tail clip keeps the sequence longer than the previewed clip so playback never
+    // stops at the sequence end while an animation preview is running.
+    ASSERT_TRUE(tl->addTextClip(QStringLiteral("Tail"), 3.0, 1.0));
+    ASSERT_FALSE(tl->selectedClipId().isEmpty());
+    tl->selectClip(clipId);
+    ASSERT_EQ(tl->selectedClipId(), clipId);
+    EXPECT_TRUE(insp->isTextClip());
+
+    constexpr double kSavedSeconds = 0.4;
+    const auto runPreview = [&](const std::function<void()>& trigger, double expectedStart,
+                                double maxSeconds) {
+        pb->seekSeconds(kSavedSeconds);
+        EXPECT_FALSE(pb->isPlaying());
+        double firstPlayhead = -1.0;
+        const QMetaObject::Connection conn =
+            QObject::connect(pb, &PlaybackController::playheadChanged, pb, [&]() {
+                if (firstPlayhead < 0.0) {
+                    firstPlayhead = pb->playheadSeconds();
+                }
+            });
+        trigger();
+        QObject::disconnect(conn);
+        EXPECT_NEAR(firstPlayhead, expectedStart, 0.001);
+        EXPECT_TRUE(pb->isAnimationPreviewActive());
+        EXPECT_TRUE(pb->isPlaying());
+        EXPECT_GE(pb->playheadSeconds(), expectedStart - 0.01);
+        EXPECT_LE(pb->playheadSeconds(), expectedStart + 0.25);
+        bool sawProgress = false;
+        const bool finished = pumpUntil(
+            [&]() {
+                const double now = pb->playheadSeconds();
+                if (now > expectedStart + 0.03 && now <= expectedStart + maxSeconds + 0.25) {
+                    sawProgress = true;
+                }
+                return !pb->isPlaying() && !pb->isAnimationPreviewActive();
+            },
+            6000);
+        EXPECT_TRUE(finished);
+        EXPECT_TRUE(sawProgress);
+        EXPECT_FALSE(pb->isPlaying());
+        EXPECT_NEAR(pb->playheadSeconds(), kSavedSeconds, 0.04);
+    };
+
+    insp->setInAnimationDuration(0.2);
+    insp->setOutAnimationDuration(0.2);
+    insp->setLoopAnimationDuration(0.15);
+    EXPECT_TRUE(insp->setTextDesign(QStringLiteral("unitSeconds"), 0.2));
+
+    // In preset: starts at the clip start and plays the entrance duration.
+    runPreview([&]() { insp->setInAnimationType(1); }, 1.0, 0.2);
+
+    // Clicking the already-active preset previews again without adding an undo step.
+    runPreview([&]() { insp->setInAnimationType(1); }, 1.0, 0.2);
+    proj->undo();
+    EXPECT_EQ(insp->inAnimationType(), 0);
+
+    // Out preset: starts one out duration before the clip end.
+    runPreview([&]() { insp->setOutAnimationType(1); }, 1.8, 0.2);
+
+    // Choosing None does not preview.
+    pb->seekSeconds(kSavedSeconds);
+    insp->setOutAnimationType(0);
+    EXPECT_FALSE(pb->isAnimationPreviewActive());
+    EXPECT_FALSE(pb->isPlaying());
+    EXPECT_NEAR(pb->playheadSeconds(), kSavedSeconds, 0.02);
+
+    // Combo preset: plays one cycle from the clip start.
+    runPreview([&]() { insp->setLoopAnimationType(1); }, 1.0, 0.15);
+    pb->seekSeconds(kSavedSeconds);
+    insp->setLoopAnimationType(0);
+    EXPECT_FALSE(pb->isAnimationPreviewActive());
+    EXPECT_FALSE(pb->isPlaying());
+    EXPECT_NEAR(pb->playheadSeconds(), kSavedSeconds, 0.02);
+
+    // Text unit animation: plays the reveal from the clip start.
+    runPreview([&]() { insp->setTextDesign(QStringLiteral("unitType"), 3); }, 1.0, 0.2);
+    pb->seekSeconds(kSavedSeconds);
+    insp->setTextDesign(QStringLiteral("unitType"), 0);
+    EXPECT_FALSE(pb->isAnimationPreviewActive());
+    EXPECT_FALSE(pb->isPlaying());
+    EXPECT_NEAR(pb->playheadSeconds(), kSavedSeconds, 0.02);
+
+    // 3D quick presets: entrance, spin cycle, and whole-clip zoom presets.
+    runPreview([&]() { insp->applyQuick3DPreset(QStringLiteral("flip_3d")); }, 1.0, 0.2);
+    runPreview([&]() { insp->applyQuick3DPreset(QStringLiteral("spin_3d")); }, 1.0, 0.15);
+    runPreview([&]() { insp->applyQuick3DPreset(QStringLiteral("zoom_3d_in")); }, 1.0, 1.0);
+    runPreview([&]() { insp->applyQuick3DPreset(QStringLiteral("zoom_3d_out")); }, 1.0, 1.0);
+
+    workspace.shutdown();
+}
+
+TEST_F(AppMvpWorkflowTest, AnimationPreviewStopsOnUserActionAndRestoresPlayingState) {
+    AppWorkspace workspace(appDataDir_);
+    auto* tl = workspace.timeline();
+    auto* insp = workspace.inspector();
+    auto* pb = workspace.playback();
+
+    ASSERT_TRUE(tl->addTextClip(QStringLiteral("Long Preview"), 0.0, 3.0));
+    const QString clipId = tl->selectedClipId();
+    ASSERT_FALSE(clipId.isEmpty());
+    ASSERT_TRUE(tl->addTextClip(QStringLiteral("Other"), 3.0, 1.0));
+    const QString otherId = tl->selectedClipId();
+    ASSERT_FALSE(otherId.isEmpty());
+    tl->selectClip(clipId);
+    ASSERT_EQ(tl->selectedClipId(), clipId);
+
+    insp->setInAnimationDuration(2.0);
+    constexpr double kSavedSeconds = 0.5;
+
+    // Pausing during a preview cancels it and restores the saved playhead.
+    pb->seekSeconds(kSavedSeconds);
+    insp->setInAnimationType(1);
+    ASSERT_TRUE(pb->isAnimationPreviewActive());
+    ASSERT_TRUE(pb->isPlaying());
+    pb->pause();
+    EXPECT_FALSE(pb->isAnimationPreviewActive());
+    EXPECT_FALSE(pb->isPlaying());
+    EXPECT_NEAR(pb->playheadSeconds(), kSavedSeconds, 0.03);
+
+    // An explicit timeline seek cancels the preview and stays at the new position.
+    pb->seekSeconds(kSavedSeconds);
+    insp->setInAnimationType(1);
+    ASSERT_TRUE(pb->isAnimationPreviewActive());
+    ASSERT_TRUE(pb->isPlaying());
+    pb->seekSeconds(1.25);
+    EXPECT_FALSE(pb->isAnimationPreviewActive());
+    EXPECT_FALSE(pb->isPlaying());
+    EXPECT_NEAR(pb->playheadSeconds(), 1.25, 0.03);
+
+    // Changing the selected clip cancels the preview and restores the saved playhead.
+    pb->seekSeconds(kSavedSeconds);
+    insp->setInAnimationType(1);
+    ASSERT_TRUE(pb->isAnimationPreviewActive());
+    tl->selectClip(otherId);
+    EXPECT_FALSE(pb->isAnimationPreviewActive());
+    EXPECT_FALSE(pb->isPlaying());
+    EXPECT_NEAR(pb->playheadSeconds(), kSavedSeconds, 0.03);
+    tl->selectClip(clipId);
+    ASSERT_EQ(tl->selectedClipId(), clipId);
+
+    // Pressing play cancels the preview and plays from the saved spot.
+    pb->seekSeconds(kSavedSeconds);
+    insp->setInAnimationType(1);
+    ASSERT_TRUE(pb->isAnimationPreviewActive());
+    pb->play();
+    EXPECT_FALSE(pb->isAnimationPreviewActive());
+    EXPECT_TRUE(pb->isPlaying());
+    EXPECT_GE(pb->playheadSeconds(), kSavedSeconds - 0.02);
+    EXPECT_LT(pb->playheadSeconds(), kSavedSeconds + 0.5);
+    pb->pause();
+    EXPECT_FALSE(pb->isPlaying());
+
+    // Playback that was already running resumes from its saved spot once the preview ends.
+    insp->setInAnimationDuration(0.2);
+    pb->seekSeconds(kSavedSeconds);
+    pb->play();
+    ASSERT_TRUE(pb->isPlaying());
+    const double beforePreview = pb->playheadSeconds();
+    insp->setInAnimationType(2);
+    ASSERT_TRUE(pb->isAnimationPreviewActive());
+    EXPECT_NEAR(pb->playheadSeconds(), 0.0, 0.03);
+    ASSERT_TRUE(pumpUntil([&]() { return !pb->isAnimationPreviewActive(); }, 4000));
+    EXPECT_TRUE(pb->isPlaying());
+    EXPECT_GE(pb->playheadSeconds(), beforePreview - 0.05);
+    EXPECT_LT(pb->playheadSeconds(), beforePreview + 0.6);
+    pb->pause();
+    EXPECT_FALSE(pb->isPlaying());
+
+    workspace.shutdown();
+}
+
 } // namespace
 } // namespace cutpro::app
 

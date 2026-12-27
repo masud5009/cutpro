@@ -24,7 +24,10 @@ AppWorkspace::AppWorkspace(std::filesystem::path appDataRoot, QObject* parent)
           projectController_,
           timelineController_,
           [this]() { return playbackController_.currentTime(); },
-          [this](const core::RationalTime& t) { playbackController_.seekTime(t); }),
+          [this](const core::RationalTime& t) { playbackController_.seekTime(t); },
+          [this](const core::RationalTime& start, double seconds) {
+              playbackController_.previewAnimationRange(start, seconds);
+          }),
       keyframeGraphModel_(projectController_, timelineController_, playbackController_),
       exportController_(projectController_, playbackController_),
       templateController_(projectController_, mediaBinModel_),
@@ -123,6 +126,10 @@ AppWorkspace::AppWorkspace(std::filesystem::path appDataRoot, QObject* parent)
             &PlaybackController::playheadChanged,
             &inspectorModel_,
             &InspectorModel::notifyPlayheadMoved);
+    connect(&timelineController_,
+            &TimelineController::selectionChanged,
+            this,
+            [this]() { playbackController_.cancelAnimationPreview(true); });
     connect(&colorPresetController_, &ColorPresetController::previewsChanged, this, [this]() {
         libraryController_.setColorPresets(colorPresetController_.presetsForPreview());
     });
