@@ -229,10 +229,11 @@ Rectangle {
             Layout.fillHeight: true
             spacing: 0
 
-            // Compact Clip Title Strip
+            // Open button strip shown only for nested sequences
             Rectangle {
+                visible: panel.insp.isNestedClip
                 Layout.fillWidth: true
-                implicitHeight: 40
+                implicitHeight: 34
                 color: Theme.bgPanelHeader
 
                 RowLayout {
@@ -242,45 +243,22 @@ Rectangle {
                     spacing: 6
 
                     StudioIcon {
-                        name: panel.insp.isTextClip
-                              ? "text"
-                              : (panel.insp.isStickerClip
-                                 ? "sticker"
-                                 : (panel.insp.isAdjustmentClip
-                                    ? "adjustment"
-                                    : (panel.insp.isNestedClip
-                                       ? "nest"
-                                       : (panel.insp.hasVideoControls ? "media" : "volume"))))
+                        name: "nest"
                         size: 14
                         iconColor: Theme.accent
                     }
 
-                    ColumnLayout {
+                    Text {
                         Layout.fillWidth: true
-                        spacing: 1
-
-                        Text {
-                            Layout.fillWidth: true
-                            text: panel.insp.clipName
-                            color: Theme.textPrimary
-                            font.family: Theme.fontUi
-                            font.pixelSize: Theme.sizeBody
-                            font.weight: Font.DemiBold
-                            elide: Text.ElideMiddle
-                        }
-
-                        Text {
-                            Layout.fillWidth: true
-                            text: panel.insp.clipTimingText
-                            color: Theme.textMuted
-                            font.family: Theme.fontMono
-                            font.pixelSize: 9
-                            elide: Text.ElideRight
-                        }
+                        text: "Nested Sequence"
+                        color: Theme.textSecondary
+                        font.family: Theme.fontUi
+                        font.pixelSize: Theme.sizeSection
+                        font.weight: Font.DemiBold
+                        elide: Text.ElideRight
                     }
 
                     StudioButton {
-                        visible: panel.insp.isNestedClip
                         controlHeight: 22
                         fontPixelSize: Theme.sizeMicro
                         iconName: "nest"
