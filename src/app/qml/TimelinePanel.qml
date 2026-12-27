@@ -575,16 +575,6 @@ Rectangle {
                     }
                 }
 
-                Text {
-                    visible: panel.workspace.project.statusMessage.length > 0 && panel.width > 680
-                    text: panel.workspace.project.statusMessage
-                    color: Theme.textMuted
-                    font.family: Theme.fontUi
-                    font.pixelSize: Theme.sizeMicro
-                    elide: Text.ElideRight
-                    Layout.maximumWidth: 260
-                }
-
                 StudioIconButton {
                     visible: panel.workspace.project.allSequences.length > 1
                     iconName: "trash"
