@@ -17,6 +17,7 @@ Rectangle {
     signal requestOpenUpscaleDialog()
     signal requestMissingFiles()
     signal requestCollect()
+    signal requestBackupDraft()
     signal requestOpenExportDialog()
     signal requestOpenExportQueue()
     signal requestImportTimeline()
@@ -135,6 +136,10 @@ Rectangle {
         StudioMenuItem {
             text: "Collect Project in One Folder..."
             onTriggered: bar.requestCollect()
+        }
+        StudioMenuItem {
+            text: "Back Up Draft..."
+            onTriggered: bar.requestBackupDraft()
         }
         StudioMenuItem {
             text: "Find Missing Files..."

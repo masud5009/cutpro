@@ -309,5 +309,57 @@ TEST_F(ProjectFilesAppTest, CollectsAProjectThatWorksElsewhere) {
     EXPECT_TRUE(shows(40));
 }
 
+TEST_F(ProjectFilesAppTest, BacksUpDraftOnlyAndFullBundleToCloudBackupsSubfolder) {
+    const QString a = import(film("in/a.mkv", 42));
+    ASSERT_TRUE(w_->timeline()->addAssetToTimeline(a, {}, 0.0));
+    const fs::path origPath = root_ / "Original.cutpro";
+    ASSERT_TRUE(w_->project()->saveProjectAsPath(text(origPath)));
+    w_->project()->setProjectName(QStringLiteral("Edited Draft"));
+    ASSERT_TRUE(w_->timeline()->addTextClip(QStringLiteral("Draft Title"), 0.0, 2.0));
+    ASSERT_TRUE(w_->project()->isDirty());
+
+    auto* f = w_->files();
+    const fs::path cloudDir = root_ / "cloud_sync";
+    fs::create_directories(cloudDir);
+
+    // 1. Draft-only backup leaves current file path & dirty state untouched.
+    ASSERT_TRUE(f->backupDraftToPath(text(cloudDir), false));
+    ASSERT_TRUE(pump([&] { return !f->collecting(); }));
+    EXPECT_FALSE(f->collectFailed()) << f->collectMessage().toStdString();
+    const fs::path firstDraft(f->collectedFile().toStdU16String());
+    EXPECT_TRUE(fs::is_regular_file(firstDraft));
+    EXPECT_EQ(firstDraft.parent_path(), cloudDir / "CutPro Backups");
+    EXPECT_EQ(fs::path(w_->project()->currentFilePath().toStdU16String()), origPath);
+    EXPECT_TRUE(w_->project()->isDirty());
+
+    // 2. Second draft backup does not overwrite the first backup file.
+    ASSERT_TRUE(f->backupDraftToPath(text(cloudDir), false));
+    ASSERT_TRUE(pump([&] { return !f->collecting(); }));
+    EXPECT_FALSE(f->collectFailed()) << f->collectMessage().toStdString();
+    const fs::path secondDraft(f->collectedFile().toStdU16String());
+    EXPECT_TRUE(fs::is_regular_file(secondDraft));
+    EXPECT_NE(firstDraft, secondDraft);
+
+    // 3. Full backup copies project + media into CutPro Backups/<name>.
+    ASSERT_TRUE(f->backupDraftToPath(text(cloudDir), true));
+    ASSERT_TRUE(pump([&] { return !f->collecting(); }));
+    EXPECT_FALSE(f->collectFailed()) << f->collectMessage().toStdString();
+    const fs::path fullProj(f->collectedFile().toStdU16String());
+    EXPECT_TRUE(fs::is_regular_file(fullProj));
+    EXPECT_EQ(fullProj.parent_path().parent_path(), cloudDir / "CutPro Backups");
+    EXPECT_TRUE(fs::is_regular_file(fullProj.parent_path() / "Media" / "a.mkv"));
+
+    // 4. Draft backup file opens cleanly in a fresh workspace.
+    close();
+    open("verify");
+    ASSERT_TRUE(w_->project()->openProjectPath(text(firstDraft)));
+    EXPECT_EQ(w_->project()->projectName(), QStringLiteral("Edited Draft"));
+
+    // 5. Off-thread cloud folder scan finishes cleanly and stays bounded.
+    w_->files()->scanCloudFolders();
+    ASSERT_TRUE(pump([&] { return !w_->files()->scanningCloudFolders(); }));
+    EXPECT_LE(w_->files()->cloudFolders().size(), 16);
+}
+
 } // namespace
 } // namespace cutpro::app

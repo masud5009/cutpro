@@ -342,6 +342,7 @@ Window {
             onRequestOpenUpscaleDialog: upscaleDialog.open()
             onRequestMissingFiles: missingFilesDialog.open()
             onRequestCollect: collectProjectDialog.open()
+            onRequestBackupDraft: backupDraftDialog.open()
             onActionRequested: function(actionId) { root.runAction(actionId) }
         }
 
@@ -929,6 +930,11 @@ Window {
     }
     CollectProjectDialog {
         id: collectProjectDialog
+        workspace: root.workspace
+    }
+
+    BackupDraftDialog {
+        id: backupDraftDialog
         workspace: root.workspace
     }
 

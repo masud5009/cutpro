@@ -47,6 +47,8 @@ class ProjectFilesController : public QObject {
     Q_PROPERTY(QString collectMessage READ collectMessage NOTIFY collectChanged)
     Q_PROPERTY(bool collectFailed READ collectFailed NOTIFY collectChanged)
     Q_PROPERTY(QString collectedFile READ collectedFile NOTIFY collectChanged) // Of the last finished copy
+    Q_PROPERTY(QVariantList cloudFolders READ cloudFolders NOTIFY cloudFoldersChanged)
+    Q_PROPERTY(bool scanningCloudFolders READ scanningCloudFolders NOTIFY cloudFoldersChanged)
 
 public:
     ProjectFilesController(ProjectController& projectController,
@@ -72,6 +74,8 @@ public:
     [[nodiscard]] const QString& collectMessage() const noexcept { return collectMessage_; }
     [[nodiscard]] bool collectFailed() const noexcept { return collectFailed_; }
     [[nodiscard]] const QString& collectedFile() const noexcept { return collectedFile_; }
+    [[nodiscard]] QVariantList cloudFolders() const { return cloudFolders_; }
+    [[nodiscard]] bool scanningCloudFolders() const noexcept { return scanningCloudFolders_; }
 
     // Looks again which files are there
     Q_INVOKABLE void check();
@@ -85,6 +89,9 @@ public:
     Q_INVOKABLE void openCollect();
     Q_INVOKABLE bool collect(const QUrl& parentFolder);
     Q_INVOKABLE void stopCollect();
+    Q_INVOKABLE void scanCloudFolders();
+    Q_INVOKABLE bool backupDraftToFolder(const QUrl& parentFolder, bool fullBackup);
+    Q_INVOKABLE bool backupDraftToPath(const QString& parentFolderPath, bool fullBackup);
 
     void shutdown();
 
@@ -93,6 +100,7 @@ Q_SIGNALS:
     void stateChanged();
     void collectChanged();
     void collectProgressChanged();
+    void cloudFoldersChanged();
 
 private:
     // A missing file with everything a worker thread needs to know about it
@@ -141,6 +149,9 @@ private:
     QString collectMessage_;
     bool collectFailed_ = false;
     QString collectedFile_;
+    QVariantList cloudFolders_;
+    bool scanningCloudFolders_ = false;
+    std::uint64_t cloudScanRequest_ = 0;
     std::stop_source collectStop_;
     std::atomic<bool> playing_{false};
 

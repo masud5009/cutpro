@@ -1,9 +1,14 @@
 #include "controllers/project_files_controller.h"
 
+#include <cutpro/core/serialization/project_serializer.h>
 #include <cutpro/media/probe/media_prober.h>
 
+#include <QDateTime>
+#include <QDir>
 #include <QGuiApplication>
 #include <QMetaObject>
+#include <QProcessEnvironment>
+#include <QVariantMap>
 
 #include <algorithm>
 #include <chrono>
@@ -539,6 +544,280 @@ bool ProjectFilesController::collect(const QUrl& parentFolder) {
 
 void ProjectFilesController::stopCollect() {
     collectStop_.request_stop();
+}
+
+namespace {
+
+constexpr std::size_t kMaxCloudFolders = 16;
+
+[[nodiscard]] QString normalizeDirKey(const fs::path& p) {
+    QString cleaned = QDir::cleanPath(QDir::fromNativeSeparators(toQString(p)));
+#ifdef _WIN32
+    cleaned = cleaned.toLower();
+#endif
+    return cleaned;
+}
+
+[[nodiscard]] fs::path freeBackupFile(const fs::path& dir, const std::string& baseName) {
+    const std::string safe = core::safeFileName(baseName.empty() ? std::string("Untitled Project") : baseName);
+    const std::string stamp =
+        QDateTime::currentDateTime().toString(QStringLiteral("yyyy-MM-dd HH-mm")).toStdString();
+    fs::path candidate = dir / (safe + " - " + stamp + ".cutpro");
+    std::error_code ec;
+    if (!fs::exists(candidate, ec)) {
+        return candidate;
+    }
+    for (int n = 2; n < 1000; ++n) {
+        candidate = dir / (safe + " - " + stamp + " (" + std::to_string(n) + ").cutpro");
+        ec.clear();
+        if (!fs::exists(candidate, ec)) {
+            return candidate;
+        }
+    }
+    return dir / (safe + " - " + stamp + ".cutpro");
+}
+
+} // namespace
+
+void ProjectFilesController::scanCloudFolders() {
+    if (shutDown_) {
+        return;
+    }
+    scanningCloudFolders_ = true;
+    Q_EMIT cloudFoldersChanged();
+
+    const QString home = QDir::homePath();
+    const QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
+    const QString oneDriveComm = env.value(QStringLiteral("OneDriveCommercial"));
+    const QString oneDriveCons = env.value(QStringLiteral("OneDriveConsumer"));
+    const QString oneDrive = env.value(QStringLiteral("OneDrive"));
+    const std::uint64_t req = ++cloudScanRequest_;
+
+    checker_.start([this, req, home, oneDriveComm, oneDriveCons, oneDrive]() {
+        struct Candidate {
+            QString id;
+            QString provider;
+            fs::path path;
+        };
+        std::vector<Candidate> candidates;
+        auto addHomeRel = [&](const char* id, const char* provider, const char* rel) {
+            if (!home.isEmpty()) {
+                candidates.push_back({QString::fromLatin1(id),
+                                      QString::fromLatin1(provider),
+                                      fs::path(QDir(home).filePath(QString::fromLatin1(rel)).toStdU16String())});
+            }
+        };
+        auto addEnv = [&](const char* id, const char* provider, const QString& val) {
+            if (!val.trimmed().isEmpty()) {
+                candidates.push_back({QString::fromLatin1(id),
+                                      QString::fromLatin1(provider),
+                                      fs::path(val.trimmed().toStdU16String())});
+            }
+        };
+
+#ifdef _WIN32
+        for (char drive = 'D'; drive <= 'Z'; ++drive) {
+            const QString root = QStringLiteral("%1:/").arg(QLatin1Char(drive));
+            candidates.push_back({QStringLiteral("gdrive"), QStringLiteral("Google Drive"),
+                                  fs::path((root + QStringLiteral("My Drive")).toStdU16String())});
+            candidates.push_back({QStringLiteral("mega"), QStringLiteral("MEGA"),
+                                  fs::path((root + QStringLiteral("MEGA")).toStdU16String())});
+        }
+#endif
+        addHomeRel("gdrive", "Google Drive", "Google Drive");
+        addHomeRel("gdrive", "Google Drive", "My Drive");
+        addHomeRel("mega", "MEGA", "MEGA");
+        addHomeRel("mega", "MEGA", "Documents/MEGA");
+        addEnv("onedrive", "OneDrive", oneDriveComm);
+        addEnv("onedrive", "OneDrive", oneDriveCons);
+        addEnv("onedrive", "OneDrive", oneDrive);
+        addHomeRel("onedrive", "OneDrive", "OneDrive");
+        addHomeRel("dropbox", "Dropbox", "Dropbox");
+        addHomeRel("terabox", "TeraBox", "TeraBox");
+        addHomeRel("terabox", "TeraBox", "Documents/TeraBox");
+
+        QVariantList found;
+        std::set<QString> seen;
+        for (const Candidate& c : candidates) {
+            if (shutDown_ || static_cast<std::size_t>(found.size()) >= kMaxCloudFolders) {
+                break;
+            }
+            std::error_code ec;
+            if (!fs::is_directory(c.path, ec) || ec) {
+                continue;
+            }
+            const QString key = normalizeDirKey(c.path);
+            if (!seen.insert(key).second) {
+                continue;
+            }
+            QVariantMap item;
+            item.insert(QStringLiteral("id"), c.id);
+            item.insert(QStringLiteral("provider"), c.provider);
+            item.insert(QStringLiteral("path"), QDir::toNativeSeparators(toQString(c.path)));
+            found.push_back(std::move(item));
+        }
+
+        QMetaObject::invokeMethod(
+            this,
+            [this, req, found = std::move(found)]() mutable {
+                if (shutDown_ || req != cloudScanRequest_) {
+                    return;
+                }
+                scanningCloudFolders_ = false;
+                cloudFolders_ = std::move(found);
+                Q_EMIT cloudFoldersChanged();
+            },
+            Qt::QueuedConnection);
+    });
+}
+
+bool ProjectFilesController::backupDraftToFolder(const QUrl& parentFolder, bool fullBackup) {
+    const QString local = parentFolder.isLocalFile() ? parentFolder.toLocalFile() : parentFolder.toString();
+    return backupDraftToPath(local, fullBackup);
+}
+
+bool ProjectFilesController::backupDraftToPath(const QString& parentFolderPath, bool fullBackup) {
+    const QString trimmed = parentFolderPath.trimmed();
+    if (shutDown_ || collecting_ || trimmed.isEmpty()) {
+        return false;
+    }
+    const fs::path base = fs::path(trimmed.toStdU16String()).make_preferred();
+    if (base.empty()) {
+        return false;
+    }
+    const fs::path backupRoot = base / "CutPro Backups";
+
+    if (fullBackup) {
+        core::CollectChoices what = choices(nullptr);
+        collecting_ = true;
+        collectProgress_ = 0.0;
+        collectMessage_ = QStringLiteral("Backing up draft and media...");
+        collectFailed_ = false;
+        collectedFile_.clear();
+        collectStop_ = std::stop_source();
+        Q_EMIT collectChanged();
+        Q_EMIT collectProgressChanged();
+
+        collector_.start([this, what = std::move(what), backupRoot, project = projectController_.project(), stop = collectStop_.get_token()]() mutable {
+            std::error_code mkEc;
+            fs::create_directories(backupRoot, mkEc);
+            if (mkEc) {
+                const QString errMsg = QStringLiteral("Could not create backup folder.");
+                QMetaObject::invokeMethod(
+                    this,
+                    [this, errMsg]() {
+                        collecting_ = false;
+                        collectFailed_ = true;
+                        collectProgress_ = 0.0;
+                        collectMessage_ = errMsg;
+                        Q_EMIT collectProgressChanged();
+                        Q_EMIT collectChanged();
+                    },
+                    Qt::QueuedConnection);
+                return;
+            }
+            what.folder = core::freeFolder(backupRoot, what.name);
+            auto lastReport = std::chrono::steady_clock::now() - std::chrono::seconds(1);
+            const auto result = core::collectProject(
+                std::move(project), what,
+                [&](const core::CollectProgress& now) {
+                    if (playing_) std::this_thread::sleep_for(std::chrono::milliseconds(15));
+                    const auto time = std::chrono::steady_clock::now();
+                    if (time - lastReport < std::chrono::milliseconds(100)) return;
+                    lastReport = time;
+                    const double part = now.totalBytes > 0
+                                            ? static_cast<double>(now.doneBytes) / static_cast<double>(now.totalBytes)
+                                            : 0.0;
+                    QMetaObject::invokeMethod(
+                        this,
+                        [this, part, file = now.file, files = now.files]() {
+                            if (!collecting_) return;
+                            collectProgress_ = part;
+                            collectMessage_ = QStringLiteral("Copying file %1 of %2").arg(file).arg(files);
+                            Q_EMIT collectProgressChanged();
+                            Q_EMIT collectChanged();
+                        },
+                        Qt::QueuedConnection);
+                },
+                stop);
+            QMetaObject::invokeMethod(
+                this,
+                [this, result]() {
+                    collecting_ = false;
+                    collectFailed_ = !result && result.error().code != core::ErrorCode::Cancelled;
+                    if (result) {
+                        collectProgress_ = 1.0;
+                        collectedFile_ = toQString(result->projectFile);
+                        collectMessage_ = QStringLiteral("Backup done: %1, %2")
+                                              .arg(filesText(result->files), sizeText(result->bytes));
+                    } else {
+                        collectProgress_ = 0.0;
+                        collectMessage_ = collectFailed_
+                                              ? QString::fromStdString(result.error().message)
+                                              : QStringLiteral("Stopped. Nothing was left behind.");
+                    }
+                    Q_EMIT collectProgressChanged();
+                    Q_EMIT collectChanged();
+                },
+                Qt::QueuedConnection);
+        });
+        return true;
+    }
+
+    // Draft-only (.cutpro) atomic backup — fast & lightweight
+    const core::CollectChoices what = choices(nullptr);
+    collecting_ = true;
+    collectProgress_ = 0.25;
+    collectMessage_ = QStringLiteral("Saving draft backup...");
+    collectFailed_ = false;
+    collectedFile_.clear();
+    collectStop_ = std::stop_source();
+    Q_EMIT collectChanged();
+    Q_EMIT collectProgressChanged();
+
+    collector_.start([this, name = what.name, backupRoot, project = projectController_.project()]() mutable {
+        std::error_code mkEc;
+        fs::create_directories(backupRoot, mkEc);
+        if (mkEc) {
+            QMetaObject::invokeMethod(
+                this,
+                [this]() {
+                    collecting_ = false;
+                    collectFailed_ = true;
+                    collectProgress_ = 0.0;
+                    collectMessage_ = QStringLiteral("Could not create backup folder.");
+                    Q_EMIT collectProgressChanged();
+                    Q_EMIT collectChanged();
+                },
+                Qt::QueuedConnection);
+            return;
+        }
+        const fs::path target = freeBackupFile(backupRoot, name);
+        const auto saved = core::saveProjectToFile(project, target);
+        std::uint64_t bytes = 0;
+        if (saved) {
+            std::error_code szEc;
+            bytes = fs::file_size(target, szEc);
+        }
+        QMetaObject::invokeMethod(
+            this,
+            [this, saved, target, bytes]() {
+                collecting_ = false;
+                collectFailed_ = !saved;
+                if (saved) {
+                    collectProgress_ = 1.0;
+                    collectedFile_ = toQString(target);
+                    collectMessage_ = QStringLiteral("Draft backed up (%1)").arg(sizeText(bytes));
+                } else {
+                    collectProgress_ = 0.0;
+                    collectMessage_ = QString::fromStdString(saved.error().message);
+                }
+                Q_EMIT collectProgressChanged();
+                Q_EMIT collectChanged();
+            },
+            Qt::QueuedConnection);
+    });
+    return true;
 }
 
 } // namespace cutpro::app

@@ -200,6 +200,7 @@ qt_add_qml_module(cutpro_app
         qml/MediaLibraryView.qml
         qml/MissingFilesDialog.qml
         qml/CollectProjectDialog.qml
+        qml/BackupDraftDialog.qml
         qml/AudioBrowser.qml
         qml/LibraryPreview.qml
         qml/LibraryStatus.qml
