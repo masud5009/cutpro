@@ -521,5 +521,85 @@ Window {
     ws->shutdown();
 }
 
+TEST_F(HomeScreenTest, SequenceSettingsHeaderRemovesSubtitleAndRightAlignsDone) {
+    QTemporaryDir dataDir;
+    ASSERT_TRUE(dataDir.isValid());
+    const std::filesystem::path appData(dataDir.path().toStdWString());
+    auto ws = std::make_unique<AppWorkspace>(appData);
+
+    auto engine = std::make_unique<QQmlApplicationEngine>();
+    engine->addImportPath(sSharedQmlDir_->path());
+
+    const QString hostQml = QStringLiteral(R"(
+import QtQuick
+import QtQuick.Window
+import CutPro.App
+
+Window {
+    id: host
+    required property var workspace
+    width: 800
+    height: 600
+    visible: true
+    color: "#0B0D11"
+
+    SequenceSettingsDialog {
+        id: seqDlg
+        anchors.centerIn: parent
+        workspace: host.workspace
+    }
+
+    Component.onCompleted: {
+        seqDlg.prepareForOpen()
+        seqDlg.open()
+    }
+}
+)");
+
+    const QString hostPath = sSharedQmlDir_->path() + QStringLiteral("/host_seq_settings.qml");
+    QFile hostFile(hostPath);
+    ASSERT_TRUE(hostFile.open(QIODevice::WriteOnly | QIODevice::Text | QIODevice::Truncate));
+    hostFile.write(hostQml.toUtf8());
+    hostFile.close();
+
+    QStringList qmlWarnings;
+    QObject::connect(engine.get(), &QQmlEngine::warnings, engine.get(),
+                     [&](const QList<QQmlError>& warnings) {
+                         for (const auto& w : warnings) {
+                             qmlWarnings.push_back(w.toString());
+                         }
+                     });
+
+    engine->setInitialProperties({{QStringLiteral("workspace"), QVariant::fromValue(ws.get())}});
+    engine->load(QUrl::fromLocalFile(hostPath));
+    ASSERT_FALSE(engine->rootObjects().isEmpty()) << qmlWarnings.join('\n').toStdString();
+
+    std::unique_ptr<QQuickWindow> win(qobject_cast<QQuickWindow*>(engine->rootObjects().first()));
+    ASSERT_NE(win, nullptr);
+    pumpMs(120);
+
+    auto* header = win->findChild<QQuickItem*>(QStringLiteral("sequenceSettingsHeader"));
+    auto* doneBtn = win->findChild<QQuickItem*>(QStringLiteral("sequenceSettingsDoneBtn"));
+    ASSERT_NE(header, nullptr);
+    ASSERT_NE(doneBtn, nullptr);
+
+    // Done button sits flush against the right edge of the header row.
+    const double doneRight = doneBtn->x() + doneBtn->width();
+    EXPECT_NEAR(doneRight, header->width(), 2.0);
+    EXPECT_GT(header->width(), 450.0);
+
+    const QString outDir = qEnvironmentVariable("CUTPRO_SAVE_HOME_DIR");
+    if (!outDir.isEmpty()) {
+        QDir().mkpath(outDir);
+        EXPECT_TRUE(win->grabWindow().save(outDir + QStringLiteral("/sequence_settings_dialog.png")));
+    }
+
+    EXPECT_TRUE(qmlWarnings.isEmpty()) << qmlWarnings.join('\n').toStdString();
+
+    win.reset();
+    engine.reset();
+    ws->shutdown();
+}
+
 } // namespace
 } // namespace cutpro::app

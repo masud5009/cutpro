@@ -62,12 +62,13 @@ Popup {
 
         // Modal Header
         RowLayout {
+            objectName: "sequenceSettingsHeader"
             Layout.fillWidth: true
             spacing: 10
 
             Rectangle {
-                width: 32
-                height: 32
+                Layout.preferredWidth: 32
+                Layout.preferredHeight: 32
                 radius: Theme.radiusControl
                 color: Theme.accentSubtle
                 border.color: Theme.accentBorder
@@ -81,28 +82,20 @@ Popup {
                 }
             }
 
-            ColumnLayout {
+            Text {
                 Layout.fillWidth: true
-                spacing: 1
-
-                Text {
-                    text: "Sequence & Canvas Settings"
-                    color: Theme.textPrimary
-                    font.family: Theme.fontUi
-                    font.pixelSize: Theme.sizeHeading
-                    font.weight: Font.DemiBold
-                }
-
-                Text {
-                    text: dlg.workspace.project.activeSequenceName + "  ·  " +
-                          dlg.workspace.project.canvasSummaryText
-                    color: Theme.textSecondary
-                    font.family: Theme.fontMono
-                    font.pixelSize: Theme.sizeSection
-                }
+                Layout.alignment: Qt.AlignVCenter
+                text: "Sequence & Canvas Settings"
+                color: Theme.textPrimary
+                font.family: Theme.fontUi
+                font.pixelSize: Theme.sizeHeading
+                font.weight: Font.DemiBold
+                elide: Text.ElideRight
             }
 
             StudioButton {
+                objectName: "sequenceSettingsDoneBtn"
+                Layout.alignment: Qt.AlignRight | Qt.AlignVCenter
                 text: "Done"
                 primary: true
                 controlHeight: 28
