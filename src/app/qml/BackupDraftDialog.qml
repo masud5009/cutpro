@@ -17,7 +17,7 @@ StudioDialog {
     property string selectedPath: ""
 
     width: 520
-    iconName: "folder"
+    iconName: "cloud-up"
     title: "Back Up Draft"
     subtitle: "Save a backup copy to Google Drive, MEGA, OneDrive, Dropbox, TeraBox, or any folder."
 

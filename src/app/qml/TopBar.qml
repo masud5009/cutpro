@@ -601,6 +601,17 @@ Rectangle {
             }
 
             StudioButton {
+                objectName: "topBarBackupBtn"
+                controlHeight: 28
+                fontPixelSize: Theme.sizeSection
+                iconName: "cloud-up"
+                iconSize: 14
+                text: "Backup"
+                tooltipText: "Back up draft to Google Drive, MEGA, OneDrive, Dropbox, TeraBox, or any folder"
+                onClicked: bar.requestBackupDraft()
+            }
+
+            StudioButton {
                 primary: true
                 controlHeight: 28
                 iconName: "export"

@@ -21,6 +21,7 @@ Item {
         switch (iconId) {
         case "cutpro-logo":     return "M 17 7 A 7.5 7.5 0 1 0 17 17 M 11 8.5 L 17.5 11.4 L 11 13.7 Z M 11 15.6 L 17.2 13.4 L 11 16.5 Z"
         case "home":            return "M 3.5 11 L 12 3.5 L 20.5 11 M 6 9.5 L 6 20 L 18 20 L 18 9.5 M 10 20 L 10 14 L 14 14 L 14 20"
+        case "cloud-up":        return "M 7.5 18 L 17.5 18 C 19.7 18 21.5 16.2 21.5 14 C 21.5 12 20 10.3 18 10 C 17.4 6.6 14.5 4 11 4 C 7.2 4 4.1 6.9 3.9 10.6 C 2.3 11.4 1.5 13 1.5 14.6 C 1.5 16.5 3.1 18 5 18 L 7.5 18 M 12 19 L 12 11 M 9 14 L 12 11 L 15 14"
         case "media":           return "M 3 7 L 21 7 L 21 19 L 3 19 Z M 3 7 L 5 3 L 19 3 L 21 7 M 8 3 L 10 7 M 14 3 L 16 7 M 10 10.5 L 15 13 L 10 15.5 Z"
         case "image":           return "M 3 5 L 21 5 L 21 19 L 3 19 Z M 3 16 L 8.5 11 L 13 15 L 16 12.5 L 21 17 M 15 8.5 L 16.5 8.5"
         case "brush":           return "M 20 4 L 11 13 M 20 4 L 13 15 L 9 11 Z M 9 13 C 5 13 6 18 3 19 C 7 21 12 19 11 15"

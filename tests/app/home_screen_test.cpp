@@ -310,5 +310,99 @@ Window {
     ws->shutdown();
 }
 
+TEST_F(HomeScreenTest, TopBarBackupButtonAndDialogRenderCleanly) {
+    QTemporaryDir dataDir;
+    ASSERT_TRUE(dataDir.isValid());
+    const std::filesystem::path appData(dataDir.path().toStdWString());
+    auto ws = std::make_unique<AppWorkspace>(appData);
+
+    auto engine = std::make_unique<QQmlApplicationEngine>();
+    engine->addImportPath(sSharedQmlDir_->path());
+
+    const QString hostQml = QStringLiteral(R"(
+import QtQuick
+import QtQuick.Window
+import CutPro.App
+
+Window {
+    id: host
+    required property var workspace
+    property int backupClicks: 0
+    width: 1280
+    height: 720
+    visible: true
+    color: "#0B0D11"
+
+    TopBar {
+        id: bar
+        anchors.top: parent.top
+        anchors.left: parent.left
+        anchors.right: parent.right
+        workspace: host.workspace
+        onRequestBackupDraft: {
+            host.backupClicks += 1
+            backupDlg.open()
+        }
+    }
+
+    BackupDraftDialog {
+        id: backupDlg
+        objectName: "backupDlgHost"
+        workspace: host.workspace
+    }
+}
+)");
+
+    const QString hostPath = sSharedQmlDir_->path() + QStringLiteral("/host_backup_dialog.qml");
+    QFile hostFile(hostPath);
+    ASSERT_TRUE(hostFile.open(QIODevice::WriteOnly | QIODevice::Text | QIODevice::Truncate));
+    hostFile.write(hostQml.toUtf8());
+    hostFile.close();
+
+    QStringList qmlWarnings;
+    QObject::connect(engine.get(), &QQmlEngine::warnings, engine.get(),
+                     [&](const QList<QQmlError>& warnings) {
+                         for (const auto& w : warnings) {
+                             qmlWarnings.push_back(w.toString());
+                         }
+                     });
+
+    engine->setInitialProperties({{QStringLiteral("workspace"), QVariant::fromValue(ws.get())}});
+    engine->load(QUrl::fromLocalFile(hostPath));
+    ASSERT_FALSE(engine->rootObjects().isEmpty()) << qmlWarnings.join('\n').toStdString();
+
+    std::unique_ptr<QQuickWindow> win(qobject_cast<QQuickWindow*>(engine->rootObjects().first()));
+    ASSERT_NE(win, nullptr);
+    pumpMs(100);
+
+    auto* backupBtn = win->findChild<QQuickItem*>(QStringLiteral("topBarBackupBtn"));
+    ASSERT_NE(backupBtn, nullptr);
+    EXPECT_TRUE(backupBtn->isVisible());
+
+    sendClick(*win, backupBtn->mapToScene(QPointF(backupBtn->width() * 0.5, backupBtn->height() * 0.5)));
+    pumpMs(200);
+    EXPECT_EQ(win->property("backupClicks").toInt(), 1);
+    ASSERT_TRUE(pumpUntil([&]() { return !ws->files()->scanningCloudFolders(); }));
+    pumpMs(80);
+
+    const QString outDir = qEnvironmentVariable("CUTPRO_SAVE_HOME_DIR");
+    if (!outDir.isEmpty()) {
+        QDir().mkpath(outDir);
+        EXPECT_TRUE(win->grabWindow().save(outDir + QStringLiteral("/backup_dialog.png")));
+    }
+
+    QStringList relevantWarnings;
+    for (const QString& w : qmlWarnings) {
+        if (!w.contains(QStringLiteral("AboutDialog.qml"))) {
+            relevantWarnings.push_back(w);
+        }
+    }
+    EXPECT_TRUE(relevantWarnings.isEmpty()) << relevantWarnings.join('\n').toStdString();
+
+    win.reset();
+    engine.reset();
+    ws->shutdown();
+}
+
 } // namespace
 } // namespace cutpro::app
