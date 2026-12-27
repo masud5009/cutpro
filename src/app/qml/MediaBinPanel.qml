@@ -165,7 +165,7 @@ Rectangle {
 
         readonly property bool isCurrent: panel.activeRail === railBtn.railIndex
         Layout.fillWidth: true
-        implicitHeight: 50
+        implicitHeight: 46
         Accessible.role: Accessible.Button
         Accessible.name: railBtn.label
         Accessible.onPressAction: panel.activeRail = railBtn.railIndex
@@ -232,6 +232,7 @@ Rectangle {
 
             Text {
                 Layout.alignment: Qt.AlignHCenter
+                Layout.maximumWidth: 52
                 text: railBtn.label
                 color: railBtn.isCurrent
                        ? Theme.textPrimary
@@ -239,6 +240,7 @@ Rectangle {
                 font.family: Theme.fontUi
                 font.pixelSize: Theme.sizeMicro
                 font.weight: railBtn.isCurrent ? Font.DemiBold : Font.Medium
+                elide: Text.ElideRight
             }
         }
 
@@ -259,69 +261,182 @@ Rectangle {
         spacing: 0
 
         // =========================================================
-        // FAR-LEFT 56px VERTICAL STUDIO ICON RAIL
+        // FAR-LEFT 56px VERTICAL STUDIO ICON RAIL (scrollable when short)
         // =========================================================
         Rectangle {
+            id: leftRailContainer
             Layout.preferredWidth: 56
             Layout.fillHeight: true
             color: Theme.bgRecessed
+            clip: true
+
+            readonly property bool overflows: railCol.implicitHeight + 12 > leftRailContainer.height + 2
+            readonly property bool canScrollUp: leftRailContainer.overflows && railFlick.contentY > 2
+            readonly property bool canScrollDown:
+                leftRailContainer.overflows &&
+                railFlick.contentY + railFlick.height < railFlick.contentHeight - 2
 
             ColumnLayout {
                 anchors.fill: parent
-                anchors.topMargin: 6
-                anchors.bottomMargin: 8
-                spacing: 2
+                spacing: 0
 
-                RailItem {
-                    railIndex: 0
-                    iconName: "media"
-                    label: "Media"
-                    badgeCount: panel.workspace.mediaBin.count
-                }
-                RailItem {
-                    railIndex: 6
-                    iconName: "music"
-                    label: "Audio"
-                }
-                RailItem {
-                    railIndex: 1
-                    iconName: "text"
-                    label: "Text"
-                }
-                RailItem {
-                    railIndex: 8
-                    iconName: "folder"
-                    label: "Stock"
-                }
-                RailItem {
-                    railIndex: 7
-                    iconName: "image"
-                    label: "Images"
-                }
-                RailItem {
-                    railIndex: 2
-                    iconName: "sticker"
-                    label: "Stickers"
-                }
-                RailItem {
-                    railIndex: 3
-                    iconName: "effects"
-                    label: "Effects"
-                }
-                RailItem {
-                    railIndex: 4
-                    iconName: "captions"
-                    label: "Captions"
-                    badgeCount: panel.workspace.captions.cueCount
-                }
-                RailItem {
-                    railIndex: 5
-                    iconName: "templates"
-                    label: "Templates"
-                    badgeCount: panel.workspace.templates.unfilledSlotCount
+                // Scroll up cue strip (shown whenever rail overflows; dimmed at top)
+                Rectangle {
+                    objectName: "leftRailScrollUpCue"
+                    visible: leftRailContainer.overflows
+                    Layout.fillWidth: true
+                    Layout.preferredHeight: 18
+                    color: Theme.bgRecessed
+
+                    Rectangle {
+                        anchors.bottom: parent.bottom
+                        anchors.left: parent.left
+                        anchors.right: parent.right
+                        height: 1
+                        color: Theme.divider
+                    }
+
+                    StudioIcon {
+                        anchors.centerIn: parent
+                        name: "chevron-up"
+                        size: 13
+                        iconColor: !leftRailContainer.canScrollUp
+                                   ? "#32394B"
+                                   : (upCueHov.hovered ? Theme.accent : Theme.textSecondary)
+                    }
+
+                    HoverHandler { id: upCueHov }
+                    MouseArea {
+                        anchors.fill: parent
+                        enabled: leftRailContainer.canScrollUp
+                        cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
+                        onClicked: railFlick.contentY = Math.max(0, railFlick.contentY - 96)
+                    }
                 }
 
-                Item { Layout.fillHeight: true }
+                Flickable {
+                    id: railFlick
+                    objectName: "leftRailFlickable"
+                    Layout.fillWidth: true
+                    Layout.fillHeight: true
+                    contentWidth: width
+                    contentHeight: railCol.implicitHeight + 12
+                    clip: true
+                    boundsBehavior: Flickable.StopAtBounds
+                    flickableDirection: Flickable.VerticalFlick
+
+                    ScrollBar.vertical: StudioScrollBar {
+                        width: 4
+                        policy: leftRailContainer.overflows
+                                ? ScrollBar.AsNeeded
+                                : ScrollBar.AlwaysOff
+                    }
+
+                    WheelHandler {
+                        target: null
+                        onWheel: function(event) {
+                            var maxY = Math.max(0, railFlick.contentHeight - railFlick.height)
+                            if (maxY <= 0) return
+                            var delta = event.pixelDelta.y !== 0 ? event.pixelDelta.y : event.angleDelta.y * 0.5
+                            railFlick.contentY = Math.max(0, Math.min(maxY, railFlick.contentY - delta))
+                            event.accepted = true
+                        }
+                    }
+
+                    ColumnLayout {
+                        id: railCol
+                        x: 0
+                        y: 6
+                        width: railFlick.width
+                        spacing: 2
+
+                        RailItem {
+                            railIndex: 0
+                            iconName: "media"
+                            label: "Media"
+                            badgeCount: panel.workspace.mediaBin.count
+                        }
+                        RailItem {
+                            railIndex: 6
+                            iconName: "music"
+                            label: "Audio"
+                        }
+                        RailItem {
+                            railIndex: 1
+                            iconName: "text"
+                            label: "Text"
+                        }
+                        RailItem {
+                            railIndex: 8
+                            iconName: "folder"
+                            label: "Stock"
+                        }
+                        RailItem {
+                            railIndex: 7
+                            iconName: "image"
+                            label: "Images"
+                        }
+                        RailItem {
+                            railIndex: 2
+                            iconName: "sticker"
+                            label: "Stickers"
+                        }
+                        RailItem {
+                            railIndex: 3
+                            iconName: "effects"
+                            label: "Effects"
+                        }
+                        RailItem {
+                            railIndex: 4
+                            iconName: "captions"
+                            label: "Captions"
+                            badgeCount: panel.workspace.captions.cueCount
+                        }
+                        RailItem {
+                            railIndex: 5
+                            iconName: "templates"
+                            label: "Templates"
+                            badgeCount: panel.workspace.templates.unfilledSlotCount
+                        }
+                    }
+                }
+
+                // Scroll down cue strip (shown whenever rail overflows; dimmed at bottom)
+                Rectangle {
+                    objectName: "leftRailScrollDownCue"
+                    visible: leftRailContainer.overflows
+                    Layout.fillWidth: true
+                    Layout.preferredHeight: 18
+                    color: Theme.bgRecessed
+
+                    Rectangle {
+                        anchors.top: parent.top
+                        anchors.left: parent.left
+                        anchors.right: parent.right
+                        height: 1
+                        color: Theme.divider
+                    }
+
+                    StudioIcon {
+                        anchors.centerIn: parent
+                        name: "chevron-down"
+                        size: 13
+                        iconColor: !leftRailContainer.canScrollDown
+                                   ? "#32394B"
+                                   : (downCueHov.hovered ? Theme.accent : Theme.textSecondary)
+                    }
+
+                    HoverHandler { id: downCueHov }
+                    MouseArea {
+                        anchors.fill: parent
+                        enabled: leftRailContainer.canScrollDown
+                        cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
+                        onClicked: {
+                            var maxY = Math.max(0, railFlick.contentHeight - railFlick.height)
+                            railFlick.contentY = Math.min(maxY, railFlick.contentY + 96)
+                        }
+                    }
+                }
             }
 
             Rectangle {
@@ -330,6 +445,7 @@ Rectangle {
                 anchors.bottom: parent.bottom
                 width: 1
                 color: Theme.borderSubtle
+                z: 5
             }
         }
 

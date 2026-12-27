@@ -10,6 +10,7 @@
 #include <QImage>
 #include <QMouseEvent>
 #include <QQmlApplicationEngine>
+#include <QQuickImageProvider>
 #include <QQuickItem>
 #include <QQuickStyle>
 #include <QQuickWindow>
@@ -211,6 +212,12 @@ TEST_F(HomeScreenTest, HomeScreenRendersEmptyAndPopulatedAndTriggersCreate) {
 
     auto engine = std::make_unique<QQmlApplicationEngine>();
     engine->addImportPath(sSharedQmlDir_->path());
+    engine->addImageProvider(
+        QString::fromLatin1(TextPresetController::kImageProviderId),
+        ws->textPresets()->createImageProvider());
+    engine->addImageProvider(
+        QString::fromLatin1(LibraryPreviews::kImageProviderId),
+        ws->library()->createImageProvider());
 
     const QString hostQml = QStringLiteral(R"(
 import QtQuick
@@ -318,6 +325,12 @@ TEST_F(HomeScreenTest, TopBarBackupButtonAndDialogRenderCleanly) {
 
     auto engine = std::make_unique<QQmlApplicationEngine>();
     engine->addImportPath(sSharedQmlDir_->path());
+    engine->addImageProvider(
+        QString::fromLatin1(TextPresetController::kImageProviderId),
+        ws->textPresets()->createImageProvider());
+    engine->addImageProvider(
+        QString::fromLatin1(LibraryPreviews::kImageProviderId),
+        ws->library()->createImageProvider());
 
     const QString hostQml = QStringLiteral(R"(
 import QtQuick
@@ -398,6 +411,110 @@ Window {
         }
     }
     EXPECT_TRUE(relevantWarnings.isEmpty()) << relevantWarnings.join('\n').toStdString();
+
+    win.reset();
+    engine.reset();
+    ws->shutdown();
+}
+
+TEST_F(HomeScreenTest, LeftSidebarRailScrollsWhenWindowIsShort) {
+    QTemporaryDir dataDir;
+    ASSERT_TRUE(dataDir.isValid());
+    const std::filesystem::path appData(dataDir.path().toStdWString());
+    auto ws = std::make_unique<AppWorkspace>(appData);
+
+    auto engine = std::make_unique<QQmlApplicationEngine>();
+    engine->addImportPath(sSharedQmlDir_->path());
+    engine->addImageProvider(
+        QString::fromLatin1(TextPresetController::kImageProviderId),
+        ws->textPresets()->createImageProvider());
+    engine->addImageProvider(
+        QString::fromLatin1(LibraryPreviews::kImageProviderId),
+        ws->library()->createImageProvider());
+
+    const QString hostQml = QStringLiteral(R"(
+import QtQuick
+import QtQuick.Window
+import CutPro.App
+
+Window {
+    id: host
+    required property var workspace
+    width: 340
+    height: 300
+    visible: true
+    color: "#0B0D11"
+
+    MediaBinPanel {
+        anchors.fill: parent
+        workspace: host.workspace
+    }
+}
+)");
+
+    const QString hostPath = sSharedQmlDir_->path() + QStringLiteral("/host_left_rail_scroll.qml");
+    QFile hostFile(hostPath);
+    ASSERT_TRUE(hostFile.open(QIODevice::WriteOnly | QIODevice::Text | QIODevice::Truncate));
+    hostFile.write(hostQml.toUtf8());
+    hostFile.close();
+
+    QStringList qmlWarnings;
+    QObject::connect(engine.get(), &QQmlEngine::warnings, engine.get(),
+                     [&](const QList<QQmlError>& warnings) {
+                         for (const auto& w : warnings) {
+                             qmlWarnings.push_back(w.toString());
+                         }
+                     });
+
+    engine->setInitialProperties({{QStringLiteral("workspace"), QVariant::fromValue(ws.get())}});
+    engine->load(QUrl::fromLocalFile(hostPath));
+    ASSERT_FALSE(engine->rootObjects().isEmpty()) << qmlWarnings.join('\n').toStdString();
+
+    std::unique_ptr<QQuickWindow> win(qobject_cast<QQuickWindow*>(engine->rootObjects().first()));
+    ASSERT_NE(win, nullptr);
+    pumpMs(120);
+
+    auto* railFlick = win->findChild<QQuickItem*>(QStringLiteral("leftRailFlickable"));
+    auto* upCue = win->findChild<QQuickItem*>(QStringLiteral("leftRailScrollUpCue"));
+    auto* downCue = win->findChild<QQuickItem*>(QStringLiteral("leftRailScrollDownCue"));
+    ASSERT_NE(railFlick, nullptr);
+    ASSERT_NE(upCue, nullptr);
+    ASSERT_NE(downCue, nullptr);
+
+    const double contentH = railFlick->property("contentHeight").toDouble();
+    const double viewH = railFlick->height();
+    EXPECT_GT(contentH, viewH);
+    EXPECT_TRUE(upCue->isVisible());
+    EXPECT_TRUE(downCue->isVisible());
+
+    const QString outDir = qEnvironmentVariable("CUTPRO_SAVE_HOME_DIR");
+    if (!outDir.isEmpty()) {
+        QDir().mkpath(outDir);
+        EXPECT_TRUE(win->grabWindow().save(outDir + QStringLiteral("/left_rail_short_top.png")));
+    }
+
+    // Clicking the down cue scrolls the rail down.
+    sendClick(*win, downCue->mapToScene(QPointF(downCue->width() * 0.5, downCue->height() * 0.5)));
+    pumpMs(80);
+    EXPECT_GT(railFlick->property("contentY").toDouble(), 0.0);
+
+    // Scroll all the way to the bottom: Templates is cleanly reachable.
+    railFlick->setProperty("contentY", contentH - viewH);
+    pumpMs(80);
+    EXPECT_DOUBLE_EQ(railFlick->property("contentY").toDouble(), contentH - viewH);
+
+    // Clicking the up cue scrolls back up.
+    sendClick(*win, upCue->mapToScene(QPointF(upCue->width() * 0.5, upCue->height() * 0.5)));
+    pumpMs(80);
+    EXPECT_LT(railFlick->property("contentY").toDouble(), contentH - viewH);
+    railFlick->setProperty("contentY", contentH - viewH);
+    pumpMs(80);
+
+    if (!outDir.isEmpty()) {
+        EXPECT_TRUE(win->grabWindow().save(outDir + QStringLiteral("/left_rail_short_bottom.png")));
+    }
+
+    EXPECT_TRUE(qmlWarnings.isEmpty()) << qmlWarnings.join('\n').toStdString();
 
     win.reset();
     engine.reset();
