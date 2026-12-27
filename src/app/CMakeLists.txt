@@ -137,7 +137,11 @@ cutpro_set_project_warnings(cutpro_app_logic)
 # Desktop Studio Executable
 qt_add_executable(cutpro_app WIN32
     main.cpp
+    branding.qrc
 )
+if(WIN32)
+    target_sources(cutpro_app PRIVATE cutpro.rc)
+endif()
 set_target_properties(cutpro_app PROPERTIES OUTPUT_NAME "CutPro")
 
 set_source_files_properties(qml/theme/Theme.qml

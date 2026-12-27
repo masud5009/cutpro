@@ -6,6 +6,7 @@
 
 #include <QCoreApplication>
 #include <QGuiApplication>
+#include <QIcon>
 #include <QQmlApplicationEngine>
 #include <QQuickImageProvider>
 #include <QQuickStyle>
@@ -31,6 +32,7 @@ int main(int argc, char* argv[]) {
     QQuickStyle::setStyle(QStringLiteral("Basic"));
 
     QGuiApplication app(argc, argv);
+    app.setWindowIcon(QIcon(QStringLiteral(":/branding/cutpro-256.png")));
     QCoreApplication::setApplicationName(QStringLiteral("CutPro"));
     QCoreApplication::setOrganizationName(QStringLiteral("CutPro"));
     QCoreApplication::setApplicationVersion(

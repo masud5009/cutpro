@@ -1,0 +1,49 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <defs>
+    <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#3B82F6"/>
+      <stop offset="52%" stop-color="#2563EB"/>
+      <stop offset="100%" stop-color="#1E3A8A"/>
+    </linearGradient>
+    <radialGradient id="spec" cx="26%" cy="18%" r="74%">
+      <stop offset="0%" stop-color="#7DD3FC" stop-opacity="0.50"/>
+      <stop offset="54%" stop-color="#3B82F6" stop-opacity="0"/>
+      <stop offset="100%" stop-color="#0B1120" stop-opacity="0.30"/>
+    </radialGradient>
+    <linearGradient id="rim" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.52"/>
+      <stop offset="100%" stop-color="#93C5FD" stop-opacity="0.16"/>
+    </linearGradient>
+    <linearGradient id="cWhite" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#FFFFFF"/>
+      <stop offset="100%" stop-color="#E0F2FE"/>
+    </linearGradient>
+    <linearGradient id="playBot" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#CBEAFE"/>
+      <stop offset="100%" stop-color="#7DD3FC"/>
+    </linearGradient>
+  </defs>
+
+  <!-- Rounded squircle app icon container (pure native rx/ry for universal SVG compatibility) -->
+  <rect x="44" y="44" width="936" height="936" rx="220" ry="220" fill="url(#bg)"/>
+  <rect x="44" y="44" width="936" height="936" rx="220" ry="220" fill="url(#spec)"/>
+  <rect x="50" y="50" width="924" height="924" rx="214" ry="214" fill="none" stroke="url(#rim)" stroke-width="10"/>
+
+  <!-- Optically balanced CutPro "C" + diagonally sliced Play mark -->
+  <g transform="translate(18, 0)">
+    <!-- Bold open 'C' cinema frame -->
+    <path d="M 678 320 A 256 256 0 1 0 678 704"
+          fill="none"
+          stroke="url(#cWhite)"
+          stroke-width="108"
+          stroke-linecap="round"/>
+
+    <!-- Upper Play blade -->
+    <path d="M 462 396 C 462 368 494 351 518 366 L 714 486 C 722 491 728 497 731 505 L 462 595 Z"
+          fill="#FFFFFF"/>
+
+    <!-- Lower Play blade separated by crisp parallel diagonal cut -->
+    <path d="M 462 639 L 729 550 C 725 557 719 563 712 567 L 518 682 C 494 696 462 679 462 651 Z"
+          fill="url(#playBot)"/>
+  </g>
+</svg>

@@ -1,0 +1,7 @@
+<RCC>
+    <qresource prefix="/branding">
+        <file alias="cutpro.ico">../../assets/branding/cutpro.ico</file>
+        <file alias="cutpro-256.png">../../assets/branding/cutpro-256.png</file>
+        <file alias="cutpro.svg">../../assets/branding/cutpro.svg</file>
+    </qresource>
+</RCC>

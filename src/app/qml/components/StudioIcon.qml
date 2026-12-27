@@ -19,7 +19,7 @@ Item {
 
     function svgPathFor(iconId) {
         switch (iconId) {
-        case "cutpro-logo":     return "M 5 4 L 19 4 L 19 20 L 5 20 Z M 9 4 L 9 20 M 15 4 L 15 20 M 5 9 L 9 9 M 5 15 L 9 15 M 15 9 L 19 9 M 15 15 L 19 15 M 10.5 9.5 L 14.5 12 L 10.5 14.5 Z"
+        case "cutpro-logo":     return "M 17 7 A 7.5 7.5 0 1 0 17 17 M 11 8.5 L 17.5 11.4 L 11 13.7 Z M 11 15.6 L 17.2 13.4 L 11 16.5 Z"
         case "media":           return "M 3 7 L 21 7 L 21 19 L 3 19 Z M 3 7 L 5 3 L 19 3 L 21 7 M 8 3 L 10 7 M 14 3 L 16 7 M 10 10.5 L 15 13 L 10 15.5 Z"
         case "image":           return "M 3 5 L 21 5 L 21 19 L 3 19 Z M 3 16 L 8.5 11 L 13 15 L 16 12.5 L 21 17 M 15 8.5 L 16.5 8.5"
         case "brush":           return "M 20 4 L 11 13 M 20 4 L 13 15 L 9 11 Z M 9 13 C 5 13 6 18 3 19 C 7 21 12 19 11 15"
