@@ -1527,16 +1527,26 @@ Rectangle {
                                                 return isSel ? Theme.clipVideoSelected : Theme.clipVideo
                                             }
 
-                                            border.width: (isSel || slotClipDropArea.containsDrag) ? 1.5 : 1
-                                            border.color: {
-                                                if (slotClipDropArea.containsDrag) return Theme.accent
-                                                if (isSel) return Theme.clipSelectedRing
-                                                if (kind === "adjustment") return Theme.clipAdjustmentBorder
-                                                if (kind === "nested" || kind === "nested_audio") return Theme.clipNestedBorder
-                                                if (kind === "text" || kind === "caption") return Theme.clipTextBorder
-                                                if (kind === "sticker") return Theme.clipStickerBorder
-                                                if (!Boolean(modelData.isVideo)) return Theme.clipAudioBorder
-                                                return Theme.clipVideoBorder
+                                            border.width: 0
+
+                                            // Crisp border overlay rendered ABOVE the filmstrip on all 4 sides & rounded corners
+                                            Rectangle {
+                                                anchors.fill: parent
+                                                z: 10
+                                                color: "transparent"
+                                                radius: clipBox.radius
+                                                antialiasing: true
+                                                border.width: (isSel || slotClipDropArea.containsDrag) ? 1.5 : 1
+                                                border.color: {
+                                                    if (slotClipDropArea.containsDrag) return Theme.accent
+                                                    if (isSel) return Theme.clipSelectedRing
+                                                    if (kind === "adjustment") return Theme.clipAdjustmentBorder
+                                                    if (kind === "nested" || kind === "nested_audio") return Theme.clipNestedBorder
+                                                    if (kind === "text" || kind === "caption") return Theme.clipTextBorder
+                                                    if (kind === "sticker") return Theme.clipStickerBorder
+                                                    if (!Boolean(modelData.isVideo)) return Theme.clipAudioBorder
+                                                    return Theme.clipVideoBorder
+                                                }
                                             }
 
                                             // The picture of a multi-camera clip never carries its own sound
@@ -1559,49 +1569,123 @@ Rectangle {
                                                 }
                                             }
 
-                                            // Subtle top glass highlight strip
+                                            // Subtle top glass highlight strip (darker scrim over filmstrip clips for legible title text)
                                             Rectangle {
                                                 anchors.left: parent.left
                                                 anchors.right: parent.right
                                                 anchors.top: parent.top
                                                 height: 16
-                                                color: "#14FFFFFF"
+                                                color: filmstripContainer.visible ? "#990B1522" : "#14FFFFFF"
+                                                z: 2
                                             }
 
-                                            // Left Inset Video Thumbnail (when clip is wide enough)
-                                            Rectangle {
-                                                id: clipThumbBox
+                                            // CapCut-style full-width, viewport-virtualized filmstrip for video/image clips
+                                            Item {
+                                                id: filmstripContainer
+                                                objectName: "timelineClipFilmstrip"
+                                                readonly property string fsAssetId: String(clipBox.modelData.filmstripAssetId || "")
+                                                readonly property string fallbackThumb: String(clipBox.modelData.thumbnailUrl || "")
+                                                readonly property bool isStill: Boolean(clipBox.modelData.isStillImage)
                                                 visible: Boolean(clipBox.modelData.isVideo) &&
-                                                         String(clipBox.modelData.thumbnailUrl || "").length > 0 &&
-                                                         clipBox.width > 74
-                                                x: 3
-                                                y: 3
-                                                width: 42
-                                                height: clipBox.height - 6
-                                                radius: 3
-                                                color: "#090B0F"
+                                                         !Boolean(clipBox.modelData.isUnfilledPlaceholder) &&
+                                                         !Boolean(clipBox.modelData.isFileMissing) &&
+                                                         (fsAssetId.length > 0 || fallbackThumb.length > 0) &&
+                                                         clipBox.width > 20 &&
+                                                         clipBox.height >= 28
+                                                x: 1
+                                                y: clipBox.height >= 36 ? 16 : 1
+                                                width: Math.max(0, clipBox.width - 2)
+                                                height: Math.max(0, clipBox.height - (clipBox.height >= 36 ? 17 : 2))
                                                 clip: true
+                                                z: 1
 
-                                                Image {
-                                                    anchors.fill: parent
-                                                    source: String(clipBox.modelData.thumbnailUrl || "")
-                                                    fillMode: Image.PreserveAspectCrop
-                                                    asynchronous: true
-                                                    opacity: 0.88
+                                                readonly property int tileH: Math.max(18, Math.round(height))
+                                                readonly property int tileW: Math.max(36, Math.round(tileH * 16 / 9))
+                                                readonly property real visLeft: Math.max(0, timelineScroll.contentX - clipBox.x - 1)
+                                                readonly property real visRight: Math.min(width, timelineScroll.contentX + timelineScroll.width - clipBox.x - 1)
+                                                readonly property int totalTiles: tileW > 0 ? Math.max(0, Math.ceil(width / tileW)) : 0
+                                                readonly property int firstIdx: totalTiles > 0 ? Math.max(0, Math.floor(visLeft / tileW) - 1) : 0
+                                                readonly property int lastIdx: totalTiles > 0 ? Math.min(totalTiles - 1, Math.floor(visRight / tileW) + 1) : -1
+                                                readonly property int visibleCount: (visRight > visLeft && lastIdx >= firstIdx)
+                                                                                    ? Math.min(64, lastIdx - firstIdx + 1)
+                                                                                    : 0
+
+                                                Repeater {
+                                                    model: filmstripContainer.visible ? filmstripContainer.visibleCount : 0
+
+                                                    delegate: Item {
+                                                        id: fsTile
+                                                        required property int index
+                                                        readonly property int tileIdx: filmstripContainer.firstIdx + index
+                                                        x: tileIdx * filmstripContainer.tileW
+                                                        width: Math.min(filmstripContainer.tileW,
+                                                                        Math.max(0, filmstripContainer.width - x))
+                                                        height: filmstripContainer.height
+                                                        clip: true
+
+                                                        readonly property double localSec:
+                                                            Math.max(0.0, (x + width * 0.5) / Math.max(1.0, panel.pps))
+                                                        readonly property double speedVal:
+                                                            Math.max(0.0, Number(clipBox.modelData.speedRate || 1.0))
+                                                        readonly property double durSec:
+                                                            Math.max(0.0, Number(clipBox.modelData.durationSec || 0.0))
+                                                        readonly property double srcIn:
+                                                            Math.max(0.0, Number(clipBox.modelData.sourceInSec || 0.0))
+                                                        readonly property double assetDur:
+                                                            Math.max(0.0, Number(clipBox.modelData.assetDurationSec || 0.0))
+                                                        readonly property double mappedLocal:
+                                                            Boolean(clipBox.modelData.isFreezeFrame)
+                                                            ? 0.0
+                                                            : (Boolean(clipBox.modelData.isReversed)
+                                                               ? Math.max(0.0, durSec - localSec)
+                                                               : localSec) * speedVal
+                                                        readonly property double rawSrcSec: srcIn + mappedLocal
+                                                        readonly property double clampedSrcSec:
+                                                            assetDur > 0.1
+                                                            ? Math.max(0.0, Math.min(assetDur - 0.05, rawSrcSec))
+                                                            : Math.max(0.0, rawSrcSec)
+                                                        readonly property int bucketMs: Math.round(clampedSrcSec * 2.0) * 500
+                                                        readonly property string frameUrl:
+                                                            filmstripContainer.isStill || filmstripContainer.fsAssetId.length === 0
+                                                            ? filmstripContainer.fallbackThumb
+                                                            : ("image://filmstrip/" + filmstripContainer.fsAssetId + "/" + bucketMs)
+
+                                                        // Instant fallback while each specific timestamp frame decodes
+                                                        Image {
+                                                            anchors.fill: parent
+                                                            source: filmstripContainer.fallbackThumb
+                                                            fillMode: Image.PreserveAspectCrop
+                                                            asynchronous: true
+                                                            visible: filmstripContainer.fallbackThumb.length > 0 &&
+                                                                     tileImg.status !== Image.Ready
+                                                        }
+
+                                                        Image {
+                                                            id: tileImg
+                                                            anchors.fill: parent
+                                                            source: fsTile.frameUrl
+                                                            fillMode: Image.PreserveAspectCrop
+                                                            asynchronous: true
+                                                            cache: true
+                                                            sourceSize.width: Math.min(160, Math.max(48, Math.round(filmstripContainer.tileW * 1.5)))
+                                                            sourceSize.height: Math.min(96, Math.max(28, Math.round(filmstripContainer.tileH * 1.5)))
+                                                        }
+                                                    }
                                                 }
                                             }
 
                                             // Subtle Desaturated Audio Waveform Bars along Bottom
                                             Row {
                                                 visible: (clipBox.modelData.waveformPeaks || []).length > 0 && clipBox.width > 24
-                                                anchors.left: clipThumbBox.visible ? clipThumbBox.right : parent.left
+                                                anchors.left: parent.left
                                                 anchors.leftMargin: 4
                                                 anchors.right: parent.right
                                                 anchors.rightMargin: 4
                                                 anchors.bottom: parent.bottom
                                                 anchors.bottomMargin: 2
-                                                height: Boolean(clipBox.modelData.isVideo) ? 14 : (clipBox.height - 18)
+                                                height: Boolean(clipBox.modelData.isVideo) ? 10 : (clipBox.height - 18)
                                                 spacing: 1
+                                                z: 3
 
                                                 Repeater {
                                                     model: clipBox.modelData.waveformPeaks || []
@@ -1633,20 +1717,22 @@ Rectangle {
                                                     anchors.bottom: parent ? parent.bottom : undefined
                                                     width: 1
                                                     height: 9
+                                                    z: 3
                                                     color: "#FBBF24"
                                                 }
                                             }
 
                                             // Crisp Clip Label + At Most 2 Subtle Corner Chips!
                                             RowLayout {
-                                                anchors.left: clipThumbBox.visible ? clipThumbBox.right : parent.left
+                                                anchors.left: parent.left
                                                 anchors.leftMargin: 6
                                                 anchors.right: parent.right
                                                 anchors.rightMargin: 6
                                                 anchors.top: parent.top
-                                                anchors.topMargin: 3
+                                                anchors.topMargin: 1
                                                 height: 15
                                                 spacing: 4
+                                                z: 4
 
                                                 StudioIcon {
                                                     visible: Boolean(clipBox.modelData.linked) && clipBox.width > 64

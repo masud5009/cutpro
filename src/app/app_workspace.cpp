@@ -127,6 +127,13 @@ AppWorkspace::AppWorkspace(std::filesystem::path appDataRoot, QObject* parent)
             &PlaybackController::playheadChanged,
             &inspectorModel_,
             &InspectorModel::notifyPlayheadMoved);
+    filmstripProvider_.syncFromProject(projectController_.project());
+    connect(&projectController_, &ProjectController::projectReset, this, [this]() {
+        filmstripProvider_.syncFromProject(projectController_.project());
+    });
+    connect(&projectController_, &ProjectController::projectMutated, this, [this]() {
+        filmstripProvider_.syncFromProject(projectController_.project());
+    });
     connect(&projectController_,
             &ProjectController::projectFileRecorded,
             this,
@@ -202,6 +209,7 @@ void AppWorkspace::shutdown() {
     timelineExchangeController_.shutdown();
     upscaleController_.shutdown();
     recentProjectsController_.shutdown();
+    filmstripProvider_.shutdown();
     projectFilesController_.shutdown();
     previewRenderController_.shutdown();
     previewWindowController_.shutdown();

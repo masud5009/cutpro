@@ -61,6 +61,9 @@ int main(int argc, char* argv[]) {
     engine.addImageProvider(
         QString::fromLatin1(cutpro::app::ColorMatchController::kImageProviderId),
         workspace.colorMatch()->createImageProvider());
+    engine.addImageProvider(
+        QString::fromLatin1(cutpro::app::FilmstripProvider::kImageProviderId),
+        workspace.filmstrip()->createImageProvider());
     engine.setInitialProperties(QVariantMap{
         {QStringLiteral("workspace"), QVariant::fromValue(&workspace)},
     });

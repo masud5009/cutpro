@@ -3,6 +3,7 @@
 #include <cutpro/core/commands/nesting_commands.h>
 #include <cutpro/core/commands/timeline_commands.h>
 #include <cutpro/core/model/clip.h>
+#include <cutpro/core/serialization/project_serializer.h>
 
 #include <gtest/gtest.h>
 
@@ -11,7 +12,9 @@
 #include <QDir>
 #include <QElapsedTimer>
 #include <QImage>
+#include <QLinearGradient>
 #include <QMouseEvent>
+#include <QPainter>
 #include <QQmlComponent>
 #include <QQmlEngine>
 #include <QQuickItem>
@@ -445,6 +448,156 @@ TEST_F(TimelineResizeTest, ResizesByTopBorderClampsDoubleClickResetsAndScrollsTw
     window.reset();
     engine.reset();
     workspace->shutdown();
+}
+
+TEST_F(TimelineResizeTest, FilmstripProviderCachesAndTimelineRendersFullWidthStrip) {
+    const std::filesystem::path imgPath = tempRoot_ / "filmstrip_sample.png";
+    {
+        QImage img(320, 180, QImage::Format_RGB32);
+        QPainter p(&img);
+        QLinearGradient grad(0, 0, img.width(), img.height());
+        grad.setColorAt(0.0, QColor(14, 116, 144));
+        grad.setColorAt(0.5, QColor(29, 78, 216));
+        grad.setColorAt(1.0, QColor(190, 24, 93));
+        p.fillRect(img.rect(), grad);
+        p.setBrush(QColor(253, 224, 71, 220));
+        p.setPen(Qt::NoPen);
+        p.drawEllipse(QPointF(210, 75), 34, 34);
+        p.end();
+        ASSERT_TRUE(img.save(QString::fromStdU16String(imgPath.u16string()), "PNG"));
+    }
+
+    const std::filesystem::path projPath = tempRoot_ / "filmstrip_proj.cutpro";
+    {
+        core::Project proj;
+        proj.name = "Filmstrip Test";
+        core::Sequence seq;
+        seq.id = core::SequenceId{"seq_fs"};
+        seq.name = "Main";
+        seq.width = 1920;
+        seq.height = 1080;
+        seq.aspectLabel = "16:9";
+        seq.frameRate = core::kRate30;
+
+        core::MediaAsset asset;
+        asset.id = core::AssetId{"asset_fs"};
+        asset.name = "Walk In Forest.mp4";
+        asset.filePath = imgPath;
+        asset.kind = core::MediaKind::Image;
+        asset.duration = core::RationalTime{300, core::kRate30};
+        core::VideoStreamInfo vs;
+        vs.width = 320;
+        vs.height = 180;
+        asset.video = vs;
+        proj.assets.emplace(asset.id, asset);
+
+        core::Track v1;
+        v1.id = core::TrackId{"track_v1"};
+        v1.name = "V1";
+        v1.type = core::TrackType::Video;
+        v1.visible = true;
+        core::Clip c;
+        c.id = core::ClipId{"clip_fs"};
+        c.name = "Walk In Forest.mp4";
+        c.source = core::MediaClipSource{asset.id};
+        c.timelineStart = core::RationalTime{0, core::kRate30};
+        c.duration = core::RationalTime{300, core::kRate30};
+        c.sourceIn = core::RationalTime{0, core::kRate30};
+        v1.clips.push_back(c);
+        seq.tracks.push_back(v1);
+
+        proj.activeSequenceId = seq.id;
+        proj.sequences.emplace(seq.id, seq);
+        ASSERT_TRUE(core::saveProjectToFile(proj, projPath).hasValue());
+    }
+
+    auto workspace = std::make_unique<AppWorkspace>(tempRoot_);
+    ASSERT_TRUE(workspace->project()->openProjectPath(QString::fromStdU16String(projPath.u16string())));
+    pumpMs(150);
+
+    // Direct FilmstripProvider contract: missing returns null, valid caches in bounded LRU store.
+    QSize outSz;
+    EXPECT_TRUE(workspace->filmstrip()->requestFrame(QStringLiteral("unknown/0"), &outSz, QSize(120, 68)).isNull());
+    const QImage frame =
+        workspace->filmstrip()->requestFrame(QStringLiteral("asset_fs/0"), &outSz, QSize(120, 68));
+    ASSERT_FALSE(frame.isNull());
+    EXPECT_GT(workspace->filmstrip()->cacheUsedBytes(), 0U);
+    EXPECT_LE(workspace->filmstrip()->cacheUsedBytes(), FilmstripProvider::kMaxCacheBytes);
+
+    auto engine = std::make_unique<QQmlEngine>();
+    engine->addImportPath(QString::fromStdU16String(sSharedQmlDir_.u16string()));
+    engine->addImageProvider(QString::fromLatin1(FilmstripProvider::kImageProviderId),
+                             workspace->filmstrip()->createImageProvider());
+
+    QStringList qmlWarnings;
+    QObject::connect(engine.get(), &QQmlEngine::warnings, engine.get(),
+                     [&](const QList<QQmlError>& warnings) {
+                         for (const auto& w : warnings) {
+                             qmlWarnings.push_back(w.toString());
+                         }
+                     });
+
+    const QByteArray qmlSrc = R"QML(
+        import QtQuick
+        import CutPro.App
+
+        Rectangle {
+            id: host
+            required property var workspace
+            width: 1120
+            height: 240
+            color: Theme.bgCanvas
+
+            TimelinePanel {
+                anchors.fill: parent
+                workspace: host.workspace
+            }
+        }
+    )QML";
+
+    QQmlComponent comp(engine.get());
+    comp.setData(qmlSrc, QUrl::fromLocalFile(QStringLiteral(CUTPRO_TIMELINE_PANEL_QML)));
+    ASSERT_EQ(comp.status(), QQmlComponent::Ready) << comp.errorString().toStdString();
+    auto* root = qobject_cast<QQuickItem*>(comp.createWithInitialProperties(
+        QVariantMap{{QStringLiteral("workspace"), QVariant::fromValue(workspace.get())}},
+        engine->rootContext()));
+    ASSERT_NE(root, nullptr);
+
+    auto window = std::make_unique<QQuickWindow>();
+    window->resize(1120, 240);
+    window->setColor(QColor(QStringLiteral("#0B0D11")));
+    root->setParentItem(window->contentItem());
+    root->setSize(QSizeF(1120, 240));
+    window->show();
+    pumpMs(400);
+
+    std::function<QQuickItem*(QQuickItem*, const QString&)> findVisualItem =
+        [&](QQuickItem* parent, const QString& name) -> QQuickItem* {
+        if (!parent) return nullptr;
+        if (parent->objectName() == name) return parent;
+        for (QQuickItem* child : parent->childItems()) {
+            if (auto* found = findVisualItem(child, name)) return found;
+        }
+        return nullptr;
+    };
+
+    const QString outDir = qEnvironmentVariable("CUTPRO_SAVE_HOME_DIR");
+    if (!outDir.isEmpty()) {
+        QDir().mkpath(outDir);
+        EXPECT_TRUE(window->grabWindow().save(outDir + QStringLiteral("/timeline_filmstrip.png")));
+    }
+
+    auto* strip = findVisualItem(root, QStringLiteral("timelineClipFilmstrip"));
+    ASSERT_NE(strip, nullptr);
+    EXPECT_TRUE(strip->isVisible());
+    EXPECT_GT(strip->width(), 300.0);
+    EXPECT_GE(strip->property("visibleCount").toInt(), 5);
+    EXPECT_TRUE(qmlWarnings.isEmpty()) << qmlWarnings.join('\n').toStdString();
+
+    window.reset();
+    engine.reset();
+    workspace->shutdown();
+    EXPECT_EQ(workspace->filmstrip()->cacheUsedBytes(), 0U);
 }
 
 } // namespace

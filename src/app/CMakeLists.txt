@@ -60,6 +60,8 @@ add_library(cutpro_app_logic STATIC
     controllers/project_controller.cpp
     controllers/project_files_controller.h
     controllers/project_files_controller.cpp
+    controllers/filmstrip_provider.h
+    controllers/filmstrip_provider.cpp
     controllers/recent_projects_controller.h
     controllers/recent_projects_controller.cpp
     controllers/scopes_controller.h

@@ -24,6 +24,7 @@
 #include "controllers/preview_window_controller.h"
 #include "controllers/project_controller.h"
 #include "controllers/project_files_controller.h"
+#include "controllers/filmstrip_provider.h"
 #include "controllers/recent_projects_controller.h"
 #include "controllers/scopes_controller.h"
 #include "controllers/share_controller.h"
@@ -148,6 +149,7 @@ public:
     [[nodiscard]] PreviewWindowController* previewWindow() noexcept { return &previewWindowController_; }
     [[nodiscard]] MediaBrowserModel* mediaBrowser() noexcept { return &mediaBrowserModel_; }
     [[nodiscard]] ProjectFilesController* files() noexcept { return &projectFilesController_; }
+    [[nodiscard]] FilmstripProvider* filmstrip() noexcept { return &filmstripProvider_; }
     [[nodiscard]] RecentProjectsController* recentProjects() noexcept {
         return &recentProjectsController_;
     }
@@ -202,6 +204,7 @@ private:
     PreviewWindowController previewWindowController_;
     MediaBrowserModel mediaBrowserModel_;
     ProjectFilesController projectFilesController_;
+    FilmstripProvider filmstripProvider_;
     RecentProjectsController recentProjectsController_;
     TimelineExchangeController timelineExchangeController_;
     UpscaleController upscaleController_;

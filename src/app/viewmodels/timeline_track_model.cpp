@@ -412,6 +412,9 @@ QVariant TimelineTrackModel::data(const QModelIndex& index, int role) const {
                 m.insert(QStringLiteral("speedLabel"), speedText);
 
                 QString thumbUrl;
+                QString filmstripAssetId;
+                double assetDurationSec = 0.0;
+                bool isStillImage = false;
                 QVariantList peaks;
                 bool isPlaceholderSlot = false;
                 bool isUnfilledPlaceholder = false;
@@ -437,14 +440,24 @@ QVariant TimelineTrackModel::data(const QModelIndex& index, int role) const {
                              aIt->second.id.value().starts_with("placeholder_"))) {
                             isPlaceholderSlot = true;
                             isUnfilledPlaceholder = true;
-                        } else if (!isFreeze) {
-                            const double assetDur = aIt->second.duration.toSecondsDouble();
-                            const double srcSpanSec =
-                                clip.timeRemap.effectiveSourceSpan(clip.duration).toSecondsDouble();
-                            peaks = sliceWaveformBars(mediaBinModel_.waveformPeaksForAsset(aid),
-                                                      assetDur,
-                                                      clip.sourceIn.toSecondsDouble(),
-                                                      srcSpanSec);
+                        } else {
+                            assetDurationSec = std::max(0.0, aIt->second.duration.toSecondsDouble());
+                            isStillImage = (aIt->second.kind == core::MediaKind::Image);
+                            if (track->type != core::TrackType::Audio &&
+                                aIt->second.video.has_value() &&
+                                !mediaBinModel_.isMissing(mediaSrc->assetId)) {
+                                filmstripAssetId = QString::fromLatin1(
+                                    QUrl::toPercentEncoding(QString::fromStdString(aid)));
+                            }
+                            if (!isFreeze) {
+                                const double assetDur = aIt->second.duration.toSecondsDouble();
+                                const double srcSpanSec =
+                                    clip.timeRemap.effectiveSourceSpan(clip.duration).toSecondsDouble();
+                                peaks = sliceWaveformBars(mediaBinModel_.waveformPeaksForAsset(aid),
+                                                          assetDur,
+                                                          clip.sourceIn.toSecondsDouble(),
+                                                          srcSpanSec);
+                            }
                         }
                     }
                 }
@@ -633,6 +646,9 @@ QVariant TimelineTrackModel::data(const QModelIndex& index, int role) const {
                 m.insert(QStringLiteral("isUnfilledPlaceholder"), isUnfilledPlaceholder);
                 m.insert(QStringLiteral("placeholderSlotId"), placeholderSlotId);
                 m.insert(QStringLiteral("thumbnailUrl"), thumbUrl);
+                m.insert(QStringLiteral("filmstripAssetId"), filmstripAssetId);
+                m.insert(QStringLiteral("assetDurationSec"), assetDurationSec);
+                m.insert(QStringLiteral("isStillImage"), isStillImage);
                 m.insert(QStringLiteral("waveformPeaks"), peaks);
 
                 // Beats as seconds from the clip's start, thinned out where they would merge
