@@ -1009,7 +1009,7 @@ Item {
                                         text: cardWrap.inputColorBadge
                                         pillColor: Theme.accentSubtle
                                         pillBorder: Theme.accent
-                                        labelColor: "#93C5FD"
+                                        labelColor: "#67E8F9"
                                     }
                                 }
                             }

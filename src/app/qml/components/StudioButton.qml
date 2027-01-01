@@ -44,7 +44,7 @@ Button {
                 return btn.down ? "#B91C1C" : (btn.hovered ? "#451A1F" : Theme.dangerSubtle)
             }
             if (btn.isHighlighted) {
-                return btn.hovered ? "#1E3258" : Theme.accentSubtle
+                return btn.hovered ? "#1A4A50" : Theme.accentSubtle
             }
             if (btn.ghost) {
                 return btn.down ? Theme.bgActive : (btn.hovered ? Theme.bgHover : "transparent")
@@ -67,7 +67,7 @@ Button {
                 if (!btn.enabled) return Theme.textMuted
                 if (btn.primary) return Theme.textOnAccent
                 if (btn.danger) return "#FCA5A5"
-                if (btn.isHighlighted) return "#93C5FD"
+                if (btn.isHighlighted) return "#67E8F9"
                 return btn.hovered ? Theme.textPrimary : Theme.textSecondary
             }
         }
@@ -82,7 +82,7 @@ Button {
                 if (!btn.enabled) return Theme.textMuted
                 if (btn.primary) return Theme.textOnAccent
                 if (btn.danger) return "#FCA5A5"
-                if (btn.isHighlighted) return "#DBEAFE"
+                if (btn.isHighlighted) return "#E0F7FA"
                 return Theme.textPrimary
             }
             elide: Text.ElideRight

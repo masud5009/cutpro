@@ -41,7 +41,7 @@ ColumnLayout {
                 text: tab.insp.instantaneousSpeed.toFixed(tab.insp.instantaneousSpeed < 10.0 ? 2 : 1) + "x"
                 pillColor: Theme.accentSubtle
                 pillBorder: Theme.accentBorder
-                labelColor: "#93C5FD"
+                labelColor: "#67E8F9"
             }
         ]
 
@@ -227,7 +227,7 @@ ColumnLayout {
                             }
                             ctx.moveTo(padL, gy); ctx.lineTo(padL + pw, gy); ctx.stroke()
                             ctx.setLineDash([])
-                            ctx.fillStyle = Math.abs(gs - 1.0) < 1e-4 ? "#93C5FD" : "#5F6A80"
+                            ctx.fillStyle = Math.abs(gs - 1.0) < 1e-4 ? "#67E8F9" : "#5F6A80"
                             ctx.fillText((gs < 1.0 ? gs.toFixed(gs < 0.2 ? 1 : 2) : gs.toFixed(0)) + "x", padL - 4, gy + 3)
                         }
                         ctx.textAlign = "left"

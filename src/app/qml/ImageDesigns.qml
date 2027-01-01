@@ -50,7 +50,7 @@ ColumnLayout {
                     id: chipText
                     anchors.centerIn: parent
                     text: chip.modelData.label
-                    color: chip.isSel ? "#DBEAFE" : Theme.textSecondary
+                    color: chip.isSel ? "#E0F7FA" : Theme.textSecondary
                     font.family: Theme.fontUi
                     font.pixelSize: Theme.sizeSection
                     font.weight: chip.isSel ? Font.DemiBold : Font.Medium

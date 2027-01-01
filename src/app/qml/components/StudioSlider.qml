@@ -94,7 +94,7 @@ ColumnLayout {
 
         Text {
             text: root.label
-            color: root.chanAnimated ? "#93C5FD" : Theme.textSecondary
+            color: root.chanAnimated ? "#67E8F9" : Theme.textSecondary
             font.family: Theme.fontUi
             font.pixelSize: Theme.sizeSection
             elide: Text.ElideRight

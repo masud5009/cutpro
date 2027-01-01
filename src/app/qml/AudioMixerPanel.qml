@@ -121,7 +121,7 @@ Rectangle {
                             Layout.topMargin: 6
                             Layout.bottomMargin: 6
                             radius: Theme.radiusControl
-                            color: stripCard.isSel ? "#182234" : "#151922"
+                            color: stripCard.isSel ? Theme.accentSubtle : Theme.bgPanelHeader
                             border.width: 1
                             border.color: stripCard.isSel
                                           ? (stripCard.isMst ? Theme.warning : Theme.accentBorder)

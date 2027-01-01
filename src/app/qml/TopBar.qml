@@ -394,8 +394,8 @@ Rectangle {
                 height: 26
                 radius: 6
                 gradient: Gradient {
-                    GradientStop { position: 0.0; color: "#3B82F6" }
-                    GradientStop { position: 1.0; color: "#1D4ED8" }
+                    GradientStop { position: 0.0; color: "#00C6D2" }
+                    GradientStop { position: 1.0; color: "#008B94" }
                 }
 
                 StudioIcon {

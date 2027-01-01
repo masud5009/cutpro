@@ -1434,13 +1434,13 @@ Rectangle {
                                     z: holdsDraggedClip ? 1 : 0
                                     width: lanesColumn.width
                                     height: panel.laneHeight
-                                    color: (laneItem.index % 2 === 0) ? "#0B0D11" : "#0E1117"
+                                    color: (laneItem.index % 2 === 0) ? "#1B1B1B" : "#1F1F1F"
 
                                     Rectangle {
                                         anchors.bottom: parent.bottom
                                         width: parent.width
                                         height: 1
-                                        color: "#181C25"
+                                        color: "#2C2C2C"
                                     }
 
                                     MouseArea {
@@ -1575,7 +1575,7 @@ Rectangle {
                                                 anchors.right: parent.right
                                                 anchors.top: parent.top
                                                 height: 16
-                                                color: filmstripContainer.visible ? "#990B1522" : "#14FFFFFF"
+                                                color: filmstripContainer.visible ? "#A6122E33" : "#14FFFFFF"
                                                 z: 2
                                             }
 
@@ -1787,7 +1787,7 @@ Rectangle {
                                                         StudioIcon {
                                                             name: "effects"
                                                             size: 9
-                                                            iconColor: "#93C5FD"
+                                                            iconColor: "#67E8F9"
                                                         }
 
                                                         Text {
@@ -1851,7 +1851,7 @@ Rectangle {
                                                             rotation: 45
                                                             color: kfMarker.atPlayhead ? "#FFFFFF" : Theme.warning
                                                             border.width: 1
-                                                            border.color: "#0B0D11"
+                                                            border.color: "#121212"
                                                         }
 
                                                         MouseArea {

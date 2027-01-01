@@ -44,7 +44,7 @@ ColumnLayout {
                 text: String(tab.vfx.activeClipVideoFxCount)
                 pillColor: Theme.accentSubtle
                 pillBorder: Theme.accentBorder
-                labelColor: "#DBEAFE"
+                labelColor: "#E0F7FA"
             }
         ]
 

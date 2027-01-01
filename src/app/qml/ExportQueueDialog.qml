@@ -321,7 +321,7 @@ Popup {
                                                     : (rowCard.entry.state === "completed" ? Theme.teal
                                                        : (rowCard.entry.state === "failed" || rowCard.entry.state === "interrupted"
                                                           ? Theme.warning : Theme.borderSubtle))
-                                        labelColor: rowCard.entry.state === "working" ? "#93C5FD"
+                                        labelColor: rowCard.entry.state === "working" ? "#67E8F9"
                                                     : (rowCard.entry.state === "completed" ? Theme.success
                                                        : (rowCard.entry.state === "failed" || rowCard.entry.state === "interrupted"
                                                           ? Theme.warning : Theme.textSecondary))

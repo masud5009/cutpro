@@ -43,10 +43,10 @@ Rectangle {
         anchors.top: parent.top
         anchors.horizontalCenter: parent.horizontalCenter
         width: Math.min(parent.width, 1280)
-        height: 360
+        height: 320
         gradient: Gradient {
-            GradientStop { position: 0.0; color: "#1A2563EB" }
-            GradientStop { position: 1.0; color: "#000B0D11" }
+            GradientStop { position: 0.0; color: "#1400AEB8" }
+            GradientStop { position: 1.0; color: "#00121212" }
         }
         enabled: false
     }
@@ -61,7 +61,7 @@ Rectangle {
         Rectangle {
             Layout.fillWidth: true
             Layout.preferredHeight: 56
-            color: "#D912151C"
+            color: Theme.bgPanelHeader
 
             Rectangle {
                 anchors.bottom: parent.bottom
@@ -82,8 +82,8 @@ Rectangle {
                     height: 30
                     radius: 8
                     gradient: Gradient {
-                        GradientStop { position: 0.0; color: "#3B82F6" }
-                        GradientStop { position: 1.0; color: "#1D4ED8" }
+                        GradientStop { position: 0.0; color: "#00C6D2" }
+                        GradientStop { position: 1.0; color: "#008B94" }
                     }
 
                     StudioIcon {
@@ -267,13 +267,13 @@ Rectangle {
                         radius: 12
                         antialiasing: true
                         border.width: 1
-                        border.color: createHeroHover.hovered ? "#7CB0FF" : "#3B6FD4"
+                        border.color: createHeroHover.hovered ? "#4DD8E0" : "#1896A0"
 
                         gradient: Gradient {
                             orientation: Gradient.Horizontal
-                            GradientStop { position: 0.0; color: createHeroHover.hovered ? "#2563EB" : "#1E4FC2" }
-                            GradientStop { position: 0.58; color: createHeroHover.hovered ? "#1D4ED8" : "#173A8C" }
-                            GradientStop { position: 1.0; color: createHeroHover.hovered ? "#172E6E" : "#132347" }
+                            GradientStop { position: 0.0; color: createHeroHover.hovered ? "#00BAC5" : "#00A1AC" }
+                            GradientStop { position: 0.58; color: createHeroHover.hovered ? "#0095A0" : "#007E88" }
+                            GradientStop { position: 1.0; color: createHeroHover.hovered ? "#0D4D54" : "#0B3D43" }
                         }
 
                         HoverHandler { id: createHeroHover }
@@ -328,7 +328,7 @@ Rectangle {
                                     anchors.centerIn: parent
                                     name: "chevron-right"
                                     size: 18
-                                    iconColor: createHeroHover.hovered ? "#1D4ED8" : "#FFFFFF"
+                                    iconColor: createHeroHover.hovered ? "#007E88" : "#FFFFFF"
                                     strokeWidth: 2.2
                                 }
                             }
@@ -498,8 +498,8 @@ Rectangle {
                                     color: Theme.bgRecessed
 
                                     gradient: Gradient {
-                                        GradientStop { position: 0.0; color: cardHover.hovered ? "#1C2436" : "#151B28" }
-                                        GradientStop { position: 1.0; color: cardHover.hovered ? "#111723" : "#0D1119" }
+                                        GradientStop { position: 0.0; color: cardHover.hovered ? "#303030" : "#262626" }
+                                        GradientStop { position: 1.0; color: cardHover.hovered ? "#222222" : "#1C1C1C" }
                                     }
 
                                     // Rounded mask matching the top corners of the card

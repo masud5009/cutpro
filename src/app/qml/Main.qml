@@ -584,12 +584,16 @@ Window {
                 orientation: Qt.Horizontal
 
                 handle: Item {
-                    implicitWidth: 5
+                    implicitWidth: 6
+                    Rectangle {
+                        anchors.fill: parent
+                        color: Theme.bgCanvas
+                    }
                     Rectangle {
                         anchors.horizontalCenter: parent.horizontalCenter
-                        width: (SplitHandle.hovered || SplitHandle.pressed) ? 2 : 1
+                        width: (SplitHandle.hovered || SplitHandle.pressed) ? 2 : 0
                         height: parent.height
-                        color: (SplitHandle.hovered || SplitHandle.pressed) ? Theme.accent : Theme.bgCanvas
+                        color: Theme.accent
                     }
                 }
 
@@ -737,12 +741,16 @@ Window {
                 orientation: Qt.Horizontal
 
                 handle: Item {
-                    implicitWidth: 5
+                    implicitWidth: 6
+                    Rectangle {
+                        anchors.fill: parent
+                        color: Theme.bgCanvas
+                    }
                     Rectangle {
                         anchors.horizontalCenter: parent.horizontalCenter
-                        width: (SplitHandle.hovered || SplitHandle.pressed) ? 2 : 1
+                        width: (SplitHandle.hovered || SplitHandle.pressed) ? 2 : 0
                         height: parent.height
-                        color: (SplitHandle.hovered || SplitHandle.pressed) ? Theme.accent : Theme.bgCanvas
+                        color: Theme.accent
                     }
                 }
 
