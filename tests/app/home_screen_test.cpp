@@ -188,11 +188,28 @@ TEST_F(HomeScreenTest, RecentProjectsRecordPersistDeduplicateAndDetectMissing) {
                    list.at(0).toMap().value(QStringLiteral("exists")).toBool() &&
                    !list.at(1).toMap().value(QStringLiteral("exists")).toBool();
         }));
+        // Only projA exists on disk; projB (deleted) and the 18 synthetic Extra_* entries are missing.
+        ASSERT_EQ(recent->count(), RecentProjectsController::kMaxRecentProjects);
+        EXPECT_EQ(recent->missingCount(), RecentProjectsController::kMaxRecentProjects - 1);
+
+        // removeMissing removes only missing entries and leaves existing projA untouched.
+        EXPECT_EQ(recent->removeMissing(), RecentProjectsController::kMaxRecentProjects - 1);
+        EXPECT_EQ(recent->missingCount(), 0);
+        EXPECT_EQ(recent->count(), 1);
+        EXPECT_EQ(recent->items().at(0).toMap().value(QStringLiteral("name")).toString(),
+                  QStringLiteral("Reel One"));
+        EXPECT_EQ(recent->removeMissing(), 0);
+        EXPECT_TRUE(QFile::exists(projA));
 
         // Remove does not delete the project file on disk.
         recent->remove(projA);
+        EXPECT_EQ(recent->count(), 0);
         EXPECT_TRUE(QFile::exists(projA));
 
+        // clearAll empties non-empty entries without deleting files on disk.
+        recent->recordProject(projA, QStringLiteral("Reel One"), 1080, 1920,
+                              QStringLiteral("9:16"), 42.0);
+        ASSERT_EQ(recent->count(), 1);
         recent->clearAll();
         EXPECT_EQ(recent->count(), 0);
         EXPECT_TRUE(QFile::exists(projA));
@@ -309,6 +326,75 @@ Window {
     // Clicking Open Project card emits requestOpenProjectDialog.
     sendClick(*win, openCard->mapToScene(QPointF(openCard->width() * 0.5, openCard->height() * 0.5)));
     EXPECT_EQ(win->property("openDialogCount").toInt(), 1);
+
+    // Wait for background existence check so the 3 non-existent entries are flagged missing.
+    ASSERT_TRUE(pumpUntil([&]() { return ws->recentProjects()->missingCount() == 3; }));
+    pumpMs(50);
+
+    // Overflow button is visible when recent projects exist.
+    auto* moreBtn = win->findChild<QQuickItem*>(QStringLiteral("homeRecentMoreBtn"));
+    auto* moreMenu = win->findChild<QObject*>(QStringLiteral("homeRecentMoreMenu"));
+    auto* removeMissingItem = win->findChild<QQuickItem*>(QStringLiteral("homeRemoveMissingMenuItem"));
+    auto* clearMenuItem = win->findChild<QQuickItem*>(QStringLiteral("homeClearRecentMenuItem"));
+    auto* clearDialog = win->findChild<QObject*>(QStringLiteral("homeClearRecentDialog"));
+    ASSERT_NE(moreBtn, nullptr);
+    ASSERT_NE(moreMenu, nullptr);
+    ASSERT_NE(removeMissingItem, nullptr);
+    ASSERT_NE(clearMenuItem, nullptr);
+    ASSERT_NE(clearDialog, nullptr);
+    EXPECT_TRUE(moreBtn->isVisible());
+    EXPECT_TRUE(removeMissingItem->isEnabled());
+
+    // Open overflow menu and trigger Remove Missing -> only Summer Edit remains.
+    sendClick(*win, moreBtn->mapToScene(QPointF(moreBtn->width() * 0.5, moreBtn->height() * 0.5)));
+    pumpMs(80);
+    EXPECT_TRUE(moreMenu->property("visible").toBool());
+    if (!outDir.isEmpty()) {
+        EXPECT_TRUE(win->grabWindow().save(outDir + QStringLiteral("/home_recent_menu.png")));
+    }
+    sendClick(*win, removeMissingItem->mapToScene(
+                        QPointF(removeMissingItem->width() * 0.5, removeMissingItem->height() * 0.5)));
+    pumpMs(80);
+    EXPECT_EQ(ws->recentProjects()->count(), 1);
+    EXPECT_EQ(ws->recentProjects()->missingCount(), 0);
+    EXPECT_FALSE(removeMissingItem->isEnabled());
+    EXPECT_TRUE(QFile::exists(existingPath));
+
+    // Open overflow menu and click Clear Recent List... -> opens confirmation dialog without clearing.
+    sendClick(*win, moreBtn->mapToScene(QPointF(moreBtn->width() * 0.5, moreBtn->height() * 0.5)));
+    pumpMs(80);
+    sendClick(*win, clearMenuItem->mapToScene(
+                        QPointF(clearMenuItem->width() * 0.5, clearMenuItem->height() * 0.5)));
+    pumpMs(100);
+    EXPECT_TRUE(clearDialog->property("visible").toBool());
+    EXPECT_EQ(ws->recentProjects()->count(), 1);
+    if (!outDir.isEmpty()) {
+        EXPECT_TRUE(win->grabWindow().save(outDir + QStringLiteral("/home_clear_dialog.png")));
+    }
+
+    // Cancel keeps the project list untouched.
+    auto* cancelBtn = win->findChild<QQuickItem*>(QStringLiteral("homeClearRecentCancelBtn"));
+    auto* confirmBtn = win->findChild<QQuickItem*>(QStringLiteral("homeClearRecentConfirmBtn"));
+    ASSERT_NE(cancelBtn, nullptr);
+    ASSERT_NE(confirmBtn, nullptr);
+    sendClick(*win, cancelBtn->mapToScene(QPointF(cancelBtn->width() * 0.5, cancelBtn->height() * 0.5)));
+    pumpMs(80);
+    EXPECT_FALSE(clearDialog->property("visible").toBool());
+    EXPECT_EQ(ws->recentProjects()->count(), 1);
+
+    // Confirming Clear List empties the list while leaving the project file on disk.
+    sendClick(*win, moreBtn->mapToScene(QPointF(moreBtn->width() * 0.5, moreBtn->height() * 0.5)));
+    pumpMs(80);
+    sendClick(*win, clearMenuItem->mapToScene(
+                        QPointF(clearMenuItem->width() * 0.5, clearMenuItem->height() * 0.5)));
+    pumpMs(100);
+    sendClick(*win, confirmBtn->mapToScene(QPointF(confirmBtn->width() * 0.5, confirmBtn->height() * 0.5)));
+    pumpMs(100);
+    EXPECT_FALSE(clearDialog->property("visible").toBool());
+    EXPECT_EQ(ws->recentProjects()->count(), 0);
+    EXPECT_TRUE(emptyState->isVisible());
+    EXPECT_FALSE(moreBtn->isVisible());
+    EXPECT_TRUE(QFile::exists(existingPath));
 
     EXPECT_TRUE(qmlWarnings.isEmpty()) << qmlWarnings.join('\n').toStdString();
 

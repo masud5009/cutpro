@@ -186,6 +186,11 @@ void RecentProjectsController::save() {
     file_.save(root);
 }
 
+int RecentProjectsController::missingCount() const noexcept {
+    return static_cast<int>(std::count_if(entries_.begin(), entries_.end(),
+                                          [](const Entry& e) { return !e.exists; }));
+}
+
 QVariantList RecentProjectsController::items() const {
     QVariantList out;
     out.reserve(static_cast<qsizetype>(entries_.size()));
@@ -256,6 +261,17 @@ void RecentProjectsController::remove(const QString& filePath) {
         Q_EMIT changed();
         save();
     }
+}
+
+int RecentProjectsController::removeMissing() {
+    const std::size_t before = entries_.size();
+    std::erase_if(entries_, [](const Entry& e) { return !e.exists; });
+    const int removed = static_cast<int>(before - entries_.size());
+    if (removed > 0) {
+        Q_EMIT changed();
+        save();
+    }
+    return removed;
 }
 
 void RecentProjectsController::clearAll() {

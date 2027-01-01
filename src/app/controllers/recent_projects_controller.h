@@ -22,6 +22,7 @@ class RecentProjectsController : public QObject {
 
     Q_PROPERTY(QVariantList items READ items NOTIFY changed)
     Q_PROPERTY(int count READ count NOTIFY changed)
+    Q_PROPERTY(int missingCount READ missingCount NOTIFY changed)
     Q_PROPERTY(bool loaded READ loaded NOTIFY changed)
 
 public:
@@ -33,6 +34,7 @@ public:
 
     [[nodiscard]] QVariantList items() const;
     [[nodiscard]] int count() const noexcept { return static_cast<int>(entries_.size()); }
+    [[nodiscard]] int missingCount() const noexcept;
     [[nodiscard]] bool loaded() const noexcept { return loaded_; }
 
     Q_INVOKABLE void recordProject(const QString& filePath,
@@ -42,6 +44,7 @@ public:
                                    const QString& aspectLabel,
                                    double durationSeconds);
     Q_INVOKABLE void remove(const QString& filePath);
+    Q_INVOKABLE int removeMissing();
     Q_INVOKABLE void clearAll();
     Q_INVOKABLE void refresh();
 

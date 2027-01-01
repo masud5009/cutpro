@@ -54,6 +54,7 @@ Popup {
                 Layout.fillWidth: true
                 spacing: 1
                 Text {
+                    Layout.fillWidth: true
                     text: dlg.title
                     color: Theme.textPrimary
                     font.family: Theme.fontUi

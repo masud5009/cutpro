@@ -400,13 +400,15 @@ Rectangle {
                         onTextChanged: home.searchQuery = text
                     }
 
-                    StudioButton {
-                        objectName: "homeClearRecentBtn"
+                    StudioIconButton {
+                        id: recentMoreBtn
+                        objectName: "homeRecentMoreBtn"
                         visible: home.workspace.recentProjects.count > 0
-                        controlHeight: 28
-                        fontPixelSize: Theme.sizeSection
-                        text: "Clear List"
-                        onClicked: home.workspace.recentProjects.clearAll()
+                        iconName: "more-horizontal"
+                        buttonSize: 28
+                        iconSize: 15
+                        tooltipText: "Recent projects options"
+                        onClicked: recentMoreMenu.popup(recentMoreBtn, recentMoreBtn.width - recentMoreMenu.width, recentMoreBtn.height + 4)
                     }
                 }
 
@@ -694,6 +696,97 @@ Rectangle {
                             font.pixelSize: Theme.sizeBody
                         }
                     }
+                }
+            }
+        }
+    }
+
+    // Overflow menu for secondary recent-projects actions
+    Menu {
+        id: recentMoreMenu
+        objectName: "homeRecentMoreMenu"
+        width: 224
+        topPadding: 4
+        bottomPadding: 4
+        leftPadding: 4
+        rightPadding: 4
+        background: Rectangle {
+            radius: Theme.radiusCard
+            color: Theme.bgPopup
+            border.color: Theme.borderStrong
+            border.width: 1
+        }
+
+        StudioMenuItem {
+            objectName: "homeRemoveMissingMenuItem"
+            text: home.workspace.recentProjects.missingCount > 0
+                  ? "Remove Missing (" + home.workspace.recentProjects.missingCount + ")"
+                  : "Remove Missing"
+            enabled: home.workspace.recentProjects.missingCount > 0
+            onTriggered: home.workspace.recentProjects.removeMissing()
+        }
+
+        MenuSeparator {
+            topPadding: 4
+            bottomPadding: 4
+            leftPadding: 6
+            rightPadding: 6
+            contentItem: Rectangle {
+                implicitHeight: 1
+                color: Theme.divider
+            }
+        }
+
+        StudioMenuItem {
+            objectName: "homeClearRecentMenuItem"
+            text: "Clear Recent List..."
+            enabled: home.workspace.recentProjects.count > 0
+            onTriggered: clearRecentDialog.open()
+        }
+    }
+
+    // Confirmation dialog before clearing recent projects history
+    StudioDialog {
+        id: clearRecentDialog
+        objectName: "homeClearRecentDialog"
+        width: 420
+        iconName: "trash"
+        title: "Clear recent projects list?"
+
+        Text {
+            Layout.fillWidth: true
+            text: home.workspace.recentProjects.count === 1
+                  ? "Remove 1 project from this list. Your project file on disk will not be deleted."
+                  : "Remove all " + home.workspace.recentProjects.count + " projects from this list. Your project files on disk will not be deleted."
+            textFormat: Text.PlainText
+            color: Theme.textSecondary
+            font.family: Theme.fontUi
+            font.pixelSize: Theme.sizeBody
+            wrapMode: Text.WordWrap
+        }
+
+        RowLayout {
+            Layout.fillWidth: true
+            Layout.topMargin: 4
+            spacing: 8
+
+            Item { Layout.fillWidth: true }
+
+            StudioButton {
+                objectName: "homeClearRecentCancelBtn"
+                text: "Cancel"
+                controlHeight: 30
+                onClicked: clearRecentDialog.close()
+            }
+
+            StudioButton {
+                objectName: "homeClearRecentConfirmBtn"
+                text: "Clear List"
+                danger: true
+                controlHeight: 30
+                onClicked: {
+                    home.workspace.recentProjects.clearAll()
+                    clearRecentDialog.close()
                 }
             }
         }
