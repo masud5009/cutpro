@@ -16,6 +16,8 @@ Rectangle {
 
     property string selectedPresetId: "16x9_1080p"
     property string searchQuery: ""
+    property string pendingRemovePath: ""
+    property string pendingRemoveName: ""
 
     readonly property var filteredProjects: {
         var all = home.workspace.recentProjects.items || []
@@ -59,8 +61,14 @@ Rectangle {
             Layout.fillWidth: true
             Layout.preferredHeight: 56
             color: "#D912151C"
-            border.color: Theme.divider
-            border.width: 1
+
+            Rectangle {
+                anchors.bottom: parent.bottom
+                anchors.left: parent.left
+                anchors.right: parent.right
+                height: 1
+                color: Theme.divider
+            }
 
             RowLayout {
                 anchors.fill: parent
@@ -118,8 +126,14 @@ Rectangle {
             Layout.preferredHeight: 30
             visible: home.workspace.project.isFileIoBusy
             color: Theme.accentSubtle
-            border.color: Theme.accentBorder
-            border.width: 1
+
+            Rectangle {
+                anchors.bottom: parent.bottom
+                anchors.left: parent.left
+                anchors.right: parent.right
+                height: 1
+                color: Theme.accentBorder
+            }
 
             RowLayout {
                 anchors.fill: parent
@@ -166,8 +180,14 @@ Rectangle {
             Layout.preferredHeight: 36
             visible: home.workspace.project.hasRecoveryAvailable
             color: Theme.warningSubtle
-            border.color: Theme.warning
-            border.width: 1
+
+            Rectangle {
+                anchors.bottom: parent.bottom
+                anchors.left: parent.left
+                anchors.right: parent.right
+                height: 1
+                color: Theme.warning
+            }
 
             RowLayout {
                 anchors.fill: parent
@@ -244,8 +264,8 @@ Rectangle {
                         Layout.fillWidth: true
                         Layout.preferredHeight: 112
                         radius: 12
-                        clip: true
-                        border.width: createHeroHover.hovered ? 1.5 : 1
+                        antialiasing: true
+                        border.width: 1
                         border.color: createHeroHover.hovered ? "#7CB0FF" : "#3B6FD4"
 
                         gradient: Gradient {
@@ -421,7 +441,7 @@ Rectangle {
                     readonly property int minCardW: 236
                     readonly property int colGap: 14
                     readonly property int cols: Math.max(1, Math.floor((contentColumn.width + colGap) / (minCardW + colGap)))
-                    readonly property real cardW: (contentColumn.width - colGap * (cols - 1)) / cols
+                    readonly property int cardW: Math.floor((contentColumn.width - colGap * (cols - 1)) / cols)
 
                     Layout.fillWidth: true
                     visible: home.filteredProjects.length > 0
@@ -432,7 +452,7 @@ Rectangle {
                     Repeater {
                         model: home.filteredProjects
 
-                        delegate: Rectangle {
+                        delegate: Item {
                             id: projCard
                             objectName: "homeRecentCard"
                             required property var modelData
@@ -443,13 +463,14 @@ Rectangle {
 
                             Layout.preferredWidth: recentGrid.cardW
                             Layout.preferredHeight: 196
-                            radius: 10
-                            color: cardHover.hovered ? Theme.bgHover : Theme.bgPanel
-                            border.width: 1
-                            border.color: cardHover.hovered
-                                          ? (projCard.fileExists ? Theme.accent : Theme.warning)
-                                          : Theme.borderSubtle
-                            clip: true
+
+                            // Card base surface inset 1px inside the border overlay
+                            Rectangle {
+                                anchors.fill: parent
+                                anchors.margins: 1
+                                radius: 9
+                                color: cardHover.hovered ? Theme.bgHover : Theme.bgPanel
+                            }
 
                             HoverHandler { id: cardHover }
 
@@ -462,18 +483,22 @@ Rectangle {
 
                             ColumnLayout {
                                 anchors.fill: parent
+                                anchors.margins: 1
                                 spacing: 0
 
-                                // Thumbnail-style Aspect Frame Preview Header
+                                // Thumbnail-style Aspect Frame Preview Header (per-corner radii keep outer border intact)
                                 Rectangle {
                                     Layout.fillWidth: true
-                                    Layout.preferredHeight: 122
+                                    Layout.preferredHeight: 121
+                                    topLeftRadius: 9
+                                    topRightRadius: 9
+                                    bottomLeftRadius: 0
+                                    bottomRightRadius: 0
                                     color: Theme.bgRecessed
-                                    clip: true
 
                                     gradient: Gradient {
-                                        GradientStop { position: 0.0; color: "#151B28" }
-                                        GradientStop { position: 1.0; color: "#0D1119" }
+                                        GradientStop { position: 0.0; color: cardHover.hovered ? "#1B2335" : "#151B28" }
+                                        GradientStop { position: 1.0; color: cardHover.hovered ? "#111723" : "#0D1119" }
                                     }
 
                                     // Proportional miniature canvas wireframe
@@ -526,19 +551,52 @@ Rectangle {
                                         }
                                     }
 
-                                    // Top-right remove-from-list icon (shown on hover)
-                                    StudioIconButton {
+                                    // Top-right remove-from-list button (red background, white X, asks confirmation)
+                                    AbstractButton {
+                                        id: rmBtn
+                                        objectName: "homeRecentRemoveBtn"
                                         anchors.top: parent.top
                                         anchors.right: parent.right
-                                        anchors.margins: 6
+                                        anchors.margins: 8
+                                        width: 24
+                                        height: 24
+                                        z: 5
                                         visible: cardHover.hovered || rmBtn.hovered
-                                        id: rmBtn
-                                        iconName: "close"
-                                        buttonSize: 22
-                                        iconSize: 12
-                                        subtle: false
-                                        tooltipText: "Remove from recent list"
-                                        onClicked: home.workspace.recentProjects.remove(String(projCard.modelData.path || ""))
+                                        hoverEnabled: true
+
+                                        ToolTip.visible: rmBtn.hovered
+                                        ToolTip.delay: 300
+                                        ToolTip.text: "Remove from recent list"
+
+                                        background: Rectangle {
+                                            radius: Theme.radiusControl
+                                            color: rmBtn.down ? "#B91C1C" : (rmBtn.hovered ? "#EF4444" : "#DC2626")
+                                            border.width: 1
+                                            border.color: rmBtn.hovered ? "#FCA5A5" : "#B91C1C"
+                                            antialiasing: true
+                                        }
+
+                                        contentItem: Item {
+                                            StudioIcon {
+                                                anchors.centerIn: parent
+                                                name: "close"
+                                                size: 12
+                                                strokeWidth: 2.0
+                                                iconColor: "#FFFFFF"
+                                            }
+                                        }
+
+                                        MouseArea {
+                                            anchors.fill: parent
+                                            cursorShape: Qt.PointingHandCursor
+                                            acceptedButtons: Qt.NoButton
+                                        }
+
+                                        onClicked: {
+                                            home.pendingRemovePath = String(projCard.modelData.path || "")
+                                            home.pendingRemoveName = String(projCard.modelData.name || "Untitled Project")
+                                            removeRecentDialog.open()
+                                        }
                                     }
 
                                     // Bottom-left Missing badge (only if file moved or deleted)
@@ -574,6 +632,8 @@ Rectangle {
                                         width: durTxt.implicitWidth + 10
                                         radius: 4
                                         color: "#CC0B0D11"
+                                        border.color: Theme.borderSubtle
+                                        border.width: 1
 
                                         Text {
                                             id: durTxt
@@ -594,49 +654,72 @@ Rectangle {
                                     }
                                 }
 
-                                // Metadata Footer
-                                ColumnLayout {
+                                // Metadata Footer (rounded bottom corners, cohesive hover surface)
+                                Rectangle {
                                     Layout.fillWidth: true
                                     Layout.fillHeight: true
-                                    Layout.leftMargin: 12
-                                    Layout.rightMargin: 12
-                                    Layout.topMargin: 10
-                                    Layout.bottomMargin: 10
-                                    spacing: 3
+                                    topLeftRadius: 0
+                                    topRightRadius: 0
+                                    bottomLeftRadius: 9
+                                    bottomRightRadius: 9
+                                    color: cardHover.hovered ? Theme.bgHover : Theme.bgPanel
 
-                                    Text {
-                                        Layout.fillWidth: true
-                                        text: String(projCard.modelData.name || "Untitled Project")
-                                        textFormat: Text.PlainText
-                                        color: Theme.textPrimary
-                                        font.family: Theme.fontUi
-                                        font.pixelSize: 13
-                                        font.weight: Font.DemiBold
-                                        elide: Text.ElideRight
-                                    }
-
-                                    RowLayout {
-                                        Layout.fillWidth: true
-                                        spacing: 8
+                                    ColumnLayout {
+                                        anchors.fill: parent
+                                        anchors.leftMargin: 12
+                                        anchors.rightMargin: 12
+                                        anchors.topMargin: 10
+                                        anchors.bottomMargin: 10
+                                        spacing: 3
 
                                         Text {
                                             Layout.fillWidth: true
-                                            text: String(projCard.modelData.folder || "")
+                                            text: String(projCard.modelData.name || "Untitled Project")
                                             textFormat: Text.PlainText
-                                            color: Theme.textMuted
+                                            color: Theme.textPrimary
                                             font.family: Theme.fontUi
-                                            font.pixelSize: 10
-                                            elide: Text.ElideMiddle
+                                            font.pixelSize: 13
+                                            font.weight: Font.DemiBold
+                                            elide: Text.ElideRight
                                         }
 
-                                        Text {
-                                            text: String(projCard.modelData.lastOpenedText || "")
-                                            color: Theme.textSecondary
-                                            font.family: Theme.fontUi
-                                            font.pixelSize: 10
+                                        RowLayout {
+                                            Layout.fillWidth: true
+                                            spacing: 8
+
+                                            Text {
+                                                Layout.fillWidth: true
+                                                text: String(projCard.modelData.folder || "")
+                                                textFormat: Text.PlainText
+                                                color: Theme.textMuted
+                                                font.family: Theme.fontUi
+                                                font.pixelSize: 10
+                                                elide: Text.ElideMiddle
+                                            }
+
+                                            Text {
+                                                text: String(projCard.modelData.lastOpenedText || "")
+                                                color: Theme.textSecondary
+                                                font.family: Theme.fontUi
+                                                font.pixelSize: 10
+                                            }
                                         }
                                     }
                                 }
+                            }
+
+                            // Crisp uniform border overlay painted above inner surfaces on all 4 sides & corners
+                            Rectangle {
+                                objectName: "homeRecentCardBorder"
+                                anchors.fill: parent
+                                z: 10
+                                color: "transparent"
+                                radius: 10
+                                border.width: 1
+                                border.color: cardHover.hovered
+                                              ? (projCard.fileExists ? Theme.accent : Theme.warning)
+                                              : Theme.borderSubtle
+                                antialiasing: true
                             }
                         }
                     }
@@ -742,6 +825,51 @@ Rectangle {
             text: "Clear Recent List..."
             enabled: home.workspace.recentProjects.count > 0
             onTriggered: clearRecentDialog.open()
+        }
+    }
+
+    // Confirmation dialog before removing a single project from recent history
+    StudioDialog {
+        id: removeRecentDialog
+        objectName: "homeRemoveRecentDialog"
+        width: 420
+        iconName: "trash"
+        title: "Remove from recent projects?"
+
+        Text {
+            Layout.fillWidth: true
+            text: "Remove \"" + home.pendingRemoveName + "\" from this list. Your project file on disk will not be deleted."
+            textFormat: Text.PlainText
+            color: Theme.textSecondary
+            font.family: Theme.fontUi
+            font.pixelSize: Theme.sizeBody
+            wrapMode: Text.WordWrap
+        }
+
+        RowLayout {
+            Layout.fillWidth: true
+            Layout.topMargin: 4
+            spacing: 8
+
+            Item { Layout.fillWidth: true }
+
+            StudioButton {
+                objectName: "homeRemoveRecentCancelBtn"
+                text: "Cancel"
+                controlHeight: 30
+                onClicked: removeRecentDialog.close()
+            }
+
+            StudioButton {
+                objectName: "homeRemoveRecentConfirmBtn"
+                text: "Remove"
+                danger: true
+                controlHeight: 30
+                onClicked: {
+                    home.workspace.recentProjects.remove(home.pendingRemovePath)
+                    removeRecentDialog.close()
+                }
+            }
         }
     }
 

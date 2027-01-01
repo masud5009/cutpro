@@ -327,8 +327,90 @@ Window {
     sendClick(*win, openCard->mapToScene(QPointF(openCard->width() * 0.5, openCard->height() * 0.5)));
     EXPECT_EQ(win->property("openDialogCount").toInt(), 1);
 
-    // Wait for background existence check so the 3 non-existent entries are flagged missing.
+    // Hover the existing card (last card: Summer Edit) to inspect crisp 4-sided blue border & red X button.
+    QQuickItem* recentGrid = win->findChild<QQuickItem*>(QStringLiteral("homeRecentGrid"));
+    ASSERT_NE(recentGrid, nullptr);
+    QQuickItem* firstCard = nullptr;
+    QQuickItem* existingCard = nullptr;
+    for (QQuickItem* child : recentGrid->childItems()) {
+        if (child->objectName() == QStringLiteral("homeRecentCard") && child->isVisible()) {
+            if (!firstCard) {
+                firstCard = child;
+            }
+            existingCard = child;
+        }
+    }
+    ASSERT_NE(firstCard, nullptr);
+    ASSERT_NE(existingCard, nullptr);
     ASSERT_TRUE(pumpUntil([&]() { return ws->recentProjects()->missingCount() == 3; }));
+    pumpMs(50);
+    {
+        const QPointF hoverPos = existingCard->mapToScene(QPointF(existingCard->width() * 0.5, existingCard->height() * 0.5));
+        QMouseEvent moveEv(QEvent::MouseMove, hoverPos, win->mapToGlobal(hoverPos.toPoint()),
+                           Qt::NoButton, Qt::NoButton, Qt::NoModifier);
+        QCoreApplication::sendEvent(win.get(), &moveEv);
+        pumpMs(80);
+    }
+    if (!outDir.isEmpty()) {
+        EXPECT_TRUE(win->grabWindow().save(outDir + QStringLiteral("/home_card_hovered.png")));
+    }
+
+    auto* borderOverlay = firstCard->findChild<QQuickItem*>(QStringLiteral("homeRecentCardBorder"));
+    auto* removeBtn = firstCard->findChild<QQuickItem*>(QStringLiteral("homeRecentRemoveBtn"));
+    ASSERT_NE(borderOverlay, nullptr);
+    ASSERT_NE(removeBtn, nullptr);
+    {
+        const QPointF hoverPos = firstCard->mapToScene(QPointF(firstCard->width() * 0.5, firstCard->height() * 0.5));
+        QMouseEvent moveEv(QEvent::MouseMove, hoverPos, win->mapToGlobal(hoverPos.toPoint()),
+                           Qt::NoButton, Qt::NoButton, Qt::NoModifier);
+        QCoreApplication::sendEvent(win.get(), &moveEv);
+        pumpMs(80);
+    }
+    EXPECT_TRUE(removeBtn->isVisible());
+
+    // Clicking red X opens confirmation dialog without removing or opening the project.
+    auto* removeDialog = win->findChild<QObject*>(QStringLiteral("homeRemoveRecentDialog"));
+    auto* removeCancelBtn = win->findChild<QQuickItem*>(QStringLiteral("homeRemoveRecentCancelBtn"));
+    auto* removeConfirmBtn = win->findChild<QQuickItem*>(QStringLiteral("homeRemoveRecentConfirmBtn"));
+    ASSERT_NE(removeDialog, nullptr);
+    ASSERT_NE(removeCancelBtn, nullptr);
+    ASSERT_NE(removeConfirmBtn, nullptr);
+    const int countBeforeSingleRemove = ws->recentProjects()->count();
+    sendClick(*win, removeBtn->mapToScene(QPointF(removeBtn->width() * 0.5, removeBtn->height() * 0.5)));
+    pumpMs(100);
+    EXPECT_TRUE(removeDialog->property("visible").toBool());
+    EXPECT_EQ(ws->recentProjects()->count(), countBeforeSingleRemove);
+    EXPECT_TRUE(win->property("lastOpenedPath").toString().isEmpty());
+    if (!outDir.isEmpty()) {
+        EXPECT_TRUE(win->grabWindow().save(outDir + QStringLiteral("/home_remove_dialog.png")));
+    }
+
+    // Cancel keeps the project.
+    sendClick(*win, removeCancelBtn->mapToScene(
+                        QPointF(removeCancelBtn->width() * 0.5, removeCancelBtn->height() * 0.5)));
+    pumpMs(80);
+    EXPECT_FALSE(removeDialog->property("visible").toBool());
+    EXPECT_EQ(ws->recentProjects()->count(), countBeforeSingleRemove);
+
+    // Confirming Remove deletes only that entry from the recent list.
+    {
+        const QPointF hoverPos = firstCard->mapToScene(QPointF(firstCard->width() * 0.5, firstCard->height() * 0.5));
+        QMouseEvent moveEv(QEvent::MouseMove, hoverPos, win->mapToGlobal(hoverPos.toPoint()),
+                           Qt::NoButton, Qt::NoButton, Qt::NoModifier);
+        QCoreApplication::sendEvent(win.get(), &moveEv);
+        pumpMs(80);
+    }
+    sendClick(*win, removeBtn->mapToScene(QPointF(removeBtn->width() * 0.5, removeBtn->height() * 0.5)));
+    pumpMs(100);
+    sendClick(*win, removeConfirmBtn->mapToScene(
+                        QPointF(removeConfirmBtn->width() * 0.5, removeConfirmBtn->height() * 0.5)));
+    pumpMs(100);
+    EXPECT_FALSE(removeDialog->property("visible").toBool());
+    EXPECT_EQ(ws->recentProjects()->count(), countBeforeSingleRemove - 1);
+    EXPECT_TRUE(QFile::exists(existingPath));
+
+    // Re-check missing count (2 missing left + Summer Edit existing).
+    ASSERT_TRUE(pumpUntil([&]() { return ws->recentProjects()->missingCount() == 2; }));
     pumpMs(50);
 
     // Overflow button is visible when recent projects exist.
