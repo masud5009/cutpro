@@ -1,5 +1,6 @@
 import QtQuick
 import QtQuick.Controls
+import QtQuick.Effects
 import QtQuick.Layouts
 import CutPro.App
 
@@ -457,12 +458,11 @@ Rectangle {
                             objectName: "homeRecentCard"
                             required property var modelData
                             readonly property bool fileExists: Boolean(modelData.exists)
-                            readonly property int projW: Math.max(1, Number(modelData.width || 1920))
-                            readonly property int projH: Math.max(1, Number(modelData.height || 1080))
-                            readonly property real projAspect: projW / projH
+                            readonly property string thumbUrl: String(modelData.thumbnailUrl || "")
+                            readonly property bool showThumbnail: thumbUrl.length > 0 && thumbImage.status === Image.Ready
 
                             Layout.preferredWidth: recentGrid.cardW
-                            Layout.preferredHeight: 196
+                            Layout.preferredHeight: 204
 
                             // Card base surface inset 1px inside the border overlay
                             Rectangle {
@@ -486,10 +486,11 @@ Rectangle {
                                 anchors.margins: 1
                                 spacing: 0
 
-                                // Thumbnail-style Aspect Frame Preview Header (per-corner radii keep outer border intact)
+                                // CapCut-style full-bleed preview thumbnail header (no inner wireframe border)
                                 Rectangle {
+                                    id: thumbArea
                                     Layout.fillWidth: true
-                                    Layout.preferredHeight: 121
+                                    Layout.preferredHeight: 132
                                     topLeftRadius: 9
                                     topRightRadius: 9
                                     bottomLeftRadius: 0
@@ -497,34 +498,92 @@ Rectangle {
                                     color: Theme.bgRecessed
 
                                     gradient: Gradient {
-                                        GradientStop { position: 0.0; color: cardHover.hovered ? "#1B2335" : "#151B28" }
+                                        GradientStop { position: 0.0; color: cardHover.hovered ? "#1C2436" : "#151B28" }
                                         GradientStop { position: 1.0; color: cardHover.hovered ? "#111723" : "#0D1119" }
                                     }
 
-                                    // Proportional miniature canvas wireframe
+                                    // Rounded mask matching the top corners of the card
+                                    Rectangle {
+                                        id: thumbMask
+                                        anchors.fill: parent
+                                        topLeftRadius: 9
+                                        topRightRadius: 9
+                                        bottomLeftRadius: 0
+                                        bottomRightRadius: 0
+                                        visible: false
+                                        layer.enabled: true
+                                    }
+
+                                    // Real rendered project preview frame (full-bleed crop)
+                                    Image {
+                                        id: thumbImage
+                                        objectName: "homeRecentThumbImage"
+                                        anchors.fill: parent
+                                        source: projCard.thumbUrl
+                                        fillMode: Image.PreserveAspectCrop
+                                        asynchronous: true
+                                        cache: false
+                                        smooth: true
+                                        mipmap: true
+                                        visible: false
+                                    }
+
+                                    MultiEffect {
+                                        anchors.fill: parent
+                                        source: thumbImage
+                                        maskEnabled: true
+                                        maskSource: thumbMask
+                                        visible: projCard.showThumbnail
+                                    }
+
+                                    // Subtle top scrim so badge and remove button read crisply on bright previews
+                                    Rectangle {
+                                        anchors.top: parent.top
+                                        anchors.left: parent.left
+                                        anchors.right: parent.right
+                                        height: 44
+                                        topLeftRadius: 9
+                                        topRightRadius: 9
+                                        visible: projCard.showThumbnail
+                                        gradient: Gradient {
+                                            GradientStop { position: 0.0; color: cardHover.hovered ? "#800B0D11" : "#590B0D11" }
+                                            GradientStop { position: 1.0; color: "#000B0D11" }
+                                        }
+                                    }
+
+                                    // Subtle bottom scrim so duration pill and Missing badge stay legible
+                                    Rectangle {
+                                        anchors.bottom: parent.bottom
+                                        anchors.left: parent.left
+                                        anchors.right: parent.right
+                                        height: 44
+                                        visible: projCard.showThumbnail
+                                        gradient: Gradient {
+                                            GradientStop { position: 0.0; color: "#000B0D11" }
+                                            GradientStop { position: 1.0; color: "#730B0D11" }
+                                        }
+                                    }
+
+                                    // Clean minimal center icon:
+                                    // - without thumbnail: soft centered icon (NO inner bordered rectangle)
+                                    // - with thumbnail: subtle circular play badge shown only on hover
                                     Rectangle {
                                         anchors.centerIn: parent
-                                        readonly property real maxW: parent.width - 56
-                                        readonly property real maxH: parent.height - 34
-                                        width: (maxW / maxH > projCard.projAspect)
-                                               ? maxH * projCard.projAspect
-                                               : maxW
-                                        height: (maxW / maxH > projCard.projAspect)
-                                                ? maxH
-                                                : maxW / projCard.projAspect
-                                        radius: 4
-                                        color: projCard.fileExists ? "#1B2436" : "#221D16"
-                                        border.width: 1
-                                        border.color: cardHover.hovered
-                                                      ? (projCard.fileExists ? Theme.accent : Theme.warning)
-                                                      : Theme.borderStrong
+                                        visible: !projCard.showThumbnail || (cardHover.hovered && projCard.fileExists)
+                                        width: projCard.showThumbnail ? 38 : 34
+                                        height: projCard.showThumbnail ? 38 : 34
+                                        radius: 19
+                                        color: projCard.showThumbnail
+                                               ? "#A80B0D11"
+                                               : (projCard.fileExists ? "#1FFFFFFF" : "#24F59E0B")
 
                                         StudioIcon {
                                             anchors.centerIn: parent
+                                            anchors.horizontalCenterOffset: projCard.fileExists ? 1 : 0
                                             name: projCard.fileExists ? "play" : "warning"
                                             size: 16
                                             iconColor: projCard.fileExists
-                                                       ? (cardHover.hovered ? Theme.accent : Theme.textMuted)
+                                                       ? (projCard.showThumbnail ? "#FFFFFF" : (cardHover.hovered ? Theme.textPrimary : Theme.textMuted))
                                                        : Theme.warning
                                         }
                                     }
@@ -538,14 +597,14 @@ Rectangle {
                                         width: resTxt.implicitWidth + 10
                                         radius: 4
                                         color: "#CC0B0D11"
-                                        border.color: Theme.borderSubtle
+                                        border.color: "#33FFFFFF"
                                         border.width: 1
 
                                         Text {
                                             id: resTxt
                                             anchors.centerIn: parent
                                             text: String(projCard.modelData.resolutionText || "16:9")
-                                            color: Theme.textSecondary
+                                            color: Theme.textPrimary
                                             font.family: Theme.fontMono
                                             font.pixelSize: 9
                                         }
@@ -632,7 +691,7 @@ Rectangle {
                                         width: durTxt.implicitWidth + 10
                                         radius: 4
                                         color: "#CC0B0D11"
-                                        border.color: Theme.borderSubtle
+                                        border.color: "#33FFFFFF"
                                         border.width: 1
 
                                         Text {

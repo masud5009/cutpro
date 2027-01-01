@@ -1,6 +1,9 @@
 #include "app_workspace.h"
 #include "viewport/video_viewport_item.h"
 
+#include <cutpro/core/model/project.h>
+#include <cutpro/core/serialization/project_serializer.h>
+
 #include <gtest/gtest.h>
 
 #include <QCoreApplication>
@@ -8,7 +11,9 @@
 #include <QElapsedTimer>
 #include <QFile>
 #include <QImage>
+#include <QLinearGradient>
 #include <QMouseEvent>
+#include <QPainter>
 #include <QQmlApplicationEngine>
 #include <QQuickImageProvider>
 #include <QQuickItem>
@@ -292,10 +297,67 @@ Window {
     ASSERT_NE(openCard, nullptr);
     EXPECT_TRUE(emptyState->isVisible());
 
-    // Add recent projects and verify cards replace the empty state.
+    // Save a real project containing a colorful image clip so RecentProjectsController renders a real preview.
+    const QString sampleImgPath = projDir.path() + QStringLiteral("/summer_cover.png");
+    {
+        QImage sample(640, 360, QImage::Format_RGB32);
+        QPainter p(&sample);
+        QLinearGradient grad(0, 0, sample.width(), sample.height());
+        grad.setColorAt(0.0, QColor(249, 115, 22));
+        grad.setColorAt(0.55, QColor(236, 72, 153));
+        grad.setColorAt(1.0, QColor(59, 130, 246));
+        p.fillRect(sample.rect(), grad);
+        p.setBrush(QColor(255, 255, 255, 190));
+        p.setPen(Qt::NoPen);
+        p.drawEllipse(QPointF(470, 125), 58, 58);
+        p.end();
+        ASSERT_TRUE(sample.save(sampleImgPath, "PNG"));
+    }
+
     const QString existingPath = projDir.path() + QStringLiteral("/Summer Edit.cutpro");
-    ws->project()->newProjectWithPreset(QStringLiteral("Summer Edit"), QStringLiteral("16x9_1080p"));
-    ASSERT_TRUE(ws->project()->saveProjectAsPath(existingPath));
+    {
+        core::Project p;
+        p.name = "Summer Edit";
+        core::Sequence seq;
+        seq.id = core::SequenceId{"seq_1"};
+        seq.name = "Main";
+        seq.width = 1920;
+        seq.height = 1080;
+        seq.aspectLabel = "16:9";
+        seq.frameRate = core::kRate30;
+
+        core::MediaAsset asset;
+        asset.id = core::AssetId{"asset_img"};
+        asset.name = "summer_cover.png";
+        asset.filePath = std::filesystem::path(sampleImgPath.toStdWString());
+        asset.kind = core::MediaKind::Image;
+        asset.duration = core::RationalTime{150, core::kRate30};
+        core::VideoStreamInfo vs;
+        vs.width = 640;
+        vs.height = 360;
+        asset.video = vs;
+        p.assets.emplace(asset.id, asset);
+
+        core::Track v1;
+        v1.id = core::TrackId{"track_v1"};
+        v1.name = "V1";
+        v1.type = core::TrackType::Video;
+        v1.visible = true;
+        core::Clip c;
+        c.id = core::ClipId{"clip_1"};
+        c.name = "summer_cover.png";
+        c.source = core::MediaClipSource{asset.id};
+        c.timelineStart = core::RationalTime{0, core::kRate30};
+        c.duration = core::RationalTime{150, core::kRate30};
+        c.sourceIn = core::RationalTime{0, core::kRate30};
+        v1.clips.push_back(c);
+        seq.tracks.push_back(v1);
+
+        p.activeSequenceId = seq.id;
+        p.sequences.emplace(seq.id, seq);
+        ASSERT_TRUE(core::saveProjectToFile(p, std::filesystem::path(existingPath.toStdWString())).hasValue());
+    }
+    ASSERT_TRUE(ws->project()->openProjectPath(existingPath));
     ws->recentProjects()->recordProject(
         projDir.path() + QStringLiteral("/Instagram Reel.cutpro"),
         QStringLiteral("Instagram Reel"),
@@ -309,7 +371,18 @@ Window {
         QStringLiteral("Client Film 4K"),
         3840, 2160, QStringLiteral("16:9"), 186.0);
     ws->recentProjects()->refresh();
-    pumpMs(150);
+
+    // Wait for background CoverFrameExporter thumbnail rendering for Summer Edit.
+    ASSERT_TRUE(pumpUntil([&]() {
+        for (const QVariant& v : ws->recentProjects()->items()) {
+            const auto m = v.toMap();
+            if (m.value(QStringLiteral("name")).toString() == QStringLiteral("Summer Edit")) {
+                return m.value(QStringLiteral("hasThumbnail")).toBool();
+            }
+        }
+        return false;
+    }, 8000));
+    pumpMs(250);
     EXPECT_FALSE(emptyState->isVisible());
 
     const QString outDir = qEnvironmentVariable("CUTPRO_SAVE_HOME_DIR");
@@ -477,6 +550,9 @@ Window {
     EXPECT_TRUE(emptyState->isVisible());
     EXPECT_FALSE(moreBtn->isVisible());
     EXPECT_TRUE(QFile::exists(existingPath));
+    EXPECT_TRUE(QDir(dataDir.path() + QStringLiteral("/recent_thumbnails"))
+                    .entryList({QStringLiteral("*.jpg")}, QDir::Files)
+                    .isEmpty());
 
     EXPECT_TRUE(qmlWarnings.isEmpty()) << qmlWarnings.join('\n').toStdString();
 

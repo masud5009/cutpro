@@ -129,8 +129,22 @@ AppWorkspace::AppWorkspace(std::filesystem::path appDataRoot, QObject* parent)
             &InspectorModel::notifyPlayheadMoved);
     connect(&projectController_,
             &ProjectController::projectFileRecorded,
-            &recentProjectsController_,
-            &RecentProjectsController::recordProject);
+            this,
+            [this](const QString& filePath,
+                   const QString& name,
+                   int width,
+                   int height,
+                   const QString& aspectLabel,
+                   double durationSeconds) {
+                recentProjectsController_.recordProjectWithSnapshot(
+                    filePath,
+                    name,
+                    width,
+                    height,
+                    aspectLabel,
+                    durationSeconds,
+                    projectController_.snapshotPublisher().acquire());
+            });
     connect(&timelineController_,
             &TimelineController::selectionChanged,
             this,
